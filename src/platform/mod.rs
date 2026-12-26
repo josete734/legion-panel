@@ -1,0 +1,426 @@
+mod dock;
+mod icons;
+mod keyboard;
+mod practice;
+mod shell;
+mod view;
+mod win;
+use self::shell::Shell;
+use self::win::*;
+use legion_panel::{
+    desktop,
+    input::{Action, Release},
+    panel::Session,
+};
+
+static SESSION: Session = Session::new();
+
+// The window procedure can run during COM or DWM calls. Leave only flags
+// here and let the main loop own the lifetime of the floating window.
+thread_local! {
+    static AWAY: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+    static DARK_SCREEN: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+}
+
+fn available_session() -> bool {
+    !AWAY.get() && !DARK_SCREEN.get()
+}
+
+const INVOKE: u32 = WM_APP + 10;
+const CLICK: u32 = WM_APP + 11;
+const DISMISS: u32 = WM_APP + 12;
+const RESIZE: u32 = WM_APP + 13;
+const DEVICE: u32 = WM_APP + 14;
+/// An icon or the music is ready.
+const NEWS: u32 = WM_APP + 15;
+/// Marks the control id of a CLICK.
+const AGAIN: usize = 1 << 15;
+const HOTKEY: i32 = 648;
+const INPUT_TIMER: usize = 11;
+const VERIFY_TIMER: usize = 12;
+const CLASS: *const u16 = w!("LegionPanel.Window.v1");
+const TITLE: *const u16 = w!("Legion Panel");
+
+fn down(v: u16) -> bool {
+    unsafe { GetAsyncKeyState(v as i32) < 0 }
+}
+fn key(v: u16) -> Option<Action> {
+    Some(match v {
+        VK_LEFT => Action::Left,
+        VK_RIGHT => Action::Right,
+        VK_UP => Action::Up,
+        VK_DOWN => Action::Down,
+        VK_RETURN | VK_SPACE => Action::Confirm,
+        VK_ESCAPE => Action::Back,
+        VK_PRIOR if down(VK_SHIFT) => Action::PrevPage,
+        VK_NEXT if down(VK_SHIFT) => Action::NextPage,
+        VK_PRIOR => Action::PrevTab,
+        VK_NEXT => Action::NextTab,
+        VK_F1 => Action::Help,
+        VK_F2 => Action::Context,
+        _ => return None,
+    })
+}
+
+fn invalidate(hwnd: HWND) {
+    SESSION.invalidate();
+    unsafe {
+        PostMessageW(hwnd, DISMISS, 0, 0);
+    }
+}
+
+// Do not mutate Shell from the synchronous window procedure. Windows can
+// re-enter it during focus, DWM, COM or control changes.
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                view::paint(hwnd);
+                0
+            }
+            WM_ERASEBKGND => 1,
+            WM_DRAWITEM if l != 0 && w > 0 => {
+                view::draw(&*(l as *const DRAWITEMSTRUCT));
+                1
+            }
+            // The buttons paint themselves whole: nothing to erase first.
+            WM_CTLCOLORBTN => GetStockObject(NULL_BRUSH) as isize,
+            WM_COMMAND if matches!((w >> 16) as u32, BN_CLICKED | BN_DOUBLECLICKED) && l != 0 => {
+                // The second of two quick taps arrives as a double click.
+                let again = if w >> 16 == 0 { 0 } else { AGAIN };
+                let id = (view::generation() << 16) | again | (w & (AGAIN - 1));
+                PostMessageW(hwnd, CLICK, id, l);
+                0
+            }
+            WM_ACTIVATEAPP if w == 0 => {
+                invalidate(hwnd);
+                DefWindowProcW(hwnd, msg, w, l)
+            }
+            WM_ACTIVATE if w & 0xffff == WA_INACTIVE as usize => {
+                invalidate(hwnd);
+                DefWindowProcW(hwnd, msg, w, l)
+            }
+            WM_DEVICECHANGE => {
+                PostMessageW(hwnd, DEVICE, 0, 0);
+                DefWindowProcW(hwnd, msg, w, l)
+            }
+            WM_WTSSESSION_CHANGE => {
+                match w as u32 {
+                    WTS_SESSION_LOCK
+                    | WTS_SESSION_LOGOFF
+                    | WTS_CONSOLE_DISCONNECT
+                    | WTS_REMOTE_DISCONNECT => {
+                        AWAY.set(true);
+                        invalidate(hwnd)
+                    }
+                    WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => {
+                        AWAY.set(false);
+                        PostMessageW(hwnd, RESIZE, 0, 0);
+                    }
+                    _ => (),
+                }
+                0
+            }
+            WM_POWERBROADCAST => {
+                match w as u32 {
+                    PBT_APMSUSPEND => {
+                        DARK_SCREEN.set(true);
+                        invalidate(hwnd);
+                    }
+                    PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => {
+                        DARK_SCREEN.set(false);
+                        PostMessageW(hwnd, RESIZE, 0, 0);
+                    }
+                    PBT_POWERSETTINGCHANGE if l != 0 => {
+                        let data = &*(l as *const POWERBROADCAST_SETTING);
+                        if data.DataLength >= 4 {
+                            let off = data.Data.as_ptr().cast::<u32>().read_unaligned() == 0;
+                            DARK_SCREEN.set(off);
+                            if off {
+                                invalidate(hwnd)
+                            } else {
+                                PostMessageW(hwnd, RESIZE, 0, 0);
+                            }
+                        }
+                    }
+                    _ => (),
+                }
+                1
+            }
+            WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+                PostMessageW(hwnd, RESIZE, 0, 0);
+                0
+            }
+            WM_CLOSE => {
+                SESSION.invalidate();
+                PostQuitMessage(0);
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, w, l),
+        }
+    }
+}
+
+fn message_loop(hwnd: HWND, hotkey: bool) {
+    let mut dock = dock::Dock::default();
+    let mut shell = Shell::new(hwnd, hotkey);
+    shell.open();
+    if available_session()
+        && !shell.exit
+        && !shell.visible()
+        && shell.dock_enabled()
+        && !dock.enable(&shell)
+    {
+        shell.dock_failed();
+    }
+    let mut msg = MSG::default();
+    while !shell.exit {
+        match next(&mut msg, shell.view.moving()) {
+            Some(true) if dock.owns(&msg) && !available_session() => dock.pause(),
+            Some(true) if dock.owns(&msg) => match dock.handle(&msg) {
+                Ok(Some(action)) => shell.shortcut(action),
+                Ok(None) => (),
+                Err(()) => break,
+            },
+            Some(true) => {
+                if msg.hwnd == hwnd && matches!(msg.message, INVOKE | WM_HOTKEY) {
+                    dock.before_capture();
+                }
+                handle(&mut shell, hwnd, &msg)
+            }
+            Some(false) => shell.view.step(),
+            None => break,
+        }
+        if shell.visible() || !shell.dock_enabled() || shell.exit || !available_session() {
+            dock.pause();
+        } else if !dock.enable(&shell) {
+            shell.dock_failed();
+        }
+    }
+    dock.pause();
+    shell.hide();
+}
+
+fn handle(shell: &mut Shell, hwnd: HWND, msg: &MSG) {
+    let (w, l) = (msg.wParam, msg.lParam);
+    if msg.message == WM_MOUSEWHEEL
+        && (msg.hwnd == hwnd || unsafe { IsChild(hwnd, msg.hwnd) != 0 })
+        && shell.active()
+    {
+        shell.wheel((w >> 16) as i16);
+        return;
+    }
+    if msg.hwnd != hwnd {
+        // COM apartments and native controls can own other windows/timers
+        // on this thread. Never interpret their messages as panel commands.
+        let ours = unsafe { IsChild(hwnd, msg.hwnd) != 0 };
+        if !ours || !matches!(msg.message, WM_KEYDOWN | WM_CHAR | WM_SYSKEYDOWN) {
+            if ours && shell.active() {
+                match shell.view.swipe(msg) {
+                    Release::Tap => shell.view.follow(msg),
+                    Release::Cancel => return,
+                    Release::Page(action) => return shell.page_by_touch(action),
+                }
+            }
+            return dispatch(msg);
+        }
+    }
+    match msg.message {
+        WM_HOTKEY if w == HOTKEY as usize && available_session() => {
+            if shell.active() {
+                shell.back_to_origin()
+            } else {
+                shell.open()
+            }
+        }
+        INVOKE if available_session() => {
+            if !shell.active() {
+                shell.open()
+            }
+        }
+        DISMISS if shell.visible() && !shell.active() => shell.hide(),
+        DEVICE if shell.active() => shell.devices_changed(),
+        RESIZE if shell.active() => shell.relayout(),
+        NEWS if shell.active() => shell.news(),
+        WM_TIMER if w == INPUT_TIMER => shell.tick(),
+        WM_TIMER if w == VERIFY_TIMER => shell.verify(),
+        CLICK if shell.active() && w >> 16 == view::generation() => {
+            shell.click(w & (AGAIN - 1), l, w & AGAIN != 0)
+        }
+        WM_LBUTTONDOWN | WM_LBUTTONUP if shell.active() => {
+            shell.behind(msg.message == WM_LBUTTONUP, l)
+        }
+        WM_KEYDOWN if shell.active() => {
+            let v = w as u16;
+            if v == VK_TAB {
+                return shell.tab_focus(down(VK_SHIFT));
+            }
+            if v == VK_SPACE && shell.editing() {
+                return;
+            }
+            if v == VK_SPACE && shell.searching() {
+                if !down(VK_CONTROL) && !down(VK_MENU) {
+                    shell.search(' ')
+                }
+                return;
+            }
+            if let Some(action) = key(v) {
+                let arrow = matches!(
+                    action,
+                    Action::Left | Action::Right | Action::Up | Action::Down
+                );
+                if arrow || l & (1 << 30) == 0 {
+                    shell.keyboard(action);
+                }
+                return;
+            }
+            if v == VK_F10 || down(VK_CONTROL) || down(VK_MENU) {
+                return;
+            }
+            dispatch(msg)
+        }
+        WM_CHAR if shell.active() => {
+            if let Some(c) = char::from_u32(w as u32) {
+                shell.search(c)
+            }
+        }
+        WM_SYSKEYDOWN if w == VK_F10 as usize => {}
+        _ => dispatch(msg),
+    }
+}
+
+fn warn(s: &str) {
+    unsafe {
+        MessageBoxW(null_mut(), wide(s).as_ptr(), TITLE, MB_OK | MB_ICONWARNING);
+    }
+}
+
+pub fn run<const PRACTICE: bool>() {
+    let class_name = if PRACTICE {
+        w!("LegionPanel.Practice.v1")
+    } else {
+        CLASS
+    };
+    let title = if PRACTICE {
+        w!("Legion Panel · Práctica")
+    } else {
+        TITLE
+    };
+    if !desktop::allowed() {
+        return;
+    }
+    // What is opened from here inherits the folder, and would lock that of the panel.
+    if let Some(home) = std::env::home_dir() {
+        let _ = std::env::set_current_dir(home);
+    }
+    // SAFETY: this is the only UI thread. All handles are released on exit.
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let lock = CreateMutexW(null(), 0, w!("Local\\LegionPanel.Instance.v1"));
+        if lock.is_null() {
+            return;
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let first = FindWindowW(class_name, null());
+            if first.is_null() || PRACTICE {
+                CloseHandle(lock);
+                warn("Cierra la otra instancia de Legion Panel o Práctica antes de continuar.");
+                return;
+            }
+            if !first.is_null() {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(first, &mut pid);
+                if pid != 0 {
+                    AllowSetForegroundWindow(pid);
+                }
+                PostMessageW(first, INVOKE, 0, 0);
+            }
+            CloseHandle(lock);
+            return;
+        }
+        let com = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+        if com < 0 {
+            CloseHandle(lock);
+            warn("Windows no pudo preparar el escritorio.");
+            return;
+        }
+        let instance = GetModuleHandleW(null());
+        let class = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(proc),
+            hInstance: instance,
+            hIcon: LoadIconW(instance, 101 as *const u16),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        let hwnd = if RegisterClassW(&class) != 0 {
+            CreateWindowExW(
+                WS_EX_APPWINDOW,
+                class_name,
+                title,
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                null_mut(),
+                null_mut(),
+                instance,
+                null(),
+            )
+        } else {
+            null_mut()
+        };
+        if hwnd.is_null() {
+            warn("No se pudo crear el panel.");
+        } else {
+            no_gestures(hwnd);
+            dwm(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, true);
+            let hotkey = !PRACTICE
+                && RegisterHotKey(
+                    hwnd,
+                    HOTKEY,
+                    MOD_NOREPEAT | MOD_CONTROL | MOD_SHIFT,
+                    VK_F10 as u32,
+                ) != 0;
+            let registered = WTSRegisterSessionNotification(hwnd, 0) != 0;
+            let power = RegisterPowerSettingNotification(hwnd, &GUID_SESSION_DISPLAY_STATUS, 0);
+            if PRACTICE {
+                practice::run(hwnd);
+            } else {
+                message_loop(hwnd, hotkey);
+            }
+            if power != 0 {
+                UnregisterPowerSettingNotification(power);
+            }
+            if registered {
+                WTSUnRegisterSessionNotification(hwnd);
+            }
+            if hotkey {
+                UnregisterHotKey(hwnd, HOTKEY);
+            }
+            DestroyWindow(hwnd);
+        }
+        CoUninitialize();
+        CloseHandle(lock);
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+    #[test]
+    fn waking_a_locked_console_does_not_restore_the_strip() {
+        AWAY.set(true);
+        DARK_SCREEN.set(true);
+        assert!(!available_session());
+        DARK_SCREEN.set(false);
+        assert!(!available_session());
+        AWAY.set(false);
+        assert!(available_session());
+        DARK_SCREEN.set(true);
+        assert!(!available_session());
+        DARK_SCREEN.set(false);
+    }
+}

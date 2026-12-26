@@ -1,0 +1,1542 @@
+//! Turns input into actions on the desktop, and what is known into frames.
+use super::{
+    INPUT_TIMER, NEWS, SESSION, VERIFY_TIMER, down,
+    icons::{self, Icons, Source},
+    keyboard,
+    view::View,
+    win::*,
+};
+use legion_panel::{
+    audio, brightness,
+    canvas::legible,
+    desktop::{self, Window},
+    files::{Browser, Listing},
+    input::{Action, Input},
+    launch::{self, App, FavoriteEditor},
+    media::{self, Command, Watch},
+    panel::{Deadline, Effect, Guard, MUSIC, PAD_SETTING, Page, is_game_client, move_origin_last},
+    ui::*,
+};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver},
+    },
+    time::Duration,
+};
+
+/// How long something has to be held on the pad to say so.
+const HELD: u64 = 700;
+/// Older than this, what was playing is not worth remembering.
+const RECENT: u64 = 300_000;
+/// The touch keyboard that has not come out by then is not going to.
+const PATIENCE: u64 = 900;
+const NO_LIGHT: &str = "El brillo no se puede cambiar desde aquí. Prueba en «Pantalla».";
+
+/// One slow call on its own thread. It loses its permission when the panel stops
+/// being in front, when nobody waits for it and after a few seconds.
+struct Job<T> {
+    cancel: Arc<AtomicBool>,
+    receiver: Receiver<T>,
+    deadline: Deadline,
+}
+
+impl<T: Send + 'static> Job<T> {
+    fn start(
+        owner: HWND,
+        session: usize,
+        work: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static,
+    ) -> Option<Self> {
+        let (sender, receiver) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let token = Arc::clone(&cancel);
+        let owner = owner as isize;
+        let deadline = Deadline {
+            started: now(),
+            session,
+        };
+        std::thread::Builder::new()
+            .name("system-control".into())
+            .spawn(move || {
+                let current =
+                    || !token.load(Ordering::Acquire) && deadline.current(&SESSION, now());
+                let permitted = || {
+                    current()
+                        && desktop::allowed()
+                        && unsafe {
+                            GetForegroundWindow() as isize == owner && IsIconic(owner as HWND) == 0
+                        }
+                        && current()
+                };
+                let _ = sender.send(work(&permitted));
+            })
+            .ok()?;
+        Some(Self {
+            cancel,
+            receiver,
+            deadline,
+        })
+    }
+    /// Some once it is over: its result, or None if it never came.
+    fn poll(&self, t: u64) -> Option<Option<T>> {
+        match self.receiver.try_recv() {
+            Err(mpsc::TryRecvError::Empty) if self.deadline.current(&SESSION, t) => None,
+            result => Some(result.ok()),
+        }
+    }
+}
+impl<T> Drop for Job<T> {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release)
+    }
+}
+
+pub(super) struct Shell {
+    hwnd: HWND,
+    pub view: View,
+    pub exit: bool,
+    hotkey: bool,
+    visible: bool,
+    session: usize,
+    w: i32,
+    h: i32,
+    s: State,
+    guard: Guard,
+    origin: Option<Window>,
+    verify: Option<Window>,
+    input: Input,
+    slot: Option<usize>,
+    held_since: Option<u64>,
+    chord_held: bool,
+    /// A press on the desktop behind that waits for its release.
+    leaving: bool,
+    icons: Icons,
+    /// In the order of the catalog.
+    sources: Vec<Option<Source>>,
+    /// The catalog that is being read.
+    apps: Option<Receiver<Vec<App>>>,
+    news: bool,
+    music: Option<Watch>,
+    player: Option<Job<bool>>,
+    /// Waits for the one in progress.
+    command: Option<Command>,
+    light: Option<Job<Option<u8>>>,
+    /// Asked for while another change was in progress.
+    dimming: i32,
+    light_read: bool,
+    folder: Option<Job<Option<Listing>>>,
+    cursor: Option<(String, usize)>,
+    opened: u64,
+    closed: u64,
+    launched: u64,
+    expires: u64,
+    /// When the touch keyboard was asked for, until it is known to be there.
+    asked: Option<u64>,
+    /// It was on the screen the last time that was looked at.
+    out: bool,
+    next_look: u64,
+    next_scan: u64,
+    next_check: u64,
+    next_update: u64,
+    next_second: u64,
+    wheel_delta: i32,
+}
+
+impl Shell {
+    pub fn new(hwnd: HWND, hotkey: bool) -> Self {
+        // The rest is read once open.
+        let catalog = launch::catalog(vec![]);
+        Self {
+            hwnd,
+            view: View::new(hwnd),
+            exit: false,
+            hotkey,
+            visible: false,
+            session: SESSION.id(),
+            w: 0,
+            h: 0,
+            sources: sources(&catalog),
+            apps: None,
+            s: State {
+                favorites: launch::load_favorites(&catalog),
+                filtered: launch::filtered(&catalog, ""),
+                catalog,
+                prefs: load_preferences(),
+                ..State::default()
+            },
+            guard: Guard::default(),
+            origin: None,
+            verify: None,
+            input: Input::default(),
+            slot: None,
+            held_since: None,
+            chord_held: true,
+            leaving: false,
+            icons: Icons::new(hwnd, NEWS),
+            news: false,
+            music: None,
+            player: None,
+            command: None,
+            light: None,
+            dimming: 0,
+            light_read: false,
+            folder: None,
+            cursor: None,
+            opened: 0,
+            closed: 0,
+            launched: 0,
+            expires: 0,
+            asked: None,
+            out: false,
+            next_look: 0,
+            next_scan: 0,
+            next_check: 0,
+            next_update: 0,
+            next_second: 0,
+            wheel_delta: 0,
+        }
+    }
+    pub fn visible(&self) -> bool {
+        self.visible
+    }
+    pub fn editing(&self) -> bool {
+        self.s.nav.editing()
+    }
+    pub fn searching(&self) -> bool {
+        self.s.nav.page() == Page::Library
+            || self.s.nav.page() == Page::Files && self.s.files.searchable()
+    }
+    pub fn active(&self) -> bool {
+        self.visible
+            && SESSION.valid(self.session)
+            && unsafe {
+                GetForegroundWindow() == self.hwnd
+                    && IsWindowVisible(self.hwnd) != 0
+                    && IsIconic(self.hwnd) == 0
+            }
+    }
+    fn permitted(&mut self) -> bool {
+        if self.exit || !desktop::allowed() {
+            self.exit = true;
+            self.hide();
+            return false;
+        }
+        true
+    }
+    fn may_write(&self) -> bool {
+        !self.exit && desktop::allowed() && self.active()
+    }
+
+    fn rearm_pad(&mut self) {
+        self.input.rearm();
+        (self.held_since, self.next_scan) = (None, 0);
+    }
+    fn reset_pad(&mut self) {
+        self.input.reset();
+        (self.slot, self.held_since, self.next_scan) = (None, None, 0);
+    }
+    /// One look, so that the first picture already counts on it.
+    fn find_pad(&mut self) {
+        self.s.pad = if self.s.prefs.no_pad {
+            Pad::Off
+        } else if read_pad(None).iter().any(Option::is_some) {
+            Pad::Ready
+        } else {
+            Pad::Missing
+        };
+    }
+    pub fn devices_changed(&mut self) {
+        self.rearm_pad();
+        self.next_update = 0;
+    }
+
+    /// True if there is something different to show.
+    fn poll_status(&mut self) -> bool {
+        self.next_update = now() + 3000;
+        let s = &mut self.s;
+        let new = (clock(), battery(), online(), audio::read());
+        let old = (s.clock, s.battery, s.online, s.volume);
+        (s.clock, s.battery, s.online, s.volume) = new;
+        new != old
+    }
+
+    pub fn relayout(&mut self) {
+        let Some(size) = self.view.place(self.hwnd, false) else {
+            self.exit = true;
+            return;
+        };
+        if size != (self.w, self.h) {
+            (self.w, self.h) = size;
+            self.rearm_pad();
+        }
+        self.s.palette = system_palette();
+        self.render();
+    }
+
+    fn refresh_windows(&mut self) {
+        self.s.windows = desktop::list(self.hwnd as isize);
+        if let Some(origin) = &self.origin {
+            move_origin_last(&mut self.s.windows, |w| {
+                w.hwnd == origin.hwnd && w.pid == origin.pid
+            });
+        }
+        self.s.matches.clear();
+        self.dress();
+    }
+
+    /// True if there are other applications than before.
+    fn take_apps(&mut self) -> bool {
+        let Some(apps) = &self.apps else { return false };
+        // These hold places of the catalog, or cover a page that does.
+        if self.editing() || matches!(self.s.nav.page(), Page::Game | Page::Matches | Page::Help) {
+            return false;
+        }
+        let read = match apps.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return false,
+            read => read.ok(),
+        };
+        self.apps = None;
+        let Some(catalog) = read.filter(|new| *new != self.s.catalog) else {
+            return false;
+        };
+        self.sources = sources(&catalog);
+        let favorites = launch::load_favorites(&catalog);
+        self.s.set_catalog(catalog, favorites);
+        true
+    }
+
+    /// Names and icons as far as they are known. The missing ones are asked for.
+    fn dress(&mut self) {
+        fn look(icons: &mut Icons, source: &Source) -> Look {
+            icons.ask(source);
+            icons.get(source).map_or_else(Look::default, |found| Look {
+                name: found.name.as_deref().map_or("", stem).into(),
+                icon: found.icon.clone(),
+            })
+        }
+        let (icons, s) = (&mut self.icons, &mut self.s);
+        let window = |w: &Window| {
+            let (hwnd, pid) = (w.hwnd, w.pid);
+            look(icons, &Source::Window { hwnd, pid })
+        };
+        s.looks = s.windows.iter().map(window).collect();
+        // Reading them all takes time and memory, so only when they are to be seen.
+        let all = matches!(s.nav.page(), Page::Library | Page::Edit | Page::Replace);
+        for (i, source) in self.sources.iter().enumerate() {
+            if let Some(source) = source
+                && (all || s.favorites.contains(&i))
+            {
+                icons.ask(source);
+            }
+        }
+        let app = |source: &Option<Source>| icons.get(source.as_ref()?)?.icon.clone();
+        s.icons = self.sources.iter().map(app).collect();
+        let Some(playing) = s.song.take().map(|song| song.playing) else {
+            return;
+        };
+        let known = &playing.app;
+        let source = Source::Item(format!(r"shell:AppsFolder\{known}"));
+        let mut player = look(icons, &source);
+        if player.icon.is_none()
+            && let Some(i) = s
+                .windows
+                .iter()
+                .position(|w| w.exe.eq_ignore_ascii_case(known))
+        {
+            player = s.looks[i].clone();
+        }
+        if !legible(&player.name) {
+            player.name = player_name(known).into();
+        }
+        s.song = Some(Song::new(playing, player));
+    }
+
+    /// An icon or the music has something new. It waits for the islands to stop,
+    /// because a whole new picture in the middle of a move would be noticed.
+    pub fn news(&mut self) {
+        self.news |= self.icons.poll();
+        if let Some(watch) = &mut self.music
+            && watch.poll()
+        {
+            // The same player keeps its name and icon until they are asked again.
+            let old = self.s.song.as_ref();
+            let song = watch.now().map(|playing| {
+                let same = old.filter(|old| old.playing.app == playing.app);
+                let player = same.map_or_else(Look::default, |old| old.player.clone());
+                Song::new(playing.clone(), player)
+            });
+            self.s.set_song(song);
+            self.news = true;
+        }
+    }
+
+    pub fn pins(&self) -> Vec<(usize, std::rc::Rc<legion_panel::canvas::Image>)> {
+        self.s
+            .favorites
+            .iter()
+            .take(3)
+            .filter_map(|&i| self.s.icons.get(i)?.clone().map(|icon| (i, icon)))
+            .collect()
+    }
+    pub fn shortcut(&mut self, action: legion_panel::dock::Shortcut) {
+        use legion_panel::dock::Shortcut;
+        match action {
+            Shortcut::Open(page) => self.open_at(Some(page)),
+            Shortcut::Favorite(i) => {
+                let Some(app) = self.s.catalog.get(i).cloned() else {
+                    return;
+                };
+                if !self.s.favorites.contains(&i) || self.visible || !self.permitted() {
+                    return;
+                }
+                // Go directly to a single existing window without showing a flash
+                // of the panel. Disambiguation and game confirmation use the full UI.
+                let front = unsafe { GetForegroundWindow() };
+                let still_here = || unsafe { GetForegroundWindow() == front } && desktop::allowed();
+                if !app.game && !app.exe.is_empty() {
+                    let found: Vec<_> = desktop::list(self.hwnd as isize)
+                        .into_iter()
+                        .filter(|w| w.exe.eq_ignore_ascii_case(&app.exe))
+                        .collect();
+                    if let [w] = found.as_slice() {
+                        if desktop::is_foreground(w) {
+                            return;
+                        }
+                        if desktop::activate(w, still_here) {
+                            self.verify = Some(Window {
+                                title: String::new(),
+                                ..w.clone()
+                            });
+                            unsafe {
+                                SetTimer(self.hwnd, VERIFY_TIMER, 300, None);
+                            }
+                            return;
+                        }
+                    }
+                }
+                if !still_here() {
+                    return;
+                }
+                self.open_at(Some(Page::Apps));
+                if !self.active() {
+                    return;
+                }
+                // Catalog updates may reorder favorites while the panel opens.
+                if let Some((position, &index)) = self
+                    .s
+                    .favorites
+                    .iter()
+                    .enumerate()
+                    .find(|&(_, &j)| self.s.catalog[j] == app)
+                {
+                    self.s.nav.select(position);
+                    self.run_app(index, false);
+                    self.render();
+                } else {
+                    self.tell("Los favoritos han cambiado. Elige la aplicación.");
+                    self.render();
+                }
+            }
+            Shortcut::Fold => (),
+        }
+    }
+
+    pub fn dock_enabled(&self) -> bool {
+        self.s.prefs.dock
+    }
+    pub fn dock_failed(&mut self) {
+        self.s.prefs.dock = false;
+        self.tell("Barra no disponible. El panel sigue funcionando con su atajo.");
+    }
+    pub fn open(&mut self) {
+        self.open_at(None);
+    }
+    pub fn open_at(&mut self, page: Option<Page>) {
+        if self.active() || !self.permitted() {
+            return;
+        }
+        let was_visible = self.visible;
+        self.hide();
+        if was_visible {
+            // Out of the screen before it is copied.
+            unsafe { DwmFlush() };
+        }
+        self.session = SESSION.id();
+        let source = unsafe { GetForegroundWindow() };
+        self.origin = desktop::foreground();
+        if now().saturating_sub(self.closed) > RECENT {
+            self.s.song = None;
+        }
+        self.refresh_windows();
+        self.s.nav.reopen();
+        if let Some(page) = page {
+            self.s.nav.tab(page.tab());
+            self.s.nav.select(0);
+            if page == Page::Files {
+                self.files();
+            }
+        } else if self.s.windows.is_empty() {
+            self.s.nav.tab(1)
+        }
+        // Some may have been installed or removed since the last time.
+        self.take_apps();
+        self.apps = self.apps.take().or_else(icons::applications);
+        self.s.palette = system_palette();
+        let desktop = !self.s.prefs.solid && self.s.palette.is_none();
+        let Some(size) = self.view.place(source, desktop) else {
+            self.exit = true;
+            return;
+        };
+        (self.w, self.h) = size;
+        self.visible = true;
+        self.chord_held = true;
+        self.next_check = now() + 400;
+        self.poll_status();
+        self.find_pad();
+        if !self.hotkey {
+            self.tell("Atajo ocupado. Abre el panel desde su acceso directo.");
+        } else if let Some(window) = self.verify.take()
+            && !desktop::is_foreground(&window)
+        {
+            self.tell("No se pudo confirmar el cambio. Usa Win + Tab si hace falta.");
+        }
+        // Icons seen before are back at once. New ones can come later.
+        self.icons.settle(Duration::from_millis(40));
+        self.dress();
+        self.render();
+        // Window enumeration can take time. Do not steal focus from
+        // another app if the user moved on while the panel was loading.
+        if !self.permitted() {
+            return;
+        }
+        let session = self.session;
+        if !SESSION.valid(session) || unsafe { GetForegroundWindow() } != source {
+            self.hide();
+            return;
+        }
+        self.view.reveal(source, || SESSION.valid(session));
+        if unsafe { SetTimer(self.hwnd, INPUT_TIMER, 16, None) } == 0 {
+            self.exit = true
+        }
+        if !self.active() {
+            self.hide();
+            // The desktop shortcut remains the recovery path.
+            if !self.hotkey {
+                self.exit = true;
+            }
+            return;
+        }
+        self.opened = now();
+        self.look_for_keyboard(self.opened);
+        let owner = self.hwnd as isize;
+        self.music = Watch::start(
+            // SAFETY: posting passes no pointers; a stale handle only fails.
+            move || unsafe {
+                PostMessageW(owner as HWND, NEWS, 0, 0);
+            },
+            move || SESSION.valid(session),
+        );
+    }
+
+    /// Before leaving. Windows forgets that the keyboard has to go if another
+    /// window comes forward meanwhile, so this waits for it. That is an instant
+    /// while messages are attended, and a fifth of a second otherwise. If it was
+    /// still on its way nothing tells when it is done, but it takes the same.
+    fn cancel_jobs(&mut self) {
+        (self.light, self.player, self.command) = (None, None, None);
+        self.dimming = 0;
+        let (began, typing) = (now(), self.s.typing);
+        self.typing(false);
+        let mut msg = MSG::default();
+        while typing && now() < began + 400 && (now() < began + 60 || keyboard::shown()) {
+            match next(&mut msg, true) {
+                Some(true) => dispatch(&msg),
+                Some(false) => std::thread::sleep(Duration::from_millis(4)),
+                // Closed from outside: the main loop will not see that message.
+                None => {
+                    self.exit = true;
+                    break;
+                }
+            }
+        }
+    }
+    pub fn hide(&mut self) {
+        if self.visible {
+            SESSION.invalidate();
+            self.closed = now();
+        }
+        self.cancel_jobs();
+        self.music = None;
+        self.folder = None;
+        self.cursor = None;
+        self.s.files = Browser::default();
+        self.visible = false;
+        unsafe {
+            KillTimer(self.hwnd, INPUT_TIMER);
+            KillTimer(self.hwnd, VERIFY_TIMER);
+            ShowWindow(self.hwnd, SW_HIDE);
+        }
+        self.view.clear();
+        self.icons.forget_windows();
+        (self.news, self.leaving) = (false, false);
+        (self.light_read, self.out) = (false, false);
+        self.origin = None;
+        self.guard = Guard::default();
+        let s = &mut self.s;
+        s.game = None;
+        s.editor = FavoriteEditor::default();
+        s.volume = None;
+        s.brightness = None;
+        s.windows.clear();
+        s.looks.clear();
+        s.matches.clear();
+        s.query.clear();
+        s.filtered = launch::filtered(&s.catalog, "");
+        s.notice.clear();
+        self.reset_pad();
+        self.wheel_delta = 0;
+    }
+
+    fn transfer(&mut self, w: Window) {
+        if !self.permitted() || !self.active() {
+            return;
+        }
+        if !desktop::valid(&w) {
+            self.stale();
+            return;
+        }
+        self.cancel_jobs();
+        let requested = desktop::activate(&w, || self.active());
+        if !self.permitted() {
+            return;
+        }
+        if !requested && self.active() {
+            self.tell("Windows no dio acceso. Usa Win + Tab o sal del panel.");
+            self.render();
+            return;
+        }
+        self.hide();
+        self.verify = Some(Window {
+            title: String::new(),
+            ..w
+        });
+        unsafe {
+            SetTimer(self.hwnd, VERIFY_TIMER, 300, None);
+        }
+    }
+    pub fn verify(&mut self) {
+        unsafe {
+            KillTimer(self.hwnd, VERIFY_TIMER);
+        }
+        if let Some(w) = &self.verify
+            && desktop::is_foreground(w)
+        {
+            self.verify = None
+        }
+    }
+    pub fn back_to_origin(&mut self) {
+        if !self.active() || !self.permitted() {
+            return;
+        }
+        if let Some(w) = self.origin.clone().filter(desktop::valid) {
+            self.transfer(w);
+            // Back must always provide a way out if Windows denies foreground.
+            if self.visible {
+                self.hide();
+            }
+        } else {
+            self.hide()
+        }
+    }
+    fn stale(&mut self) {
+        self.refresh_windows();
+        self.s.nav.reopen();
+        self.tell("Esa ventana ya no está disponible. Lista actualizada.");
+        self.render()
+    }
+    fn tell(&mut self, s: &str) {
+        self.s.notice = s.into();
+        self.expires = now() + 3700;
+    }
+
+    fn sound(&mut self, by: Option<i8>) {
+        let permitted = || self.may_write();
+        self.s.volume = match by {
+            Some(by) => audio::step(by, permitted),
+            None => audio::toggle(permitted),
+        };
+        if self.s.volume.is_none() {
+            self.tell("Sin salida de sonido. Elige una en «Sonido».")
+        }
+    }
+
+    /// Shows the new level at once. The changes that come meanwhile go together.
+    fn dim(&mut self, by: i32) {
+        if let Some(level) = self.s.brightness.map(i32::from) {
+            let goal = (level + by).clamp(0, 100);
+            self.dimming += goal - level;
+            self.s.brightness = Some(goal as u8);
+        } else if self.light.is_none() {
+            self.tell(NO_LIGHT);
+        }
+        self.send_light();
+    }
+    /// Without a change it only reads the level.
+    fn send_light(&mut self) {
+        if self.light.is_none() {
+            let by = std::mem::take(&mut self.dimming) as i8;
+            self.light = Job::start(self.hwnd, self.session, move |permitted| {
+                brightness::change(by, permitted)
+            });
+        }
+    }
+
+    fn play(&mut self, command: Command) {
+        let Some(song) = &self.s.song else { return };
+        let controls = song.playing.controls;
+        let possible = match command {
+            Command::Toggle => controls.play_pause,
+            Command::Next => controls.next,
+            Command::Previous => controls.previous,
+        };
+        if !possible {
+            self.tell("Este reproductor no lo permite ahora.");
+        } else if self.player.is_some() {
+            self.command = Some(command);
+        } else {
+            self.player = Job::start(self.hwnd, self.session, move |permitted| {
+                media::send(command, permitted)
+            });
+        }
+    }
+
+    fn finish_jobs(&mut self, t: u64) -> bool {
+        let light = self.light.as_ref().and_then(|job| job.poll(t));
+        let player = self.player.as_ref().and_then(|job| job.poll(t));
+        let listing = self
+            .folder
+            .as_ref()
+            .filter(|_| self.s.nav.page() == Page::Files)
+            .and_then(|job| job.poll(t));
+        let any = listing.is_some() || light.is_some() || player.is_some();
+        if let Some(result) = listing {
+            self.folder = None;
+            let at = self.s.files.finish(result.flatten(), self.cursor.take());
+            if self.s.nav.page() == Page::Files {
+                self.s.nav.select(at);
+                self.rearm_pad();
+            }
+        }
+        if let Some(result) = light {
+            self.light = None;
+            if let Some(level) = result.flatten() {
+                let goal = i32::from(level) + self.dimming;
+                self.s.brightness = Some(goal.clamp(0, 100) as u8);
+                if self.dimming != 0 {
+                    self.send_light();
+                }
+            } else {
+                self.dimming = 0;
+                // The first reading fails in silence: nobody asked for it.
+                if self.s.brightness.take().is_some() {
+                    self.tell(NO_LIGHT)
+                }
+            }
+        }
+        if let Some(result) = player {
+            self.player = None;
+            if result != Some(true) {
+                self.tell("El reproductor no respondió.")
+            }
+            if let Some(watch) = &self.music {
+                watch.nudge();
+            }
+            if let Some(command) = self.command.take() {
+                self.play(command)
+            }
+        }
+        any
+    }
+
+    fn files(&mut self) {
+        self.folder = None;
+        self.cursor = None;
+        self.s.files = Browser::default();
+        self.s.nav.push(Page::Files);
+    }
+    fn read_folder(&mut self, restore: Option<(String, usize)>) {
+        self.s.nav.select(0);
+        self.cursor = restore;
+        let location = self.s.files.location.clone();
+        self.folder = Job::start(self.hwnd, self.session, move |permit| location.read(permit));
+        if self.folder.is_none() {
+            self.s.files.finish(None, None);
+        }
+    }
+    fn parent_folder(&mut self) {
+        self.folder = None;
+        if let Some(cursor) = self.s.files.up() {
+            if self.s.files.home() {
+                self.s.nav.select(cursor.1);
+            } else {
+                self.read_folder(Some(cursor))
+            }
+        } else {
+            self.s.nav.back();
+        }
+    }
+    fn explore(&mut self, index: Option<usize>) {
+        let Some(target) = self.s.files.selection(index) else {
+            return;
+        };
+        self.cancel_jobs();
+        if target.show(|| self.may_write()) {
+            self.hide()
+        } else if self.active() {
+            self.tell("El elemento ya no está disponible. Vuelve y entra de nuevo.");
+        }
+    }
+
+    fn begin_edit(&mut self) {
+        let index = self.s.nav.selected();
+        self.s.editor = FavoriteEditor::begin(&self.s.favorites);
+        self.s.nav.push(Page::Edit);
+        self.s.nav.select(index);
+        self.s.notice.clear();
+    }
+    fn end_edit(&mut self, save: bool) {
+        if save {
+            let allowed = self.may_write();
+            let s = &mut self.s;
+            let write = |items: &[usize]| launch::save_favorites(&s.catalog, items);
+            if !allowed || !s.editor.commit(&mut s.favorites, write) {
+                return self.tell("No se pudo guardar. Prueba otra vez o descarta los cambios.");
+            }
+        }
+        let index = self.s.nav.selected();
+        self.s.nav.back();
+        self.s.nav.select(index);
+        self.s.editor = FavoriteEditor::default();
+        self.tell(if save {
+            "Favoritos guardados."
+        } else {
+            "Cambios descartados."
+        });
+    }
+    fn cancel_replacement(&mut self) {
+        self.s.editor.cancel_replace();
+        self.s.nav.back();
+        self.s.notice.clear();
+    }
+    fn edit_hint(&mut self) {
+        self.tell(if self.s.nav.page() == Page::Replace {
+            "Elige cuál sustituir o cancela."
+        } else if self.s.touch() {
+            "Guarda con el botón de arriba o descarta los cambios."
+        } else {
+            "X guarda los favoritos y B descarta los cambios."
+        });
+    }
+    fn library(&mut self) {
+        self.s.search("");
+        self.dress();
+    }
+    /// The touch keyboard comes out to search, and goes with whatever ends it.
+    fn typing(&mut self, on: bool) {
+        if on || self.s.typing {
+            keyboard::ask(on, !self.s.touch());
+            self.s.write(on);
+            self.asked = on.then(now);
+            // Finding it there, even if it never left, is then something new.
+            self.out &= !on;
+        }
+    }
+    /// It can also be brought out with the pad and put away with its own button.
+    /// True if that changes something.
+    fn look_for_keyboard(&mut self, t: u64) -> bool {
+        self.next_look = t + 150;
+        let out = keyboard::shown();
+        if !self.searching() {
+            // Left out by another application, it covers the islands.
+            if out {
+                keyboard::ask(false, false);
+            }
+            return false;
+        }
+        if std::mem::replace(&mut self.out, out) != out {
+            self.asked = None;
+            if self.s.keys != out {
+                self.s.write(out);
+                self.rearm_pad();
+                return true;
+            }
+        } else if self.asked.is_some_and(|since| t >= since + PATIENCE) {
+            self.asked = None;
+            self.s.keys = false;
+            self.tell("Abre el teclado con Legion L + B.");
+            return true;
+        }
+        false
+    }
+
+    fn run_app(&mut self, index: usize, ready: bool) {
+        let Some(app) = self.s.catalog.get(index) else {
+            return;
+        };
+        if app.game && !ready {
+            self.s.game = Some(Game::App(index));
+            self.s.nav.push(Page::Game);
+            self.guard.show_game_prompt(now());
+            return;
+        }
+        let game = app.game;
+        let found: Vec<_> = self
+            .s
+            .windows
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| {
+                !app.exe.is_empty() && w.exe.eq_ignore_ascii_case(&app.exe) && desktop::valid(w)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if found.len() > 1 && !game {
+            self.s.matches = found;
+            self.s.nav.push(Page::Matches);
+            return;
+        }
+        let existing = found.first().map(|&i| self.s.windows[i].clone());
+        if !self.permitted() || !self.active() {
+            return;
+        }
+        if let Some(window) = existing {
+            self.transfer(window);
+            if game && !self.visible {
+                self.exit = true
+            }
+            return;
+        }
+        if now().saturating_sub(self.launched) < 1100 {
+            self.tell("Espera a que se abra la aplicación.");
+            return;
+        }
+        self.cancel_jobs();
+        if launch::launch(&self.s.catalog[index], || self.may_write()) {
+            self.launched = now();
+            self.hide();
+            self.exit = game;
+        } else if self.permitted() && self.active() {
+            self.tell("No se pudo abrir la aplicación.");
+        }
+    }
+    fn choose_window(&mut self, w: Window) {
+        let known = |a: &App| a.game && a.exe.eq_ignore_ascii_case(&w.exe);
+        if is_game_client(&w.exe) || self.s.catalog.iter().any(known) {
+            self.s.game = Some(Game::Window(w));
+            self.s.nav.push(Page::Game);
+            self.guard.show_game_prompt(now());
+        } else {
+            self.transfer(w)
+        }
+    }
+    fn setting(&mut self, section: &str) {
+        self.cancel_jobs();
+        if launch::open_settings(section, || self.may_write()) {
+            self.hide();
+        } else if self.permitted() && self.active() {
+            self.tell("Windows no pudo abrir estos ajustes.");
+        }
+    }
+
+    fn slider_hint(&mut self) {
+        self.tell(if self.s.touch() {
+            "Toca + o − para cambiarlo."
+        } else {
+            "Cámbialo con izquierda y derecha."
+        });
+    }
+    fn control(&mut self, i: usize) {
+        match i {
+            2 => self.sound(None),
+            3 => self.setting("network-wifi"),
+            4 => self.setting("bluetooth"),
+            5 => self.setting("display"),
+            6 => self.setting("sound"),
+            7 => self.s.nav.push(Page::Options),
+            8 => self.exit = true,
+            _ => self.slider_hint(),
+        }
+    }
+    fn save(&mut self) {
+        if !save_preferences(&self.s.prefs) {
+            self.tell("Cambio activo solo durante esta sesión.")
+        }
+    }
+    fn option(&mut self, i: usize) {
+        let prefs = &mut self.s.prefs;
+        match i {
+            PAD_SETTING => {
+                prefs.no_pad = !prefs.no_pad;
+                if prefs.no_pad {
+                    self.tell("El mando ya no mueve el panel. Aquí mismo puedes recuperarlo.");
+                }
+                self.reset_pad();
+                self.find_pad();
+            }
+            1 => {
+                prefs.solid = !prefs.solid;
+                if !prefs.solid && self.s.palette.is_none() && !self.view.has_desktop() {
+                    self.tell("Lo verás la próxima vez que abras el panel.");
+                }
+            }
+            2 => prefs.previews = !prefs.previews,
+            3 => prefs.dock = !prefs.dock,
+            _ => return self.slider_hint(),
+        }
+        self.save()
+    }
+    fn adjust(&mut self, i: usize, by: i32) {
+        self.s.nav.select(i);
+        let prefs = &mut self.s.prefs;
+        match (self.s.nav.page(), i) {
+            (Page::Controls, 0) => self.sound(Some(5 * by as i8)),
+            (Page::Controls, 1) => self.dim(5 * by),
+            (Page::Options, 4 | 5) => {
+                let side = if i == 4 {
+                    &mut prefs.left
+                } else {
+                    &mut prefs.right
+                };
+                *side = (*side - by).clamp(-2, 2);
+                self.save()
+            }
+            _ => {}
+        }
+    }
+
+    fn choose(&mut self, i: usize) {
+        let count = self.s.items();
+        if i >= count {
+            return;
+        }
+        let page = self.s.nav.page();
+        if page == Page::Game && i == 1 && !self.guard.can_start_game(now()) {
+            self.tell("Confirma de nuevo para salir y abrir el juego.");
+            return;
+        }
+        self.s.nav.select(i);
+        match page {
+            Page::Windows | Page::Matches => {
+                if let Some(w) = self.s.window_at(i) {
+                    self.choose_window(self.s.windows[w].clone())
+                }
+            }
+            Page::Files if self.s.files.at(i).is_some_and(|e| e.directory) => {
+                self.typing(false);
+                if self.s.files.enter(i) {
+                    self.read_folder(None);
+                } else {
+                    self.tell("Para seguir, abre la carpeta en el Explorador.");
+                }
+            }
+            Page::Files => self.explore(Some(i)),
+            Page::Apps if i == self.s.favorites.len() + 1 => self.files(),
+            Page::Apps | Page::Library => match self.s.app_at(i) {
+                Some(app) => self.run_app(app, false),
+                None => self.library(),
+            },
+            Page::Edit => {
+                if let Some(app) = self.s.app_at(i) {
+                    self.s.editor.toggle(app);
+                    self.s.notice.clear();
+                    if self.s.editor.candidate().is_some() {
+                        self.s.nav.push(Page::Replace);
+                        self.guard.show_replacement(now());
+                    }
+                }
+            }
+            Page::Replace => {
+                if self.guard.can_replace(now()) && self.s.editor.replace(i) {
+                    self.s.nav.back();
+                    self.tell("Sustitución preparada. Falta guardar.");
+                }
+            }
+            // In silence only the volume row is left.
+            Page::Music => match i + MUSIC - count {
+                0 => self.play(Command::Toggle),
+                1 => self.play(Command::Previous),
+                2 => self.play(Command::Next),
+                3 => self.sound(None),
+                4 => self.sound(Some(-5)),
+                5 => self.sound(Some(5)),
+                _ => self.setting("sound"),
+            },
+            Page::Controls => self.control(i),
+            Page::Options => self.option(i),
+            Page::Help => {
+                if let Some(link) = HELP[i].link {
+                    self.s.nav.tab(link.tab());
+                    if link == Page::Files {
+                        self.files()
+                    } else {
+                        self.s.nav.push(link);
+                    }
+                }
+            }
+            Page::Game if i == 0 => {
+                self.s.nav.back();
+            }
+            Page::Game => {
+                match self.s.game.take() {
+                    Some(Game::App(index)) => self.run_app(index, true),
+                    Some(Game::Window(w)) => {
+                        self.transfer(w);
+                        if !self.visible {
+                            self.exit = true
+                        }
+                    }
+                    None => {}
+                }
+                if self.visible && self.s.nav.page() == Page::Game {
+                    self.s.nav.back();
+                }
+            }
+        }
+    }
+
+    /// What X and the round button of the header do.
+    fn context(&mut self) {
+        match self.s.nav.page() {
+            Page::Windows => {
+                self.refresh_windows();
+                self.s.nav.select(0);
+                self.tell("Lista actualizada.");
+            }
+            Page::Library if !self.s.query.is_empty() => self.library(),
+            Page::Library if self.s.typing => self.typing(false),
+            Page::Library if !self.s.filtered.is_empty() => self.begin_edit(),
+            Page::Apps => self.library(),
+            Page::Files if !self.s.files.query.is_empty() => self.filter_files(""),
+            Page::Files if self.s.typing => self.typing(false),
+            Page::Files if !self.s.files.failed => self.explore(None),
+            Page::Edit => self.end_edit(true),
+            _ => {}
+        }
+    }
+    fn act(&mut self, a: Action) {
+        if !self.permitted() || !self.active() {
+            return;
+        }
+        let page = self.s.nav.page();
+        match a {
+            Action::PrevTab | Action::NextTab | Action::Help if self.editing() => self.edit_hint(),
+            Action::Back if page == Page::Files && self.s.typing => self.typing(false),
+            Action::Back if page == Page::Files && !self.s.files.query.is_empty() => {
+                self.filter_files("")
+            }
+            Action::Back if page == Page::Files => self.parent_folder(),
+            Action::Back if page == Page::Edit => self.end_edit(false),
+            Action::Back if page == Page::Replace => self.cancel_replacement(),
+            Action::Back if page == Page::Library && self.s.typing => self.typing(false),
+            Action::Back if page == Page::Library && !self.s.query.is_empty() => self.library(),
+            // The arrows of the touch keyboard, which has no others.
+            Action::Left | Action::Right if self.s.typing => {
+                let count = self.s.items();
+                self.s.nav.step(a == Action::Right, count)
+            }
+            Action::Context => self.context(),
+            _ => {
+                let count = self.s.items();
+                match self.s.nav.act(a, count) {
+                    Effect::Return => self.back_to_origin(),
+                    Effect::Choose(i) => self.choose(i),
+                    Effect::Adjust(i, by) => self.adjust(i, by),
+                    Effect::Context(_) => self.context(),
+                    Effect::Stay => {}
+                }
+            }
+        }
+        self.render();
+    }
+
+    fn filter_files(&mut self, text: &str) {
+        let at = self.s.files.filter(text, self.s.nav.selected());
+        self.s.nav.select(if self.s.typing { 0 } else { at });
+    }
+    pub fn search(&mut self, c: char) {
+        if !self.searching() || !self.permitted() || !self.active() {
+            return;
+        }
+        let files = self.s.nav.page() == Page::Files;
+        let mut query = if files {
+            self.s.files.query.clone()
+        } else {
+            self.s.query.clone()
+        };
+        if c == '\u{8}' {
+            query.pop();
+        } else if c == ' ' && query.is_empty() {
+            // Y writes it on the touch keyboard, and Y is what brings it out.
+            return;
+        } else if query.chars().count() < 32 && !c.is_control() {
+            query.push(c)
+        } else {
+            return;
+        }
+        unsafe {
+            SetFocus(self.hwnd);
+        }
+        if files {
+            self.filter_files(&query)
+        } else {
+            self.s.search(&query);
+        }
+        // With the pad of the keyboard, B may come right after a letter.
+        if !self.s.keys {
+            self.rearm_pad();
+        }
+        self.render();
+    }
+    pub fn tab_focus(&mut self, reverse: bool) {
+        self.rearm_pad();
+        self.view.tab(reverse)
+    }
+    pub fn wheel(&mut self, delta: i16) {
+        self.wheel_delta += i32::from(delta);
+        if self.wheel_delta.abs() >= 120 {
+            let action = if self.wheel_delta < 0 {
+                Action::NextPage
+            } else {
+                Action::PrevPage
+            };
+            self.wheel_delta %= 120;
+            self.page_by_touch(action);
+        }
+    }
+    pub fn page_by_touch(&mut self, a: Action) {
+        let start = self.s.nav.start();
+        let size = self.s.nav.page().per_page();
+        if (a == Action::PrevPage && start > 0)
+            || (a == Action::NextPage && start + size < self.s.items())
+        {
+            self.keyboard(a)
+        }
+    }
+    pub fn keyboard(&mut self, a: Action) {
+        self.rearm_pad();
+        if self.guard.is_echo(a, now()) {
+            return;
+        }
+        if a == Action::Confirm
+            && let Some(id) = self.view.focused()
+        {
+            self.press(id, false);
+            return;
+        }
+        unsafe {
+            SetFocus(self.hwnd);
+        }
+        self.act(a)
+    }
+    pub fn click(&mut self, id: usize, h: isize, again: bool) {
+        if self.view.owns(id, h) {
+            self.rearm_pad();
+            self.press(id, again)
+        }
+    }
+    /// `again` is the second of two quick taps. It only counts where repeating
+    /// makes sense: elsewhere it would land on whatever the first one opened.
+    fn press(&mut self, id: usize, again: bool) {
+        if !self.permitted() || !self.active() {
+            return;
+        }
+        let action = match id {
+            BACK | HEADER_BACK => Some(Action::Back),
+            ACCEPT => Some(Action::Confirm),
+            PREV_PAGE => Some(Action::PrevPage),
+            NEXT_PAGE => Some(Action::NextPage),
+            EXTRA => Some(Action::Context),
+            _ => None,
+        };
+        let (count, start) = (self.s.items(), self.s.nav.start());
+        let repeats = match id {
+            PREV | NEXT | PREV_PAGE | NEXT_PAGE | LESS.. => true,
+            // Skipping songs and changing the volume, but not pausing or muting.
+            CARD..LESS => {
+                let item = start + id - CARD + MUSIC - count.min(MUSIC);
+                self.s.nav.page() == Page::Music && matches!(item, 1 | 2 | 4 | 5)
+            }
+            _ => false,
+        };
+        let time = now();
+        let echo = action.or_else(|| (CARD..LESS).contains(&id).then_some(Action::Confirm));
+        if again && !repeats
+            || echo.is_some_and(|key| self.guard.is_echo(key, time))
+            || !self
+                .guard
+                .accepts(id as u64, time, if repeats { 70 } else { 210 })
+        {
+            return;
+        }
+        unsafe {
+            SetFocus(self.hwnd);
+        }
+        if let Some(action) = action {
+            // As in any search box, the arrow leaves and the X clears.
+            if id == HEADER_BACK && self.s.nav.page() == Page::Files {
+                self.typing(false);
+                self.filter_files("");
+            }
+            if id == HEADER_BACK && self.s.nav.page() == Page::Library {
+                self.typing(false);
+                self.s.query.clear();
+            }
+            return self.act(action);
+        }
+        match id {
+            PREV | NEXT => self.s.nav.step(id == NEXT, count),
+            TAB..PREV_PAGE if self.editing() => self.edit_hint(),
+            TAB..PREV_PAGE => self.s.nav.tab(id - TAB),
+            FIND => self.typing(true),
+            FILES => self.files(),
+            CARD..LESS => self.choose(start + id - CARD),
+            LESS..MORE => self.adjust(start + id - LESS, -1),
+            MORE.. => self.adjust(start + id - MORE, 1),
+            _ => {}
+        }
+        self.render();
+    }
+    /// A tap on the desktop behind closes the panel, like any menu.
+    pub fn behind(&mut self, up: bool, point: isize) {
+        let hit = self.view.outside(point) && now().saturating_sub(self.opened) >= 350;
+        if !up {
+            // The pad can be set to move the mouse: that click is not a tap.
+            let pads = if from_touch() {
+                [None; 4]
+            } else {
+                read_pad(self.slot)
+            };
+            let held = |pad: &legion_panel::input::Sample| pad.held_control().is_some();
+            self.leaving = hit && !pads.iter().flatten().any(held);
+        } else if std::mem::take(&mut self.leaving) && hit {
+            if self.editing() {
+                self.edit_hint();
+                self.render();
+            } else {
+                self.back_to_origin();
+            }
+        }
+    }
+
+    pub fn tick(&mut self) {
+        if !self.visible {
+            return;
+        }
+        if !self.active() {
+            self.hide();
+            return;
+        }
+        let t = now();
+        if t >= self.next_check {
+            if !self.permitted() {
+                return;
+            }
+            self.next_check = t + 450;
+        }
+        let mut repaint = self.finish_jobs(t);
+        if !self.view.moving() && (self.take_apps() | std::mem::take(&mut self.news)) {
+            self.dress();
+            repaint = true;
+        }
+        if t >= self.next_update {
+            repaint |= self.poll_status();
+        }
+        if t >= self.next_look && !self.view.moving() {
+            repaint |= self.look_for_keyboard(t);
+        }
+        if !self.s.notice.is_empty() && t >= self.expires {
+            self.s.notice.clear();
+            repaint = true
+        }
+        if t >= self.next_second {
+            self.next_second = t + 1000;
+            // The position of the song moves on.
+            let sounding = self.s.song.as_ref().is_some_and(Song::sounding);
+            repaint |= sounding && self.s.nav.page() == Page::Music;
+        }
+        repaint |= self.poll_pad(t);
+        if repaint {
+            self.render()
+        }
+        self.view.tick();
+    }
+
+    /// True if what is known of the pad changed.
+    fn poll_pad(&mut self, t: u64) -> bool {
+        if !self.visible || self.s.prefs.no_pad {
+            return false;
+        }
+        if self.chord_held {
+            if down(VK_CONTROL) || down(VK_SHIFT) || down(VK_F10) {
+                return false;
+            }
+            self.chord_held = false;
+        }
+        if t < self.next_scan {
+            return false;
+        }
+        let pads = read_pad(self.slot);
+        // Only timestamp a sample after the driver call has actually returned.
+        let sampled = now();
+        if !self.active() {
+            self.hide();
+            return false;
+        }
+        let action = self.input.poll(sampled, pads);
+        self.slot = self.input.slot();
+        self.next_scan = sampled + if self.slot.is_none() { 600 } else { 1 };
+        let held = self.slot.and_then(|i| pads[i]?.held_control());
+        let waiting = held.filter(|_| !self.input.ready() && !self.s.keys);
+        self.held_since = waiting.and(self.held_since.or(Some(sampled)));
+        let long = self.held_since.is_some_and(|since| sampled - since > HELD);
+        let pad = match waiting {
+            _ if self.slot.is_none() => Pad::Missing,
+            Some(control) if long => Pad::Held(control),
+            _ => Pad::Ready,
+        };
+        let changed = std::mem::replace(&mut self.s.pad, pad) != pad;
+        // The touch keyboard follows the pad as well: here B only closes it.
+        let ours = |a: &Action| !self.s.keys || *a == Action::Back;
+        let Some(action) = action.filter(ours) else {
+            return changed;
+        };
+        unsafe {
+            SetFocus(self.hwnd);
+        }
+        self.guard.record_pad(action, sampled);
+        if action == Action::Help && self.searching() {
+            self.typing(true);
+            self.render();
+            return false;
+        }
+        if self.s.nav.accepts_pad(action) {
+            self.act(action);
+            return false;
+        }
+        self.tell("Desde el mando no se puede. Toca la opción o pulsa Intro.");
+        true
+    }
+
+    fn render(&mut self) {
+        if !self.visible || self.exit {
+            return;
+        }
+        if !matches!(self.s.nav.page(), Page::Files | Page::Help) && !self.s.files.home() {
+            self.folder = None;
+            self.cursor = None;
+            self.s.files = Browser::default();
+        }
+        if !self.searching() {
+            self.typing(false);
+            // Nobody looks at it from here: finding it on return is something new.
+            self.out = false;
+        }
+        let count = self.s.items();
+        self.s.nav.clamp(count);
+        let controls = self.s.nav.page() == Page::Controls;
+        if controls && !self.light_read {
+            self.send_light();
+        }
+        self.light_read = controls;
+        self.s.now = media::filetime_now();
+        let frame = frame(&self.s, self.w, self.h);
+        self.view.show(frame, self.s.prefs.solid);
+    }
+}
+
+fn sources(catalog: &[App]) -> Vec<Option<Source>> {
+    let source = |app: &App| app.source().map(Source::Item);
+    catalog.iter().map(source).collect()
+}
+
+/// Something readable in the identifier of a player that Windows does not know.
+fn player_name(app: &str) -> &str {
+    let name = app.rsplit(['!', '\\', '/']).next().unwrap_or(app);
+    let name = stem(name);
+    if legible(name) { name } else { "Reproductor" }
+}
+
+fn preferences_path() -> Option<PathBuf> {
+    let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
+    dir.is_absolute()
+        .then(|| dir.join("LegionPanel").join("appearance.txt"))
+}
+fn load_preferences() -> Preferences {
+    let small = |path: &PathBuf| {
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() < 512)
+    };
+    let text = preferences_path()
+        .filter(small)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_default();
+    parse_preferences(&text)
+}
+fn parse_preferences(text: &str) -> Preferences {
+    let mut p = Preferences::default();
+    let mut words = text.split_whitespace();
+    if words.next() != Some("v1") {
+        return p;
+    }
+    for on in [&mut p.solid, &mut p.previews, &mut p.no_pad] {
+        *on = words.next() == Some("1");
+    }
+    for side in [&mut p.left, &mut p.right] {
+        let raise = words.next().and_then(|s| s.parse::<i32>().ok());
+        *side = raise.unwrap_or(0).clamp(-2, 2);
+    }
+    p.dock = words.next() == Some("1");
+    p
+}
+fn save_preferences(p: &Preferences) -> bool {
+    use std::io::Write;
+    let text = format!(
+        "v1 {} {} {} {} {} {}\n",
+        p.solid as u8, p.previews as u8, p.no_pad as u8, p.left, p.right, p.dock as u8
+    );
+    let Some(path) = preferences_path() else {
+        return false;
+    };
+    let made = path
+        .parent()
+        .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok());
+    let temp = path.with_extension(format!("{}.new", std::process::id()));
+    let Some(mut file) = made
+        .then(|| std::fs::File::create_new(&temp).ok())
+        .flatten()
+    else {
+        return false;
+    };
+    let written = file.write_all(text.as_bytes()).is_ok();
+    drop(file);
+    if written && std::fs::rename(&temp, path).is_ok() {
+        return true;
+    }
+    let _ = std::fs::remove_file(temp);
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn floating_bar_is_opt_in_and_old_settings_are_preserved() {
+        let old = parse_preferences("v1 1 0 1 -1 2");
+        assert!(!old.dock && old.solid && !old.previews && old.no_pad);
+        assert_eq!((old.left, old.right), (-1, 2));
+        assert!(parse_preferences("v1 1 0 1 -1 2 1").dock);
+        assert!(!parse_preferences("").dock);
+        assert!(!parse_preferences("v2 1 0 1 -1 2 1").dock);
+    }
+}

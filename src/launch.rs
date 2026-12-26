@@ -1,0 +1,1295 @@
+//! Only what is compiled in or listed by the Start menu can be opened. Neither
+//! search text nor the favorites file is interpreted as a path, command line or URI.
+
+use crate::{canvas::legible, icons, panel::is_game_client, ui::stem};
+use std::borrow::Cow;
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+const LIMIT: usize = FavoriteEditor::LIMIT;
+const VERSION: &str = "legion-panel-favorites-v1";
+const APPS: &str = r"shell:AppsFolder\";
+/// How the shortcuts that game stores leave in Start begin.
+const GAMES: [&str; 3] = ["steam://", "com.epicgames.launcher://", "uplay://"];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct App {
+    pub name: String,
+    /// Base name for matching existing windows. Empty for specific destinations.
+    pub exe: String,
+    pub game: bool,
+    /// Borrowed only in the ones compiled in.
+    pub id: Cow<'static, str>,
+    keywords: &'static str,
+    target: Target,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Target {
+    /// With its entry in Start, if there is one, which may carry options.
+    Program(PathBuf, Option<String>),
+    /// An entry in Start.
+    Start(String),
+    Folder(Folder),
+    Xbox,
+    Settings(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Folder {
+    Local,
+    Programs,
+    ProgramsX86,
+    Windows,
+    Downloads,
+    Documents,
+    Desktop,
+    Pictures,
+    Videos,
+    Music,
+}
+
+impl App {
+    /// Where Windows keeps its icon: a path or an item of the applications folder.
+    pub fn source(&self) -> Option<String> {
+        match &self.target {
+            Target::Program(path, _) => path.to_str().map(String::from),
+            Target::Start(id) => Some(format!("{APPS}{id}")),
+            Target::Folder(id) => os::folder(*id)?.to_str().map(String::from),
+            Target::Xbox => Some(format!("{APPS}{XBOX_APP_ID}")),
+            Target::Settings(_) => None,
+        }
+    }
+    /// Compiled in: its name and its program were chosen by hand.
+    pub fn known(&self) -> bool {
+        matches!(self.id, Cow::Borrowed(_))
+    }
+    /// Stands in for the icon until Windows gives it, or if it has none.
+    pub fn glyph(&self) -> char {
+        match &*self.id {
+            "t3" => icons::CODE_XML,
+            "edge" => icons::GLOBE,
+            "explorer" => icons::FOLDER,
+            "downloads" => icons::DOWNLOAD,
+            "documents" => icons::FILE_TEXT,
+            "display" => icons::MONITOR,
+            "audio" => icons::VOLUME_2,
+            "wifi" => icons::WIFI,
+            "bluetooth" => icons::BLUETOOTH,
+            "battery" => icons::ZAP,
+            "keyboard" => icons::KEYBOARD,
+            _ if self.game => icons::GAMEPAD_2,
+            _ => icons::APP_WINDOW,
+        }
+    }
+}
+
+// The game's store/product URI is intentionally not used. Only open the
+// Xbox app itself, and only if Windows still associates it with msxbox.
+const XBOX_APP_ID: &str = "Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App";
+
+fn official_xbox(handler: Option<&str>) -> bool {
+    handler.is_some_and(|id| id.eq_ignore_ascii_case(XBOX_APP_ID))
+}
+
+/// An entry in Start, as Windows describes it.
+#[derive(Clone, Debug)]
+pub struct Installed {
+    pub name: String,
+    /// Its place in the folder of applications.
+    pub id: String,
+    /// The program, document or link behind it. None in applications of the Store.
+    pub path: Option<String>,
+    pub options: Option<String>,
+}
+
+impl Installed {
+    /// Leaves out the tools of Windows, documents, links and uninstallers.
+    fn useful(&self) -> bool {
+        let useful = match self.path.as_deref().map(str::to_lowercase) {
+            None => self.id.contains('!'),
+            Some(path) if path.ends_with(".exe") => {
+                let file = path.rsplit('\\').next().unwrap_or_default();
+                !path.contains(r":\windows\") && !file.starts_with("unins")
+            }
+            Some(path) => is_game_link(&path),
+        };
+        // Cometa has to be opened with the panel closed.
+        let cometa = [Some(&self.name), Some(&self.id), self.path.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|s| s.to_lowercase())
+            .any(|s| s.contains("cometa") || s.contains("ally-neo"));
+        // The identifier becomes a line in the file of favorites.
+        let sound = self.id.len() <= ID_LIMIT && !self.id.contains(char::is_control);
+        useful && !cometa && sound && legible(&self.name)
+    }
+}
+
+fn is_game_link(s: &str) -> bool {
+    GAMES.iter().any(|link| s.starts_with(link))
+}
+
+/// How an entry in Start is opened. A link already says it.
+fn command(id: &str) -> String {
+    if is_game_link(id) {
+        id.into()
+    } else {
+        format!("{APPS}{id}")
+    }
+}
+
+/// The known ones come first. If one is also in Start, it is opened from there.
+fn merge(apps: &mut Vec<App>, mut installed: Vec<Installed>) {
+    installed.retain(Installed::useful);
+    installed.sort_by_cached_key(|new| normalize(&new.name));
+    let known = apps.len();
+    for new in installed {
+        let path = new.path.unwrap_or_default();
+        let known = &mut apps[..known];
+        let entry = known.iter_mut().find_map(|app| match &mut app.target {
+            Target::Program(program, entry @ None) => program
+                .as_os_str()
+                .eq_ignore_ascii_case(&path)
+                .then_some(entry),
+            _ => None,
+        });
+        if let Some(entry) = entry {
+            *entry = Some(new.id);
+            continue;
+        }
+        // Playnite has two programs and Xbox does not say which one is its own.
+        let name = normalize(&new.name);
+        if known
+            .iter()
+            .any(|app| !app.exe.is_empty() && normalize(&app.name) == name)
+        {
+            continue;
+        }
+        let mut file = path.rsplit('\\').next().unwrap_or_default();
+        let game = path.contains("://") || is_game_client(file) || new.id == XBOX_APP_ID;
+        // It leaves the window to another program.
+        if file.eq_ignore_ascii_case("Battle.net Launcher.exe") {
+            file = "Battle.net.exe";
+        }
+        // With options, the same program may have other things open.
+        let single = new.options.is_none() && !path.contains("://");
+        apps.push(App {
+            name: new.name,
+            exe: if single { file.into() } else { String::new() },
+            game,
+            id: Cow::Owned(new.id.clone()),
+            keywords: "",
+            target: Target::Start(new.id),
+        });
+    }
+}
+
+#[cfg(any(test, not(windows)))]
+fn roots(id: Folder) -> Option<PathBuf> {
+    Some(PathBuf::from(match id {
+        Folder::Local => "local",
+        Folder::Programs => "programs",
+        Folder::ProgramsX86 => "x86",
+        Folder::Windows => "windows",
+        _ => return None,
+    }))
+}
+
+/// What a console with everything installed would offer.
+#[cfg(any(test, not(windows)))]
+pub fn sample() -> Vec<App> {
+    let mut apps = discover(roots, |_| true, Some(XBOX_APP_ID));
+    merge(&mut apps, start_menu());
+    apps
+}
+
+/// A bit of everything that can be found in Start.
+#[cfg(any(test, not(windows)))]
+fn start_menu() -> Vec<Installed> {
+    let store = [
+        ("AMD Software", "AMDRadeonSoftware_0a9344xs7nr4m!App"),
+        (
+            "Bloc de notas",
+            "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
+        ),
+        ("Cámara", "Microsoft.WindowsCamera_8wekyb3d8bbwe!App"),
+        ("Claude", "Claude_pzs8sxrjxfjjc!Claude"),
+        (
+            "Configuración",
+            "windows.immersivecontrolpanel_cw5n1h2txyewy!app",
+        ),
+        ("Game Bar", "Microsoft.XboxGamingOverlay_8wekyb3d8bbwe!App"),
+        (
+            "Herramienta Recortes",
+            "Microsoft.ScreenSketch_8wekyb3d8bbwe!App",
+        ),
+        (
+            "Microsoft Store",
+            "Microsoft.WindowsStore_8wekyb3d8bbwe!App",
+        ),
+        (
+            "Seguridad de Windows",
+            "Microsoft.SecHealthUI_8wekyb3d8bbwe!SecHealthUI",
+        ),
+        ("Spotify", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"),
+        ("Telegram", "38833FF26BA1D.UnigramPreview_g9c9v27vpyspw!App"),
+        ("Terminal", "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"),
+        ("XBOX", XBOX_APP_ID),
+    ]
+    .map(|(name, id)| (name, id, None, None));
+    let desktop = [
+        (
+            "7-Zip File Manager",
+            r"C:\Program Files\7-Zip\7zFM.exe",
+            None,
+        ),
+        ("7-Zip Help", r"C:\Program Files\7-Zip\7-zip.chm", None),
+        (
+            "Administrador de tareas",
+            r"C:\WINDOWS\system32\taskmgr.exe",
+            Some("/7"),
+        ),
+        (
+            "Battle.net",
+            r"C:\Program Files (x86)\Battle.net\Battle.net Launcher.exe",
+            None,
+        ),
+        ("chiaki-ng", r"C:\Program Files\chiaki-ng\chiaki.exe", None),
+        (
+            "chiaki-ng (OpenGL)",
+            r"C:\Program Files\chiaki-ng\chiaki.exe",
+            Some("--opengl"),
+        ),
+        (
+            "Cometa RS",
+            r"C:\Users\Usuario\AppData\Local\Programs\cometa-rs\cometa.exe",
+            None,
+        ),
+        ("Counter-Strike 2", "steam://rungameid/730", None),
+        (
+            "CrystalDiskInfo",
+            r"C:\Program Files\CrystalDiskInfo\DiskInfo64.exe",
+            None,
+        ),
+        ("Ejecutar", "::{2559A1F3-21D7-11D4-BDAF-00C04F60B9F0}", None),
+        (
+            "Google Drive",
+            r"C:\Program Files\Google\Drive File Stream\GoogleDriveFS.exe",
+            None,
+        ),
+        (
+            "HWiNFO® 64",
+            r"C:\Program Files\HWiNFO64\HWiNFO64.EXE",
+            None,
+        ),
+        (
+            "LegionSpace",
+            r"C:\Program Files\Lenovo\LegionSpace\LegionSpace.exe",
+            Some("/rc"),
+        ),
+        (
+            "Playnite",
+            r"C:\Users\Usuario\AppData\Local\Playnite\Playnite.DesktopApp.exe",
+            None,
+        ),
+        (
+            "Safe Mode",
+            r"C:\Users\Usuario\AppData\Local\Playnite\Safe Mode.bat",
+            None,
+        ),
+        ("Servicios", r"C:\WINDOWS\system32\services.msc", None),
+        (
+            "Steam Support Center",
+            "http://support.steampowered.com/",
+            None,
+        ),
+        (
+            "Tailscale",
+            r"C:\Program Files\Tailscale\tailscale-ipn.exe",
+            None,
+        ),
+        (
+            "Uninstall",
+            r"C:\Users\Usuario\AppData\Local\Playnite\unins000.exe",
+            None,
+        ),
+        // The one of Windows, but not the known one: it opens another folder.
+        (
+            "Windows Software Development Kit",
+            r"C:\WINDOWS\explorer.exe",
+            Some(r"C:\Kits"),
+        ),
+    ]
+    .map(|(name, path, options)| (name, path, Some(path), options));
+    store
+        .into_iter()
+        .chain(desktop)
+        .map(|(name, id, path, options)| Installed {
+            name: name.into(),
+            id: id.into(),
+            path: path.map(String::from),
+            options: options.map(String::from),
+        })
+        .collect()
+}
+
+pub(crate) use os::folder as known_folder;
+
+pub fn catalog(installed: Vec<Installed>) -> Vec<App> {
+    let mut apps = discover(os::folder, available, os::xbox_handler().as_deref());
+    merge(&mut apps, installed);
+    apps
+}
+
+fn available(path: &Path) -> bool {
+    path.is_absolute() && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
+fn discover(
+    folder: impl Fn(Folder) -> Option<PathBuf>,
+    exists: impl Fn(&Path) -> bool,
+    xbox_handler: Option<&str>,
+) -> Vec<App> {
+    let mut apps = Vec::new();
+    let local = folder(Folder::Local);
+    let user = local.as_ref().map(|p| p.join("Programs"));
+    let system = folder(Folder::Programs);
+    let x86 = folder(Folder::ProgramsX86);
+    let windows = folder(Folder::Windows);
+    let roots = [&user, &system, &x86, &local];
+    let program =
+        |id: &'static str, name: &str, keywords, bases: &[&Option<PathBuf>], paths: &[&str]| {
+            let found = bases
+                .iter()
+                .filter_map(|root| root.as_ref())
+                .find_map(|root| {
+                    paths
+                        .iter()
+                        .map(|p| {
+                            let mut path = root.clone();
+                            path.extend(p.split('/'));
+                            path
+                        })
+                        .find(|p| exists(p))
+                });
+            found.map(|path| App {
+                id: id.into(),
+                name: name.into(),
+                exe: path
+                    .file_name()
+                    .expect("fixed filename")
+                    .to_string_lossy()
+                    .into_owned(),
+                keywords,
+                game: matches!(id, "playnite" | "steam"),
+                target: Target::Program(path, None),
+            })
+        };
+    apps.extend(program(
+        "t3",
+        "T3 Code",
+        "hilos agentes código beta",
+        &roots,
+        &[
+            "T3 Code/T3 Code.exe",
+            "T3 Code (Beta)/T3 Code (Beta).exe",
+            "T3 Code (Beta)/T3 Code.exe",
+            "T3 Code/T3 Code (Beta).exe",
+            "T3 Code/T3Code.exe",
+            "T3 Code (Beta)/T3Code.exe",
+            "T3Code/T3 Code (Beta).exe",
+            "T3Code/T3Code.exe",
+            "T3Code/T3 Code.exe",
+            "t3-code/T3 Code.exe",
+            "t3-code/T3 Code (Beta).exe",
+            "t3-code/T3Code.exe",
+            "t3-code-desktop/T3 Code (Beta).exe",
+            "t3-code-desktop/T3 Code.exe",
+        ],
+    ));
+    apps.extend(program(
+        "edge",
+        "Edge",
+        "microsoft navegador internet web",
+        &[&x86, &system, &local],
+        &["Microsoft/Edge/Application/msedge.exe"],
+    ));
+    apps.extend(program(
+        "explorer",
+        "Explorador",
+        "archivos carpetas windows",
+        &[&windows],
+        &["explorer.exe"],
+    ));
+    apps.extend(program(
+        "playnite",
+        "Playnite",
+        "juegos biblioteca",
+        &[&local, &user, &system, &x86],
+        &[
+            "Playnite/Playnite.FullscreenApp.exe",
+            "Playnite/Playnite.DesktopApp.exe",
+        ],
+    ));
+    for (id, name, keywords, target) in [
+        (
+            "downloads",
+            "Descargas",
+            "downloads archivos",
+            Target::Folder(Folder::Downloads),
+        ),
+        (
+            "documents",
+            "Documentos",
+            "documents archivos",
+            Target::Folder(Folder::Documents),
+        ),
+    ] {
+        apps.push(App {
+            id: id.into(),
+            name: name.into(),
+            exe: String::new(),
+            game: false,
+            keywords,
+            target,
+        });
+    }
+    apps.extend(program(
+        "steam",
+        "Steam",
+        "juegos biblioteca valve",
+        &[&x86, &system, &local, &user],
+        &["Steam/steam.exe"],
+    ));
+    if official_xbox(xbox_handler) {
+        apps.push(App {
+            id: "xbox".into(),
+            name: "Xbox".into(),
+            exe: "XboxPcApp.exe".into(),
+            game: true,
+            keywords: "juegos biblioteca game pass microsoft",
+            target: Target::Xbox,
+        });
+    }
+    for (id, name, keywords, target) in [
+        (
+            "display",
+            "Pantalla",
+            "ajustes brillo resolución",
+            Target::Settings("display"),
+        ),
+        (
+            "audio",
+            "Sonido",
+            "ajustes altavoces volumen audio",
+            Target::Settings("sound"),
+        ),
+        (
+            "wifi",
+            "Wi-Fi",
+            "ajustes wifi red conexión",
+            Target::Settings("network-wifi"),
+        ),
+        (
+            "bluetooth",
+            "Bluetooth",
+            "ajustes dispositivos",
+            Target::Settings("bluetooth"),
+        ),
+        (
+            "battery",
+            "Batería",
+            "ajustes energía carga",
+            Target::Settings("battery"),
+        ),
+        (
+            "keyboard",
+            "Teclado",
+            "ajustes accesibilidad",
+            Target::Settings("easeofaccess-keyboard"),
+        ),
+    ] {
+        apps.push(App {
+            id: id.into(),
+            name: name.into(),
+            exe: String::new(),
+            game: false,
+            keywords,
+            target,
+        });
+    }
+    apps
+}
+
+// The owner must still have focus after potentially slow folder, filesystem
+// and handler lookups. Keep authorization adjacent to ShellExecuteW.
+fn dispatch(
+    target: &OsStr,
+    permit: impl FnOnce() -> bool,
+    open: impl FnOnce(&OsStr) -> bool,
+) -> bool {
+    permit() && open(target)
+}
+
+pub fn launch(app: &App, permit: impl Fn() -> bool) -> bool {
+    match &app.target {
+        Target::Program(path, entry) => {
+            let start = |id: &String| dispatch(command(id).as_ref(), &permit, os::open);
+            entry.as_ref().is_some_and(start)
+                || available(path) && dispatch(path.as_os_str(), &permit, os::open)
+        }
+        Target::Start(id) => dispatch(command(id).as_ref(), permit, os::open),
+        Target::Folder(id) => os::folder(*id)
+            .is_some_and(|path| path.is_dir() && dispatch(path.as_os_str(), permit, os::open)),
+        Target::Settings(section) => open_settings(section, permit),
+        Target::Xbox => {
+            official_xbox(os::xbox_handler().as_deref())
+                && dispatch("msxbox:".as_ref(), permit, os::open)
+        }
+    }
+}
+
+fn settings_uri(section: &str) -> Option<&'static str> {
+    Some(match section {
+        "display" => "ms-settings:display",
+        "bluetooth" => "ms-settings:bluetooth",
+        "network-wifi" => "ms-settings:network-wifi",
+        "easeofaccess-keyboard" => "ms-settings:easeofaccess-keyboard",
+        "sound" => "ms-settings:sound",
+        "apps-volume" => "ms-settings:apps-volume",
+        "battery" => "ms-settings:powersleep",
+        _ => return None,
+    })
+}
+
+pub fn open_settings(section: &str, permit: impl FnOnce() -> bool) -> bool {
+    settings_uri(section).is_some_and(|uri| dispatch(uri.as_ref(), permit, os::open))
+}
+
+pub(crate) fn normalize(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .filter_map(|c| match c {
+            'á' => Some('a'),
+            'é' => Some('e'),
+            'í' => Some('i'),
+            'ó' => Some('o'),
+            'ú' | 'ü' => Some('u'),
+            'ñ' => Some('n'),
+            '\u{300}'..='\u{36f}' => None,
+            c => Some(c),
+        })
+        .collect()
+}
+
+/// How far a name is from what was written. Nothing is closer than 0.
+fn distance(name: &str, query: &str) -> usize {
+    let far = |term| {
+        let mut words = name.split(|c: char| !c.is_alphanumeric());
+        match words.any(|word| word.starts_with(term)) {
+            true => 0,
+            false => 2 - usize::from(name.contains(term)),
+        }
+    };
+    query.split_whitespace().map(far).sum()
+}
+
+/// The closest names go first. The settings of Windows go after the applications.
+pub fn filtered(catalog: &[App], query: &str) -> Vec<usize> {
+    let query = normalize(query);
+    let mut found: Vec<_> = catalog
+        .iter()
+        .enumerate()
+        .filter_map(|(i, app)| {
+            // Nobody would look for the extension or for what Windows makes up.
+            let exe = stem(&app.exe);
+            let id = if app.known() { &*app.id } else { "" };
+            let text = normalize(&format!("{} {exe} {} {id}", app.name, app.keywords));
+            query
+                .split_whitespace()
+                .all(|term| text.contains(term))
+                .then_some(i)
+        })
+        .collect();
+    found.sort_by_cached_key(|&i| {
+        let name = normalize(&catalog[i].name);
+        let settings = matches!(catalog[i].target, Target::Settings(_));
+        let start = name.starts_with(query.trim());
+        (distance(&name, &query), !start, settings)
+    });
+    found
+}
+
+/// Changes stay in memory until the user explicitly saves the whole list.
+#[derive(Default)]
+pub struct FavoriteEditor {
+    draft: Vec<usize>,
+    replacing: Option<usize>,
+}
+
+impl FavoriteEditor {
+    pub const LIMIT: usize = 6;
+    pub fn begin(current: &[usize]) -> Self {
+        Self {
+            draft: current.to_vec(),
+            replacing: None,
+        }
+    }
+    pub fn items(&self) -> &[usize] {
+        &self.draft
+    }
+    pub fn candidate(&self) -> Option<usize> {
+        self.replacing
+    }
+    pub fn toggle(&mut self, index: usize) {
+        self.replacing = None;
+        if let Some(position) = self.draft.iter().position(|&i| i == index) {
+            self.draft.remove(position);
+        } else if self.draft.len() < LIMIT {
+            self.draft.push(index);
+        } else {
+            self.replacing = Some(index);
+        }
+    }
+    pub fn replace(&mut self, position: usize) -> bool {
+        let (Some(index), Some(slot)) = (self.replacing, self.draft.get_mut(position)) else {
+            return false;
+        };
+        *slot = index;
+        self.replacing = None;
+        true
+    }
+    pub fn cancel_replace(&mut self) {
+        self.replacing = None;
+    }
+    pub fn commit(&self, current: &mut Vec<usize>, save: impl FnOnce(&[usize]) -> bool) -> bool {
+        if self.replacing.is_some() || (*current != self.draft && !save(&self.draft)) {
+            return false;
+        }
+        current.clone_from(&self.draft);
+        true
+    }
+}
+
+fn favorites_path() -> Option<PathBuf> {
+    Some(
+        os::folder(Folder::Local)?
+            .join("LegionPanel")
+            .join("favorites.txt"),
+    )
+}
+
+pub fn load_favorites(catalog: &[App]) -> Vec<usize> {
+    favorites_path()
+        .and_then(|path| read_at(catalog, &path))
+        .unwrap_or_else(|| (0..catalog.len().min(LIMIT)).collect())
+}
+
+/// Room for the chosen ones and as many that are missing, with long identifiers.
+const FILE_LIMIT: u64 = 8192;
+const ID_LIMIT: usize = 512;
+
+fn read_ids(path: &Path) -> Option<Vec<String>> {
+    let mut text = String::new();
+    File::open(path)
+        .ok()?
+        .take(FILE_LIMIT + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    let mut lines = text.lines();
+    if text.len() as u64 > FILE_LIMIT || lines.next()? != VERSION {
+        return None;
+    }
+    Some(lines.map(String::from).collect())
+}
+
+/// Some programs have their version in the path, so it changes with each update.
+fn same(a: &str, b: &str) -> bool {
+    let version = |s: &str| s.contains('.') && s.chars().all(|c| matches!(c, '.' | '0'..='9'));
+    let (a, b): (Vec<_>, Vec<_>) = (a.split('\\').collect(), b.split('\\').collect());
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| *a == b || version(a) && version(b))
+}
+
+fn read_at(catalog: &[App], path: &Path) -> Option<Vec<usize>> {
+    let mut saved = Vec::new();
+    for id in read_ids(path)? {
+        let exact = catalog.iter().position(|app| app.id == id);
+        if let Some(index) = exact.or_else(|| catalog.iter().position(|app| same(&app.id, &id)))
+            && !saved.contains(&index)
+        {
+            saved.push(index);
+            if saved.len() == LIMIT {
+                break;
+            }
+        }
+    }
+    Some(saved)
+}
+
+pub fn save_favorites(catalog: &[App], indexes: &[usize]) -> bool {
+    favorites_path().is_some_and(|path| write_at(catalog, indexes, &path).is_ok())
+}
+
+fn write_at(catalog: &[App], indexes: &[usize], path: &Path) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    if indexes.len() > LIMIT
+        || indexes
+            .iter()
+            .enumerate()
+            .any(|(i, &v)| v >= catalog.len() || indexes[..i].contains(&v))
+    {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    // One that is not in the catalog may be back later, so it is not forgotten.
+    let mut missing = read_ids(path).unwrap_or_default();
+    missing.retain(|id| id.len() <= ID_LIMIT && !catalog.iter().any(|app| same(&app.id, id)));
+    fs::create_dir_all(path.parent().ok_or(ErrorKind::InvalidInput)?)?;
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = File::create_new(&temp)?;
+    let save = || {
+        writeln!(file, "{VERSION}")?;
+        for &idx in indexes {
+            writeln!(file, "{}", catalog[idx].id)?;
+        }
+        for id in missing.iter().take(LIMIT) {
+            writeln!(file, "{id}")?;
+        }
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)
+    };
+    let result = save();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
+
+#[cfg(not(windows))]
+mod os {
+    pub fn xbox_handler() -> Option<String> {
+        None
+    }
+    pub fn folder(_: super::Folder) -> Option<std::path::PathBuf> {
+        None
+    }
+    pub fn open(_: &std::ffi::OsStr) -> bool {
+        false
+    }
+}
+
+#[cfg(windows)]
+mod os {
+    use super::Folder;
+    use std::ffi::{OsStr, OsString};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::path::{Component, Path, PathBuf, Prefix};
+    use std::ptr::{null, null_mut};
+    use windows::core::PCWSTR;
+    use windows_sys::{
+        Win32::System::Com::CoTaskMemFree,
+        Win32::UI::Shell::{
+            ASSOCF_IS_PROTOCOL, ASSOCSTR_APPID, AssocQueryStringW, FOLDERID_Documents,
+            FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_ProgramFiles,
+            FOLDERID_ProgramFilesX86, FOLDERID_Windows, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
+            ShellExecuteW,
+        },
+        Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        core::w,
+    };
+
+    pub fn folder(id: Folder) -> Option<PathBuf> {
+        let guid = match id {
+            Folder::Local => FOLDERID_LocalAppData,
+            Folder::Programs => FOLDERID_ProgramFiles,
+            Folder::ProgramsX86 => FOLDERID_ProgramFilesX86,
+            Folder::Windows => FOLDERID_Windows,
+            Folder::Downloads => FOLDERID_Downloads,
+            Folder::Documents => FOLDERID_Documents,
+            Folder::Desktop => windows_sys::Win32::UI::Shell::FOLDERID_Desktop,
+            Folder::Pictures => windows_sys::Win32::UI::Shell::FOLDERID_Pictures,
+            Folder::Videos => windows_sys::Win32::UI::Shell::FOLDERID_Videos,
+            Folder::Music => windows_sys::Win32::UI::Shell::FOLDERID_Music,
+        };
+        let mut raw = null_mut();
+        // Do not probe a redirected folder while simply building the catalog.
+        // SAFETY: raw is an owned, NUL-terminated CoTaskMem allocation on success.
+        unsafe {
+            let hr = SHGetKnownFolderPath(&guid, KF_FLAG_DONT_VERIFY as u32, null_mut(), &mut raw);
+            if hr < 0 || raw.is_null() {
+                CoTaskMemFree(raw.cast());
+                return None;
+            }
+            let path = PathBuf::from(OsString::from_wide(PCWSTR(raw).as_wide()));
+            CoTaskMemFree(raw.cast());
+            let local = matches!(path.components().next(),
+                Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)));
+            (local && path.is_absolute()).then_some(path)
+        }
+    }
+
+    pub fn xbox_handler() -> Option<String> {
+        // ASSOCSTR_APPID returns the current user's AppUserModelID for a URI.
+        // The associated executable or command string is never retrieved or run.
+        let mut buffer = [0u16; 256];
+        let mut size = buffer.len() as u32;
+        // SAFETY: The protocol is a static UTF-16 literal, and size is the
+        // actual number of writable UTF-16 units in buffer.
+        let hr = unsafe {
+            AssocQueryStringW(
+                ASSOCF_IS_PROTOCOL,
+                ASSOCSTR_APPID,
+                w!("msxbox"),
+                null(),
+                buffer.as_mut_ptr(),
+                &mut size,
+            )
+        };
+        if hr != 0 {
+            return None;
+        }
+        let end = buffer.iter().position(|&c| c == 0)?;
+        String::from_utf16(&buffer[..end]).ok()
+    }
+
+    pub fn open(target: &OsStr) -> bool {
+        let mut wide: Vec<u16> = target.encode_wide().collect();
+        if wide.is_empty() || wide.contains(&0) {
+            return false;
+        }
+        wide.push(0);
+        // What Start opens has its own verb and its own folder.
+        let start = target.as_encoded_bytes().starts_with(b"shell:");
+        let verb = if start { null() } else { w!("open") };
+        let folder: Option<Vec<u16>> = Path::new(target)
+            .parent()
+            .filter(|path| path.is_absolute())
+            .map(|path| path.as_os_str().encode_wide().chain([0]).collect());
+        // SAFETY: the UTF-16 strings live for the full call. No arguments,
+        // requested elevation or command interpreter.
+        unsafe {
+            ShellExecuteW(
+                null_mut(),
+                verb,
+                wide.as_ptr(),
+                null(),
+                folder.as_ref().map_or(null(), Vec::as_ptr),
+                SW_SHOWNORMAL,
+            ) as isize
+                > 32
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without the ones of Start.
+    fn known() -> Vec<App> {
+        discover(roots, |_| true, Some(XBOX_APP_ID))
+    }
+
+    fn place(apps: &[App], name: &str) -> usize {
+        apps.iter().position(|a| a.name == name).unwrap()
+    }
+
+    #[test]
+    fn start_adds_its_applications_without_the_rest() {
+        let (apps, known) = (sample(), known());
+        let (first, more) = apps.split_at(known.len());
+        assert_eq!(first, known);
+        let names: Vec<_> = more.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "7-Zip File Manager",
+                "AMD Software",
+                "Battle.net",
+                "Bloc de notas",
+                "Cámara",
+                "chiaki-ng",
+                "chiaki-ng (OpenGL)",
+                "Claude",
+                "Configuración",
+                "Counter-Strike 2",
+                "CrystalDiskInfo",
+                "Game Bar",
+                "Google Drive",
+                "Herramienta Recortes",
+                "HWiNFO® 64",
+                "LegionSpace",
+                "Microsoft Store",
+                "Seguridad de Windows",
+                "Spotify",
+                "Tailscale",
+                "Telegram",
+                "Terminal",
+            ]
+        );
+        for app in more {
+            let game = matches!(&*app.name, "Battle.net" | "Counter-Strike 2");
+            assert_eq!(app.game, game, "{app:?}");
+            assert!(!app.known() && app.source().unwrap().starts_with(APPS));
+        }
+        let exe = |name| more[place(more, name)].exe.as_str();
+        assert_eq!(exe("chiaki-ng"), "chiaki.exe");
+        assert_eq!(exe("Battle.net"), "Battle.net.exe");
+        for name in [
+            "chiaki-ng (OpenGL)",
+            "Counter-Strike 2",
+            "LegionSpace",
+            "Spotify",
+        ] {
+            assert_eq!(exe(name), "", "{name}");
+        }
+    }
+
+    fn entry(name: &str, id: &str, path: Option<&str>) -> Installed {
+        Installed {
+            name: name.into(),
+            id: id.into(),
+            path: path.map(String::from),
+            options: Some("--touch".into()),
+        }
+    }
+
+    #[test]
+    fn a_known_program_opens_as_start_does() {
+        let (mut apps, before) = (known(), known());
+        let path = before[0].source().unwrap().to_uppercase();
+        let found = vec![
+            entry("T3 Code (sin nada)", "second", Some(&path)),
+            entry("T3 Code (Beta)", "com.t3tools.t3code", Some(&path)),
+            entry("STEAM", "other.steam", Some(r"D:\steam\steam.exe")),
+        ];
+        merge(&mut apps, found);
+        assert!(matches!(&apps[0].target,
+            Target::Program(_, Some(id)) if id == "com.t3tools.t3code"));
+        // Everything else is as it was, its icon included.
+        assert_eq!(apps[0].source(), before[0].source());
+        assert_eq!((&apps[0].id, &apps[0].exe), (&before[0].id, &before[0].exe));
+        assert_eq!(apps[1..before.len()], before[1..]);
+        assert_eq!(apps.len(), before.len() + 1);
+        assert_eq!(apps.last().unwrap().name, "T3 Code (sin nada)");
+        assert_eq!(
+            command("com.t3tools.t3code"),
+            r"shell:AppsFolder\com.t3tools.t3code"
+        );
+        assert_eq!(command("steam://rungameid/730"), "steam://rungameid/730");
+    }
+
+    #[test]
+    fn entries_that_could_do_harm_are_left_out() {
+        let long = format!("{}!App", "a".repeat(ID_LIMIT));
+        for (name, id, path) in [
+            ("Cometa", "Vendor.App_1!App", None),
+            ("Vuelo", "Vendor.Cometa_1!App", None),
+            ("Vuelo", "vuelo", Some(r"C:\Apps\ALLY-NEO\vuelo.exe")),
+            ("Dos líneas", "Vendor.App_1!App\nt3", None),
+            ("Largo", &long, None),
+            (" 夜 ", "Vendor.App_1!App", None),
+            ("Sin paquete", "Vendor.App", None),
+            (
+                "Enlace",
+                "Vendor.App",
+                Some("https://example.com/setup.exe?!"),
+            ),
+            (
+                "Consola",
+                "Vendor.App",
+                Some(r"D:\Windows\System32\cmd.exe"),
+            ),
+        ] {
+            assert!(!entry(name, id, path).useful(), "{name} {id} {path:?}");
+        }
+        assert!(entry("Largo", &long[4..], None).useful());
+    }
+
+    #[test]
+    fn a_favorite_that_is_missing_is_not_forgotten() {
+        const { assert!(2 * LIMIT * (ID_LIMIT + 1) + VERSION.len() < FILE_LIMIT as usize) };
+        with_preferences(|path| {
+            let (apps, known) = (sample(), known());
+            let (spotify, claude) = (place(&apps, "Spotify"), place(&apps, "Claude"));
+            write_at(&apps, &[spotify, 0, claude], path).unwrap();
+            // Start has not been read yet.
+            assert_eq!(read_at(&known, path).unwrap(), [0]);
+            write_at(&known, &[2, 0], path).unwrap();
+            assert_eq!(read_at(&apps, path).unwrap(), [2, 0, spotify, claude]);
+            // Once everything is known, what is not chosen goes.
+            write_at(&apps, &[claude], path).unwrap();
+            assert_eq!(read_at(&apps, path).unwrap(), [claude]);
+        });
+    }
+
+    #[test]
+    fn a_favorite_survives_the_update_that_changes_its_path() {
+        let drive = |version: &str| {
+            let id = format!(r"{{6D809377}}\Google\Drive File Stream\{version}\GoogleDriveFS.exe");
+            let path = format!(r"C:\Program Files\{version}\GoogleDriveFS.exe");
+            let mut apps = known();
+            merge(&mut apps, vec![entry("Google Drive", &id, Some(&path))]);
+            apps
+        };
+        with_preferences(|path| {
+            let (old, new) = (drive("135.0.1.0"), drive("136.0.2.0"));
+            let last = old.len() - 1;
+            write_at(&old, &[last, 1], path).unwrap();
+            assert_eq!(read_at(&new, path).unwrap(), [last, 1]);
+            // The old one is not kept as if it were missing.
+            write_at(&new, &[1], path).unwrap();
+            assert_eq!(read_ids(path).unwrap(), ["edge"]);
+        });
+        for (a, b) in [
+            ("t3", "edge"),
+            (r"a\1.0\b.exe", r"a\1.0\c.exe"),
+            (r"a\1.0\b.exe", r"a\b.exe"),
+            (r"a\730", r"a\440"),
+        ] {
+            assert!(same(a, a) && !same(a, b), "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn searches_find_applications_by_name_and_leave_the_settings_last() {
+        let apps = sample();
+        assert_eq!(filtered(&apps, "spoti"), [place(&apps, "Spotify")]);
+        assert_eq!(filtered(&apps, "legionspace").len(), 1);
+        assert!(filtered(&apps, "zpdnekdrzrea0").is_empty());
+        assert!(filtered(&apps, "exe").is_empty());
+        for (query, best) in [
+            ("te", &["Telegram", "Terminal", "Teclado"][..]),
+            ("co", &["Configuración", "T3 Code", "Counter-Strike 2"]),
+            ("ba", &["Batería", "Battle.net", "Game Bar"]),
+            ("ex", &["Explorador"]),
+            ("7-z", &["7-Zip File Manager"]),
+            ("recortes h", &["Herramienta Recortes"]),
+            ("juegos", &["Playnite", "Steam", "Xbox"]),
+        ] {
+            let found = filtered(&apps, query).into_iter();
+            let mut names: Vec<_> = found.map(|i| apps[i].name.as_str()).collect();
+            names.truncate(best.len());
+            names.sort_unstable();
+            let mut best = best.to_vec();
+            best.sort_unstable();
+            assert_eq!(names, best, "{query}");
+        }
+        assert_eq!(filtered(&apps, "te ")[0], place(&apps, "Telegram"));
+        let all = filtered(&apps, "");
+        assert_eq!(all.len(), apps.len());
+        let settings = known().len() - 8;
+        let end = all[all.len() - settings..].iter();
+        assert!(
+            end.map(|&i| &apps[i].target)
+                .all(|t| matches!(t, Target::Settings(_)))
+        );
+    }
+
+    #[test]
+    fn order_and_target_types() {
+        let apps = known();
+        let ids: Vec<_> = apps.iter().take(6).map(|a| &*a.id).collect();
+        assert_eq!(
+            ids,
+            [
+                "t3",
+                "edge",
+                "explorer",
+                "playnite",
+                "downloads",
+                "documents"
+            ]
+        );
+        assert_eq!(apps[3].exe, "Playnite.FullscreenApp.exe");
+        assert!(apps[3].game);
+        assert!(
+            apps.iter()
+                .all(|a| a.game == matches!(&*a.id, "playnite" | "steam" | "xbox"))
+        );
+        assert!(
+            apps.iter()
+                .filter(|a| matches!(a.target, Target::Folder(_) | Target::Settings(_)))
+                .all(|a| a.exe.is_empty())
+        );
+        for app in apps {
+            if let Target::Settings(section) = app.target {
+                assert!(settings_uri(section).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn detects_beta_and_desktop_variants_without_guessing_other_routes() {
+        for (dir, exe) in [
+            ("T3 Code (Beta)", "T3 Code (Beta).exe"),
+            ("T3 Code", "T3 Code.exe"),
+            ("T3Code", "T3 Code (Beta).exe"),
+            ("T3Code", "T3Code.exe"),
+        ] {
+            let t3 = Path::new("local").join("Programs").join(dir).join(exe);
+            let apps = discover(
+                roots,
+                |p| p == t3 || p == Path::new("local/Playnite/Playnite.DesktopApp.exe"),
+                None,
+            );
+            assert_eq!(apps[0].exe, exe);
+            assert_eq!(apps[1].exe, "Playnite.DesktopApp.exe");
+            assert!(apps[1].game);
+            assert!(!apps.iter().any(|a| a.id == "edge"));
+        }
+        let apps = discover(
+            roots,
+            |p| {
+                p.ends_with("cometa.exe")
+                    || p.ends_with("ally-neo.exe")
+                    || p.ends_with("T3 Code.lnk")
+            },
+            None,
+        );
+        assert!(apps.iter().all(|app| app.exe.is_empty() && !app.game));
+    }
+
+    #[test]
+    fn only_trusted_game_installations_appear() {
+        for handler in [
+            None,
+            Some(""),
+            Some("msxbox:"),
+            Some("XboxPcApp.exe"),
+            Some("Microsoft.GamingApp_8wekyb3d8bbwe!OtherApp"),
+            Some("Untrusted"),
+        ] {
+            let apps = discover(roots, |_| false, handler);
+            assert!(!apps.iter().any(|app| app.game));
+        }
+        let apps = discover(
+            roots,
+            |path| path == Path::new("x86/Steam/steam.exe"),
+            Some(XBOX_APP_ID),
+        );
+        let games: Vec<_> = apps
+            .iter()
+            .filter(|a| a.game)
+            .map(|a| a.exe.as_str())
+            .collect();
+        assert_eq!(games, ["steam.exe", "XboxPcApp.exe"]);
+        assert_eq!(filtered(&apps, "game pass"), filtered(&apps, "xbox"));
+    }
+
+    #[test]
+    fn settings_are_an_exact_allowlist() {
+        for option in [
+            "display",
+            "bluetooth",
+            "network-wifi",
+            "easeofaccess-keyboard",
+            "sound",
+            "apps-volume",
+            "battery",
+        ] {
+            assert!(settings_uri(option).unwrap().starts_with("ms-settings:"));
+        }
+        for unknown in [
+            "",
+            " display",
+            "sound\0",
+            "ms-settings:display",
+            "privacy",
+            "cmd.exe",
+            "C:\\bad.lnk",
+            "sound & calc",
+        ] {
+            assert!(settings_uri(unknown).is_none());
+        }
+    }
+
+    #[test]
+    fn accent_insensitive_named_search_is_not_a_command() {
+        let apps = known();
+        assert_eq!(filtered(&apps, "  "), (0..apps.len()).collect::<Vec<_>>());
+        assert_eq!(filtered(&apps, "CÓDIGO t3"), vec![0]);
+        assert_eq!(
+            filtered(&apps, "bateriA"),
+            filtered(&apps, "BATERI\u{301}A")
+        );
+        assert!(!filtered(&apps, "bateria").is_empty());
+        assert_eq!(filtered(&apps, "internet web"), vec![1]);
+        assert!(filtered(&apps, "C:\\app.exe").is_empty());
+        assert!(filtered(&apps, "cometa").is_empty());
+    }
+
+    fn with_preferences(run: impl FnOnce(&Path)) {
+        let test = std::thread::current();
+        let name = test.name().unwrap().rsplit("::").next().unwrap();
+        let dir = std::env::temp_dir().join(format!("legion-panel-{}-{name}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("prefs");
+        run(&path);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn favorites_keep_order_when_installed_apps_change() {
+        with_preferences(|path| {
+            let apps = known();
+            write_at(&apps, &[4, 3, 0, 5], path).unwrap();
+            assert_eq!(read_at(&apps, path).unwrap(), [4, 3, 0, 5]);
+            assert!(!fs::read_to_string(path).unwrap().contains(".exe"));
+            let changed = discover(roots, |_| false, None);
+            assert_eq!(read_at(&changed, path).unwrap(), [0, 1]);
+            write_at(&apps, &[], path).unwrap();
+            assert_eq!(read_at(&apps, path), Some(vec![]));
+        });
+    }
+
+    #[test]
+    fn invalid_edits_do_not_replace_last_good_selection() {
+        with_preferences(|path| {
+            let apps = known();
+            write_at(&apps, &[5, 2], path).unwrap();
+            for bad in [&[0, 0][..], &[usize::MAX], &[0, 1, 2, 3, 4, 5, 6]] {
+                assert!(write_at(&apps, bad, path).is_err());
+                assert_eq!(read_at(&apps, path).unwrap(), [5, 2]);
+            }
+        });
+    }
+
+    #[test]
+    fn malformed_preferences_are_bounded_and_never_introduce_targets() {
+        with_preferences(|path| {
+            let apps = known();
+            assert!(read_at(&apps, path).is_none());
+            for bad in [
+                "legacy\nt3".to_owned(),
+                format!("{VERSION}\n{}", "t3\n".repeat(3000)),
+            ] {
+                fs::write(path, bad).unwrap();
+                assert!(read_at(&apps, path).is_none());
+            }
+            fs::write(path, format!("{VERSION}\nedge\nedge\ninvalid.exe\nt3\nexplorer\nplaynite\ndocuments\ndownloads\naudio")).unwrap();
+            assert_eq!(read_at(&apps, path).unwrap(), [1, 0, 2, 3, 5, 4]);
+        });
+    }
+}
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::*;
+    #[test]
+    fn no_launch_if_the_panel_went_away_during_a_lookup() {
+        let uri = std::ffi::OsStr::new("ms-settings:display");
+        assert!(!dispatch(uri, || false, |_| panic!("stale target")));
+        assert!(dispatch(uri, || true, |s| s == uri));
+        assert!(!open_settings("not-an-allowed-page", || panic!(
+            "unrecognized action"
+        )));
+    }
+}

@@ -1,0 +1,675 @@
+//! Foreground-only XInput navigation. The host owns focus and device polling.
+
+// A sampled release is only meaningful if the input stream stayed continuous.
+// A long hold with fresh samples remains valid. A stall requires rearming.
+const MAX_SAMPLE_GAP_MS: u64 = 400;
+const NEUTRAL_MS: u64 = 120;
+const INITIAL_REPEAT_MS: u64 = 350;
+const REPEAT_MS: u64 = 90;
+const STICK_ON: i32 = 16_000;
+const STICK_OFF: i32 = 10_000;
+const AXIS_MARGIN: i32 = 4_096;
+const TRIGGER_REST: u8 = 30;
+const TRIGGER_PRESS: u8 = 160;
+const DPAD: u16 = 0x000f;
+const LB: u16 = 0x0100;
+const RB: u16 = 0x0200;
+const A: u16 = 0x1000;
+const B: u16 = 0x2000;
+const X: u16 = 0x4000;
+const Y: u16 = 0x8000;
+
+#[derive(Default, Copy, Clone, Debug)]
+pub struct Sample {
+    pub buttons: u16,
+    pub x: i16,
+    pub y: i16,
+    pub rx: i16,
+    pub ry: i16,
+    pub lt: u8,
+    pub rt: u8,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Action {
+    Left,
+    Right,
+    Up,
+    Down,
+    Confirm,
+    Back,
+    PrevTab,
+    NextTab,
+    PrevPage,
+    NextPage,
+    Context,
+    Help,
+}
+
+impl Sample {
+    fn sticks_idle(self) -> bool {
+        self.x.unsigned_abs() <= STICK_OFF as u16
+            && self.y.unsigned_abs() <= STICK_OFF as u16
+            && self.rx.unsigned_abs() <= 9_000
+            && self.ry.unsigned_abs() <= 9_000
+    }
+
+    fn analog_idle(self) -> bool {
+        self.sticks_idle() && self.lt <= TRIGGER_REST && self.rt <= TRIGGER_REST
+    }
+
+    pub fn held_control(self) -> Option<&'static str> {
+        if self.buttons != 0 {
+            return Some(match self.buttons {
+                A => "A",
+                B => "B",
+                X => "X",
+                Y => "Y",
+                LB => "LB",
+                RB => "RB",
+                1..=15 => "la cruceta",
+                0x40 => "L3",
+                0x80 => "R3",
+                _ => "los botones",
+            });
+        }
+        if self.lt > TRIGGER_REST {
+            return Some("LT");
+        }
+        if self.rt > TRIGGER_REST {
+            return Some("RT");
+        }
+        if self.x.unsigned_abs() > STICK_OFF as u16 || self.y.unsigned_abs() > STICK_OFF as u16 {
+            return Some("el stick izq.");
+        }
+        (!self.sticks_idle()).then_some("el stick der.")
+    }
+
+    fn idle(self) -> bool {
+        self.buttons == 0 && self.analog_idle()
+    }
+
+    fn button(self) -> Option<Action> {
+        if !self.analog_idle() {
+            return None;
+        }
+        // Match the whole mask. A chord must never be treated as an isolated A/B.
+        match self.buttons {
+            A => Some(Action::Confirm),
+            B => Some(Action::Back),
+            X => Some(Action::Context),
+            Y => Some(Action::Help),
+            LB => Some(Action::PrevTab),
+            RB => Some(Action::NextTab),
+            _ => None,
+        }
+    }
+
+    fn direction(self, previous: Option<Action>) -> Option<Action> {
+        use Action::{Down, Left, Right, Up};
+        if self.buttons != 0 {
+            return match self.buttons {
+                1 => Some(Up),
+                2 => Some(Down),
+                4 => Some(Left),
+                8 => Some(Right),
+                _ => None,
+            };
+        }
+        // Widen before taking the absolute value. Full left is -32768.
+        let (x, y) = (i32::from(self.x), i32::from(self.y));
+        let peak = x.abs().max(y.abs());
+        let retained = match previous {
+            Some(Left) => -x,
+            Some(Right) => x,
+            Some(Up) => y,
+            Some(Down) => -y,
+            _ => 0,
+        };
+        if retained > STICK_OFF && peak - retained <= AXIS_MARGIN {
+            return previous;
+        }
+        if peak < STICK_ON {
+            return None;
+        }
+        if x.abs() >= y.abs() {
+            Some(if x < 0 { Left } else { Right })
+        } else {
+            Some(if y < 0 { Down } else { Up })
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+enum State {
+    #[default]
+    Waiting,
+    NeutralSince(u64),
+    Idle,
+    PendingRelease(Action),
+    Squeezing(Action),
+    UntilIdle,
+    Moving {
+        action: Action,
+        next_ms: u64,
+    },
+}
+
+#[derive(Default)]
+pub struct Input {
+    slot: Option<usize>,
+    state: State,
+    sampled_at: Option<u64>,
+}
+
+impl Input {
+    /// Cancel pending releases and repeats on blur, hide, suspend or input handoff.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Keep the current device pinned through touch and keyboard use.
+    pub fn rearm(&mut self) {
+        self.state = State::Waiting;
+        self.sampled_at = None;
+    }
+
+    pub fn ready(&self) -> bool {
+        !matches!(self.state, State::Waiting | State::NeutralSince(_))
+    }
+
+    pub(crate) fn holding_back(&self) -> bool {
+        matches!(self.state, State::PendingRelease(Action::Back))
+    }
+
+    /// Zero-based XInput index, including while waiting for neutral.
+    pub fn slot(&self) -> Option<usize> {
+        self.slot
+    }
+
+    // A squeeze may take several frames. A chord or a switch to the
+    // other trigger invalidates the entire gesture until both are released.
+    fn trigger(&mut self, pad: Sample, previous: Option<Action>) -> Option<Action> {
+        self.state = State::UntilIdle;
+        if pad.buttons != 0 || !pad.sticks_idle() {
+            return None;
+        }
+        let (action, pressure) = match (pad.lt > TRIGGER_REST, pad.rt > TRIGGER_REST) {
+            (true, false) => (Action::PrevPage, pad.lt),
+            (false, true) => (Action::NextPage, pad.rt),
+            _ => return None,
+        };
+        if previous.is_some_and(|p| p != action) {
+            return None;
+        }
+        if pressure < TRIGGER_PRESS {
+            self.state = State::Squeezing(action);
+            return None;
+        }
+        Some(action)
+    }
+
+    /// Use a monotonic clock. Start sampling only after the opening chord is up.
+    pub fn poll(&mut self, now_ms: u64, pads: [Option<Sample>; 4]) -> Option<Action> {
+        if self.sampled_at.is_some_and(|last| {
+            now_ms
+                .checked_sub(last)
+                .is_none_or(|elapsed| elapsed >= MAX_SAMPLE_GAP_MS)
+        }) {
+            self.rearm();
+        }
+        self.sampled_at = Some(now_ms);
+        if self.slot.is_none_or(|i| pads[i].is_none()) {
+            // A new connection must never complete the previous device's gesture.
+            self.slot = pads.iter().position(Option::is_some);
+            self.state = State::Waiting;
+        }
+        let pad = pads[self.slot?]?;
+        if !self.ready() {
+            self.state = match (self.state, pad.idle()) {
+                (_, false) => State::Waiting,
+                (State::NeutralSince(start), true)
+                    if now_ms.saturating_sub(start) >= NEUTRAL_MS =>
+                {
+                    State::Idle
+                }
+                (State::NeutralSince(start), true) => State::NeutralSince(start),
+                _ => State::NeutralSince(now_ms),
+            };
+            return None;
+        }
+
+        match self.state {
+            State::PendingRelease(action) => {
+                if pad.idle() {
+                    self.state = State::Idle;
+                    return Some(action);
+                }
+                if pad.button() != Some(action) {
+                    self.state = State::UntilIdle;
+                }
+                return None;
+            }
+            State::Squeezing(side) => {
+                if pad.idle() {
+                    self.state = State::Idle;
+                    return None;
+                }
+                return self.trigger(pad, Some(side));
+            }
+            State::UntilIdle => {
+                if pad.idle() {
+                    self.state = State::Idle;
+                }
+                return None;
+            }
+            _ => {}
+        }
+
+        if pad.lt > TRIGGER_REST || pad.rt > TRIGGER_REST {
+            return self.trigger(pad, None);
+        }
+        if pad.buttons & !DPAD != 0 {
+            self.state = State::UntilIdle;
+            // Do not turn a mixed direction + face-button chord into a later tap.
+            let action = pad.button()?;
+            if matches!(action, Action::Confirm | Action::Back) {
+                self.state = State::PendingRelease(action);
+                return None;
+            }
+            return Some(action);
+        }
+
+        let previous = match self.state {
+            State::Moving { action, .. } => Some(action),
+            _ => None,
+        };
+        let Some(action) = pad.direction(previous) else {
+            self.state = State::Idle;
+            return None;
+        };
+        let delay = match self.state {
+            State::Moving {
+                action: held,
+                next_ms,
+            } if held == action => {
+                if now_ms < next_ms {
+                    return None;
+                }
+                REPEAT_MS
+            }
+            _ => INITIAL_REPEAT_MS,
+        };
+        // No backlog of missed repetitions after a slow frame.
+        self.state = State::Moving {
+            action,
+            next_ms: now_ms.saturating_add(delay),
+        };
+        Some(action)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Action::*;
+
+    fn key(buttons: u16) -> Sample {
+        Sample {
+            buttons,
+            ..Sample::default()
+        }
+    }
+
+    fn stick(x: i16, y: i16) -> Sample {
+        Sample {
+            x,
+            y,
+            ..Sample::default()
+        }
+    }
+
+    fn pad(sample: Sample) -> [Option<Sample>; 4] {
+        [Some(sample), None, None, None]
+    }
+
+    fn armed() -> Input {
+        let mut input = Input::default();
+        assert_eq!(input.poll(0, pad(key(0))), None);
+        assert_eq!(input.poll(120, pad(key(0))), None);
+        assert!(input.ready());
+        input
+    }
+
+    #[test]
+    fn only_a_single_face_button_can_confirm_or_go_back() {
+        for mask in 0..=u16::MAX {
+            let mut input = armed();
+            let pressed = input.poll(135, pad(key(mask)));
+            assert!(!matches!(pressed, Some(Confirm | Back)), "mask {mask:#06x}");
+            let released = input.poll(150, pad(key(0)));
+            let expected = match mask {
+                A => Some(Confirm),
+                B => Some(Back),
+                _ => None,
+            };
+            assert_eq!(released, expected, "mask {mask:#06x}");
+            assert_eq!(input.poll(165, pad(key(0))), None);
+        }
+    }
+
+    #[test]
+    fn a_held_on_open_cannot_choose_a_window() {
+        let mut input = Input::default();
+        for (ms, buttons) in [
+            (0, A),
+            (300, A),
+            (400, 0),
+            (519, 0),
+            (520, A),
+            (600, 0),
+            (719, 0),
+        ] {
+            assert_eq!(input.poll(ms, pad(key(buttons))), None);
+            assert!(!input.ready());
+        }
+        assert_eq!(input.poll(720, pad(key(0))), None);
+        assert!(input.ready());
+        assert_eq!(input.poll(750, pad(key(A))), None);
+        assert_eq!(input.poll(780, pad(key(0))), Some(Confirm));
+    }
+
+    #[test]
+    fn both_sticks_triggers_and_unmapped_buttons_must_settle() {
+        for sample in [
+            stick(-14000, 0),
+            stick(0, i16::MIN),
+            Sample {
+                rx: 18500,
+                ..key(0)
+            },
+            Sample {
+                ry: i16::MIN,
+                ..key(0)
+            },
+            Sample { lt: 31, ..key(0) },
+            Sample { rt: 255, ..key(0) },
+            key(0x20),
+        ] {
+            let mut input = Input::default();
+            input.poll(0, pad(key(0)));
+            input.poll(120, pad(sample));
+            assert!(!input.ready());
+            let drift = Sample {
+                rx: -8500,
+                ry: 800,
+                lt: 14,
+                ..stick(1200, -6600)
+            };
+            input.poll(121, pad(drift));
+            assert!(!input.ready());
+            input.poll(241, pad(drift));
+            assert!(input.ready());
+        }
+    }
+
+    #[test]
+    fn exit_buttons_only_fire_once_on_clean_release() {
+        for (button, action) in [(A, Confirm), (B, Back)] {
+            let mut input = armed();
+            assert_eq!(input.poll(130, pad(key(button))), None);
+            for t in (200..=5200).step_by(100) {
+                assert_eq!(input.poll(t, pad(key(button))), None);
+            }
+            assert_eq!(input.poll(5220, pad(key(0))), Some(action));
+            assert_eq!(input.poll(5240, pad(key(0))), None);
+        }
+    }
+
+    #[test]
+    fn chords_and_interrupted_releases_are_discarded() {
+        for combo in [
+            key(A | B),
+            key(B),
+            key(A | 8),
+            key(0x40),
+            stick(i16::MAX, 0),
+            Sample { rt: 80, ..key(A) },
+        ] {
+            let mut input = armed();
+            for (ms, sample) in [(130, key(A)), (150, combo), (160, key(B)), (180, key(0))] {
+                assert_eq!(input.poll(ms, pad(sample)), None);
+            }
+        }
+        let mut input = armed();
+        for (ms, buttons) in [(130, LB | A), (150, A), (160, 0)] {
+            assert_eq!(input.poll(ms, pad(key(buttons))), None);
+        }
+    }
+
+    #[test]
+    fn shoulders_and_face_shortcuts_fire_once_per_press() {
+        for (button, action) in [(LB, PrevTab), (RB, NextTab), (X, Context), (Y, Help)] {
+            let mut input = armed();
+            assert_eq!(input.poll(130, pad(key(button))), Some(action));
+            assert_eq!(input.poll(400, pad(key(button))), None);
+            assert_eq!(input.poll(680, pad(key(button))), None);
+            assert_eq!(input.poll(690, pad(key(0))), None);
+            assert_eq!(input.poll(700, pad(key(button))), Some(action));
+        }
+    }
+
+    #[test]
+    fn directional_repeat_is_timed_and_does_not_catch_up_after_a_stall() {
+        for (button, action) in [(1, Up), (2, Down), (4, Left), (8, Right)] {
+            let mut input = armed();
+            for (ms, fires) in [
+                (130, true),
+                (479, false),
+                (480, true),
+                (569, false),
+                (570, true),
+                (860, true),
+                (861, false),
+                (949, false),
+                (950, true),
+            ] {
+                assert_eq!(input.poll(ms, pad(key(button))), fires.then_some(action));
+            }
+            assert_eq!(input.poll(960, pad(key(0))), None);
+            assert_eq!(input.poll(970, pad(key(button))), Some(action));
+        }
+    }
+
+    #[test]
+    fn analog_direction_holds_through_small_diagonal_and_threshold_changes() {
+        let mut input = armed();
+        for (ms, x, y, expected) in [
+            (130, 15800, 0, None),
+            (140, 16000, 0, Some(Right)),
+            (155, 15500, 0, None),
+            (200, 15000, 17000, None),
+            (490, 11000, 0, Some(Right)),
+            (510, 10000, 0, None),
+            (540, 11200, 0, None),
+            (550, 17000, 0, Some(Right)),
+            (560, 17000, 26000, Some(Up)),
+            (590, i16::MIN, 0, Some(Left)),
+            (620, 0, i16::MIN, Some(Down)),
+        ] {
+            assert_eq!(input.poll(ms, pad(stick(x, y))), expected, "{ms}");
+        }
+    }
+
+    #[test]
+    fn a_lower_index_does_not_steal_the_current_device() {
+        let mut input = Input::default();
+        let mut pads = [None, None, None, Some(key(0))];
+        input.poll(0, pads);
+        input.poll(120, pads);
+        pads[0] = Some(key(X));
+        assert_eq!(input.poll(150, pads), None);
+        assert_eq!(input.slot(), Some(3));
+        pads[3] = Some(key(B));
+        assert_eq!(input.poll(170, pads), None);
+        pads[3] = None;
+        pads[0] = Some(key(0));
+        assert_eq!(input.poll(190, pads), None);
+        assert_eq!(input.slot(), Some(0));
+        assert!(!input.ready());
+        input.poll(310, pads);
+        assert!(input.ready());
+    }
+
+    #[test]
+    fn unplug_and_focus_loss_cancel_releases_and_repeat_timers() {
+        for button in [A, B, 8] {
+            for disconnect in [true, false] {
+                let mut input = armed();
+                input.poll(150, pad(key(button)));
+                if disconnect {
+                    assert_eq!(input.poll(160, [None; 4]), None);
+                } else {
+                    input.reset();
+                }
+                assert_eq!(input.slot(), None);
+                assert!(!input.ready());
+                assert_eq!(input.poll(500, pad(key(button))), None);
+                assert_eq!(input.poll(550, pad(key(0))), None);
+                assert!(!input.ready());
+                assert_eq!(input.poll(670, pad(key(0))), None);
+                assert!(input.ready());
+            }
+        }
+    }
+
+    #[test]
+    fn sample_gap_discards_a_release_and_requires_continuous_neutral() {
+        for button in [A, B, 8] {
+            for gap in [400, 900, 600_000] {
+                let mut input = armed();
+                input.poll(130, pad(key(button)));
+                let t = 130 + gap;
+                assert_eq!(input.poll(t, pad(key(0))), None);
+                assert!(!input.ready());
+                assert_eq!(input.poll(t + 119, pad(key(0))), None);
+                assert!(!input.ready());
+                input.poll(t + 120, pad(key(0)));
+                assert!(input.ready());
+            }
+        }
+    }
+
+    #[test]
+    fn stale_direction_and_stale_neutral_do_not_count_as_fresh_samples() {
+        let mut input = armed();
+        assert_eq!(input.poll(150, pad(key(8))), Some(Right));
+        assert_eq!(input.poll(2000, pad(key(8))), None);
+        assert_eq!(input.poll(2010, pad(key(0))), None);
+        input.poll(3200, pad(key(0)));
+        assert!(!input.ready());
+        input.poll(3320, pad(key(0)));
+        assert!(input.ready());
+        assert_eq!(input.poll(3400, pad(key(8))), Some(Right));
+    }
+
+    #[test]
+    fn touch_does_not_hand_control_to_a_different_device() {
+        let mut input = Input::default();
+        let mut pads = [None, None, None, Some(key(0))];
+        input.poll(0, pads);
+        input.poll(120, pads);
+        pads[3] = Some(key(A));
+        input.poll(140, pads);
+        input.rearm();
+        pads[3] = Some(key(0));
+        pads[0] = Some(key(0));
+        assert_eq!(input.poll(150, pads), None);
+        input.poll(270, pads);
+        pads[0] = Some(key(Y));
+        assert_eq!(input.poll(300, pads), None);
+        assert_eq!(input.slot(), Some(3));
+    }
+}
+
+/// Captured coordinates are physical pixels. Once a finger has left the tap
+/// radius that press cannot become a click again, even if it comes back.
+#[derive(Clone, Copy, Debug)]
+pub struct Swipe {
+    origin: (i32, i32),
+    at: u32,
+    unit: i32,
+    moved: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Release {
+    Tap,
+    Cancel,
+    Page(Action),
+}
+
+impl Swipe {
+    pub fn new(x: i32, y: i32, time: u32, unit: i32) -> Self {
+        Self {
+            origin: (x, y),
+            at: time,
+            unit: unit.max(1),
+            moved: false,
+        }
+    }
+    pub fn track(&mut self, x: i32, y: i32) -> bool {
+        let (dx, dy) = (x - self.origin.0, y - self.origin.1);
+        self.moved |= dx.abs().max(dy.abs()) > (self.unit / 5).max(5);
+        self.moved
+    }
+    pub fn release(mut self, x: i32, y: i32, time: u32) -> Release {
+        if !self.track(x, y) {
+            return Release::Tap;
+        }
+        let (dx, dy) = (x - self.origin.0, y - self.origin.1);
+        let (a, b) = if dx.abs() > dy.abs() {
+            (dx, dy)
+        } else {
+            (dy, dx)
+        };
+        let ms = time.wrapping_sub(self.at);
+        if ms > 1800 || a.abs() * 2 < b.abs() * 3 {
+            return Release::Cancel;
+        }
+        let far = a.abs() * 10 >= self.unit * 7;
+        let flick = ms <= 180 && a.abs() * 10 >= self.unit * 4;
+        if far || flick {
+            Release::Page(if a < 0 {
+                Action::NextPage
+            } else {
+                Action::PrevPage
+            })
+        } else {
+            Release::Cancel
+        }
+    }
+}
+
+#[cfg(test)]
+mod swipe_tests {
+    use super::*;
+    #[test]
+    fn tap_and_drag_do_not_share_a_release() {
+        let mut s = Swipe::new(0, 0, 100, 100);
+        assert_eq!(s.release(1, 9, 119), Release::Tap);
+        assert!(s.track(2, -23));
+        assert_eq!(s.release(1, 0, 150), Release::Cancel);
+        assert_eq!(s.release(-68, -55, 190), Release::Cancel);
+        assert_eq!(s.release(42, 0, 490), Release::Cancel);
+        assert_eq!(s.release(-122, 0, 4000), Release::Cancel);
+    }
+    #[test]
+    fn distance_and_flicks_scale_and_time_can_wrap() {
+        for u in [40, 68, 101, 135] {
+            let s = Swipe::new(0, 0, u32::MAX - 80, u);
+            assert_eq!(s.release(0, -u / 2, 18), Release::Page(Action::NextPage));
+            assert_eq!(s.release(u, u / 4, 420), Release::Page(Action::PrevPage));
+        }
+    }
+}

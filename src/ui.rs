@@ -1,0 +1,3211 @@
+//! What the panel shows, as plain data and drawing. No window handle is used
+//! here, so previews and tests go through the same code as the console.
+//! Sizes are in units of `Layout::unit`, positions in pixels.
+
+use crate::{
+    canvas::{
+        Canvas,
+        Face::{self, Display, Medium, Semi},
+        Image, Shape, fit, legible, measure, mix, tabular, wrap,
+    },
+    desktop::Window,
+    icons,
+    launch::{self, App, FavoriteEditor},
+    layout::{Layout, Rect},
+    media::{Playback, Playing},
+    panel::{CONTROLS, MUSIC, Nav, OPTIONS, PAD_SETTING, Page},
+};
+use std::{rc::Rc, time::Duration};
+
+pub const BACK: usize = 4;
+pub const ACCEPT: usize = 5;
+pub const PREV: usize = 6;
+pub const NEXT: usize = 7;
+pub const EXTRA: usize = 8;
+pub const HEADER_BACK: usize = 9;
+pub const TAB: usize = 10;
+pub const PREV_PAGE: usize = 16;
+pub const NEXT_PAGE: usize = 17;
+pub const FIND: usize = 18;
+pub const FILES: usize = 19;
+/// The three ranges below add the position of the item on the screen.
+pub const CARD: usize = 20;
+pub const LESS: usize = 40;
+pub const MORE: usize = 60;
+pub const LIMIT: usize = 80;
+
+/// How an app or window looks, as far as Windows has told.
+#[derive(Clone, Debug, Default)]
+pub struct Look {
+    pub name: String,
+    pub icon: Option<Rc<Image>>,
+}
+
+pub enum Game {
+    App(usize),
+    Window(Window),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pad {
+    /// Reading is switched off in the options.
+    Off,
+    #[default]
+    Missing,
+    /// Nothing is accepted until this control is released.
+    Held(&'static str),
+    Ready,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Clock {
+    pub hour: u16,
+    pub minute: u16,
+    /// Sunday is 0, as in SYSTEMTIME.
+    pub weekday: u16,
+    pub day: u16,
+    pub month: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preferences {
+    pub solid: bool,
+    pub previews: bool,
+    pub no_pad: bool,
+    pub dock: bool,
+    pub left: i32,
+    pub right: i32,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            solid: false,
+            previews: true,
+            no_pad: false,
+            dock: false,
+            left: 0,
+            right: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Song {
+    pub playing: Playing,
+    pub player: Look,
+    tint: u32,
+}
+impl Song {
+    pub fn new(playing: Playing, player: Look) -> Self {
+        let tint = playing.art.as_ref().map_or(CORAL, |art| tint(art));
+        Self {
+            playing,
+            player,
+            tint,
+        }
+    }
+    pub fn sounding(&self) -> bool {
+        self.playing.state == Playback::Playing
+    }
+}
+
+/// A file name without its extension, however it is written.
+pub fn stem(exe: &str) -> &str {
+    match exe
+        .len()
+        .checked_sub(4)
+        .and_then(|i| exe.split_at_checked(i))
+    {
+        Some((name, end)) if !name.is_empty() && end.eq_ignore_ascii_case(".exe") => name,
+        _ => exe,
+    }
+}
+
+const CORAL: u32 = 0xffff_7a57;
+
+/// A light, lively version of the colour that stands out most in a cover.
+fn tint(art: &Image) -> u32 {
+    const HUES: usize = 24;
+    let mut bins = [[0f32; 4]; HUES];
+    for p in &art.px {
+        let [b, g, r, _] = p.to_le_bytes().map(f32::from);
+        let (top, low) = (r.max(g).max(b), r.min(g).min(b));
+        // Vivid pixels count far more than large dull areas.
+        let weight = (top - low) * (top - low);
+        if weight < 400. {
+            continue;
+        }
+        let bin = &mut bins[(hue(r, g, b) * HUES as f32) as usize % HUES];
+        for (sum, v) in bin.iter_mut().zip([r, g, b, 1.]) {
+            *sum += v * weight;
+        }
+    }
+    let score =
+        |i: usize| bins[i][3] + (bins[(i + 1) % HUES][3] + bins[(i + HUES - 1) % HUES][3]) / 2.;
+    let best = (0..HUES)
+        .max_by(|&a, &b| score(a).total_cmp(&score(b)))
+        .unwrap_or(0);
+    let [r, g, b, weight] = bins[best];
+    // Barely any colour in the whole picture: stay neutral.
+    if weight < art.px.len() as f32 * 60. {
+        return 0xffd6_d6db;
+    }
+    let [r, g, b] = [r, g, b].map(|v| v / weight);
+    // Blue and violet look darker, and the ink on top is dark.
+    (67..=90)
+        .map(|l| from_hsl(hue(r, g, b), 0.88, l as f32 / 100.))
+        .find(|&c| luminance(c) > 0.36)
+        .unwrap_or(0xffd6_d6db)
+}
+
+/// How bright a colour looks, from 0 to 1.
+fn luminance(color: u32) -> f32 {
+    let [b, g, r, _] = color.to_le_bytes().map(|v| (f32::from(v) / 255.).powf(2.2));
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn hue(r: f32, g: f32, b: f32) -> f32 {
+    let (top, low) = (r.max(g).max(b), r.min(g).min(b));
+    let d = (top - low).max(1e-6);
+    let h = if top == r {
+        (g - b) / d
+    } else if top == g {
+        2. + (b - r) / d
+    } else {
+        4. + (r - g) / d
+    };
+    (h / 6.).rem_euclid(1.)
+}
+
+fn from_hsl(h: f32, s: f32, l: f32) -> u32 {
+    let a = s * l.min(1. - l);
+    let channel = |n: f32| {
+        let k = (n + h * 12.) % 12.;
+        ((l - a * (k - 3.).min(9. - k).clamp(-1., 1.)) * 255.).round() as u32
+    };
+    0xff00_0000 | channel(0.) << 16 | channel(8.) << 8 | channel(4.)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Palette {
+    /// The colours are the user's own high contrast theme.
+    pub high: bool,
+    pub island: u32,
+    pub inner: u32,
+    pub button: u32,
+    pub line: u32,
+    pub tick: u32,
+    pub text: u32,
+    pub dim: u32,
+    pub blue: u32,
+    pub on_blue: u32,
+    pub green: u32,
+    pub red: u32,
+    pub go: u32,
+}
+
+pub const DARK: Palette = Palette {
+    high: false,
+    island: 0xff0a_0a0c,
+    inner: 0xff1c_1c1e,
+    button: 0xff32_3234,
+    line: 0xff2e_2e31,
+    tick: 0xff3a_3a3c,
+    text: 0xfffa_fafc,
+    dim: 0xffa6_a6ad,
+    blue: 0xff46_c3f9,
+    on_blue: 0xff06_2433,
+    green: 0xff29_d255,
+    red: 0xffd6_332d,
+    go: 0xff38_c778,
+};
+
+impl Palette {
+    pub fn system(window: u32, text: u32, highlight: u32, on_highlight: u32) -> Self {
+        Self {
+            high: true,
+            island: window,
+            inner: window,
+            button: window,
+            line: text,
+            tick: window,
+            text,
+            dim: text,
+            blue: highlight,
+            on_blue: on_highlight,
+            green: highlight,
+            red: text,
+            go: highlight,
+        }
+    }
+}
+
+/// Everything the panel knows while it is open.
+#[derive(Default)]
+pub struct State {
+    pub nav: Nav,
+    pub files: crate::files::Browser,
+    pub windows: Vec<Window>,
+    /// In the order of `windows`. May be shorter while icons load.
+    pub looks: Vec<Look>,
+    pub matches: Vec<usize>,
+    pub catalog: Vec<App>,
+    /// In the order of `catalog`. May be shorter while icons load.
+    pub icons: Vec<Option<Rc<Image>>>,
+    pub favorites: Vec<usize>,
+    pub editor: FavoriteEditor,
+    pub filtered: Vec<usize>,
+    pub query: String,
+    /// The query is being written on the touch keyboard, or at least it was
+    /// asked for.
+    pub typing: bool,
+    /// The pad is of that keyboard and not of the panel.
+    pub keys: bool,
+    pub game: Option<Game>,
+    pub song: Option<Song>,
+    pub volume: Option<(u8, bool)>,
+    pub brightness: Option<u8>,
+    pub clock: Clock,
+    /// As a FILETIME, for the position of the song.
+    pub now: i64,
+    pub battery: Option<(u8, bool)>,
+    pub online: bool,
+    pub pad: Pad,
+    pub prefs: Preferences,
+    pub notice: String,
+    pub palette: Option<Palette>,
+}
+
+impl State {
+    pub fn items(&self) -> usize {
+        match self.nav.page() {
+            Page::Windows => self.windows.len(),
+            Page::Matches => self.matches.len(),
+            Page::Apps => self.favorites.len() + 2,
+            Page::Files if self.typing => self.files.count().min(FOUND),
+            Page::Files => self.files.count(),
+            Page::Library if self.typing => self.filtered.len().min(FOUND),
+            Page::Library | Page::Edit => self.filtered.len(),
+            Page::Replace => self.editor.items().len(),
+            // Without a song only the volume row is left.
+            Page::Music if self.song.is_none() => VOLUME_ROW,
+            Page::Music => MUSIC,
+            Page::Controls => CONTROLS,
+            Page::Options => OPTIONS,
+            Page::Help => HELP.len(),
+            Page::Game => 2,
+        }
+    }
+    /// The touch keyboard takes half of the screen and the pad, or gives them back.
+    pub fn write(&mut self, on: bool) {
+        if on && !self.typing {
+            self.nav.select(0);
+        }
+        (self.typing, self.keys) = (on, on);
+    }
+    /// Shows the applications that match, or all. What a search found is still
+    /// the chosen one when its text is gone, unless only the first ones are seen.
+    pub fn search(&mut self, query: &str) {
+        let here = self.nav.page() == Page::Library && query.is_empty() && !self.typing;
+        let found = self.app_at(self.nav.selected()).filter(|_| here);
+        self.nav.push(Page::Library);
+        self.query = query.into();
+        self.filtered = launch::filtered(&self.catalog, query);
+        let at = self.filtered.iter().position(|&i| Some(i) == found);
+        self.nav.select(at.unwrap_or(0));
+    }
+    pub fn searching(&self) -> bool {
+        match self.nav.page() {
+            Page::Library => self.typing || !self.query.is_empty(),
+            Page::Files => self.typing || !self.files.query.is_empty(),
+            _ => false,
+        }
+    }
+    /// The volume row keeps its selection when what is above it comes or goes.
+    pub fn set_song(&mut self, song: Option<Song>) {
+        let had = std::mem::replace(&mut self.song, song).is_some();
+        if self.nav.page() != Page::Music || had == self.song.is_some() {
+            return;
+        }
+        let (at, above) = (self.nav.selected(), MUSIC - VOLUME_ROW);
+        self.nav.select(match (had, at) {
+            (true, _) => at.saturating_sub(above),
+            // Nothing had been chosen yet: play goes first.
+            (false, 0) => 0,
+            (false, _) => at + above,
+        });
+    }
+    /// Applications come and go, but the chosen one is still the chosen one.
+    pub fn set_catalog(&mut self, catalog: Vec<App>, favorites: Vec<usize>) {
+        let (page, at) = (self.nav.page(), self.nav.selected());
+        let listed = matches!(page, Page::Apps | Page::Library);
+        let chosen = self.app_at(at).filter(|_| listed);
+        let chosen = chosen.map(|i| self.catalog[i].id.clone());
+        let shortcut = (page == Page::Apps)
+            .then(|| at.checked_sub(self.favorites.len()))
+            .flatten();
+        self.icons.clear();
+        self.filtered = launch::filtered(&catalog, &self.query);
+        (self.catalog, self.favorites) = (catalog, favorites);
+        let same = |i: &usize| {
+            let app = self.app_at(*i).map(|i| &self.catalog[i].id);
+            app.is_some() && app == chosen.as_ref()
+        };
+        if let Some(i) = (0..self.items()).find(same) {
+            self.nav.select(i);
+        } else if let Some(offset) = shortcut {
+            self.nav.select(self.favorites.len() + offset.min(1));
+        } else if self.typing && page == Page::Library {
+            // Out of the few in sight: its place is now of another one.
+            self.nav.select(0);
+        }
+    }
+    pub fn window_at(&self, i: usize) -> Option<usize> {
+        match self.nav.page() {
+            Page::Matches => self.matches.get(i).copied(),
+            _ => (i < self.windows.len()).then_some(i),
+        }
+    }
+    pub fn app_at(&self, i: usize) -> Option<usize> {
+        match self.nav.page() {
+            Page::Library | Page::Edit => self.filtered.get(i),
+            Page::Replace => self.editor.items().get(i),
+            _ => self.favorites.get(i),
+        }
+        .copied()
+    }
+    /// Without a pad the thumbs get their own buttons at both edges.
+    pub fn touch(&self) -> bool {
+        matches!(self.pad, Pad::Off | Pad::Missing)
+    }
+    fn colors(&self) -> Palette {
+        self.palette.unwrap_or(DARK)
+    }
+    fn running(&self, app: &App) -> bool {
+        !app.exe.is_empty()
+            && self
+                .windows
+                .iter()
+                .any(|w| w.exe.eq_ignore_ascii_case(&app.exe))
+    }
+    /// Only of the ones chosen by hand: the rest tell their own name and icon.
+    fn known(&self, w: &Window) -> Option<usize> {
+        self.catalog
+            .iter()
+            .position(|a| a.known() && a.exe.eq_ignore_ascii_case(&w.exe))
+    }
+    pub fn window_name(&self, i: usize) -> &str {
+        let w = &self.windows[i];
+        let known = self.known(w).map(|i| self.catalog[i].name.as_str());
+        let told = self.looks.get(i).map(|look| look.name.as_str());
+        known
+            .or(told.filter(|name| legible(name)))
+            .unwrap_or_else(|| stem(&w.exe))
+    }
+    fn window_mark(&self, i: usize) -> Mark {
+        let app = self.known(&self.windows[i]);
+        let icon = self.looks.get(i).and_then(|look| look.icon.clone());
+        match app.map(|i| self.app_mark(i)) {
+            Some(mark) => Mark(icon.or(mark.0), mark.1),
+            None => Mark(icon, icons::APP_WINDOW),
+        }
+    }
+    fn app_mark(&self, i: usize) -> Mark {
+        Mark(
+            self.icons.get(i).cloned().flatten(),
+            self.catalog[i].glyph(),
+        )
+    }
+    fn song_time(&self) -> Option<(Duration, Duration)> {
+        let song = self.song.as_ref()?;
+        song.playing.timeline?.at(self.now, song.sounding())
+    }
+}
+
+/// Previous, next and play come first when there is a song.
+pub const VOLUME_ROW: usize = 4;
+/// Results that fit over the touch keyboard, which takes half of the screen.
+const FOUND: usize = 3;
+
+/// An icon as Windows gives it or, failing that, a glyph on a tile.
+#[derive(Clone)]
+pub(crate) struct Mark(Option<Rc<Image>>, char);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Tab(usize),
+    Left,
+    Right,
+    Toast,
+}
+
+/// Page, screen of the page and whether it is an open card. A change of scene
+/// fades. Anything else is redrawn in place.
+pub type Scene = (usize, usize, bool);
+const STILL: Scene = (0, 0, false);
+
+/// A piece that floats on its own over the desktop.
+pub struct Island {
+    pub key: Key,
+    pub shape: Shape,
+    /// Where it comes from and goes back to.
+    pub home: Shape,
+    pub fill: u32,
+    pub face: Rc<Image>,
+    pub scene: Scene,
+    /// Bars that move with the music, inside the face.
+    pub wave: Option<(Rect, u32, bool)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub id: usize,
+    pub area: Rect,
+    pub radius: f32,
+    pub name: String,
+}
+
+pub struct Focus {
+    pub key: Key,
+    /// Relative to the face.
+    pub shape: Shape,
+    pub ring: u32,
+}
+
+pub struct Frame {
+    pub w: i32,
+    pub h: i32,
+    pub unit: i32,
+    pub palette: Palette,
+    pub islands: Vec<Island>,
+    pub targets: Vec<Target>,
+    pub focus: Option<Focus>,
+    /// Windows to show live, and where.
+    pub thumbs: Vec<(isize, Rect)>,
+}
+
+impl Frame {
+    pub(crate) fn new(w: i32, h: i32, unit: i32, palette: Palette) -> Self {
+        Self {
+            w,
+            h,
+            unit,
+            palette,
+            islands: vec![],
+            targets: vec![],
+            focus: None,
+            thumbs: vec![],
+        }
+    }
+
+    pub fn target(&self, id: usize) -> Option<&Target> {
+        self.targets.iter().find(|t| t.id == id)
+    }
+
+    /// Whether a touch there is meant for the desktop behind. Near misses are not.
+    pub fn outside(&self, x: i32, y: i32) -> bool {
+        let slack = self.unit / 5;
+        let finger = Rect::new(x - slack, y - slack, 2 * slack, 2 * slack);
+        let clear = |i: &Island| i.shape.bounds().intersect(finger).w == 0;
+        self.islands.iter().all(clear)
+    }
+
+    pub(crate) fn put(
+        &mut self,
+        key: Key,
+        area: Rect,
+        r: f32,
+        home: Shape,
+        sheet: Sheet,
+        scene: Scene,
+    ) {
+        let moved = |r: Rect| Rect::new(r.x + area.x, r.y + area.y, r.w, r.h);
+        self.targets
+            .extend(sheet.targets.into_iter().map(|t| Target {
+                area: moved(t.area),
+                ..t
+            }));
+        // The compositor draws the live windows above everything else.
+        self.thumbs.retain(|t| t.1.intersect(area).w == 0);
+        self.thumbs
+            .extend(sheet.thumbs.into_iter().map(|(w, r)| (w, moved(r))));
+        if let Some((shape, ring)) = sheet.focus {
+            self.focus = Some(Focus { key, shape, ring });
+        }
+        self.islands.push(Island {
+            key,
+            shape: Shape::of(area, r),
+            home,
+            fill: sheet.fill,
+            face: Rc::new(sheet.face),
+            scene,
+            wave: sheet.wave,
+        });
+    }
+
+    /// The open card, the four closed pills and, for the thumbs, both sides.
+    pub(crate) fn dock(
+        &mut self,
+        l: &Layout,
+        open: usize,
+        card: Sheet,
+        scene: Scene,
+        pills: [Sheet; 5],
+    ) {
+        let u = l.unit as f32;
+        let round = l.pill as f32 / 2.;
+        let widths = pills.each_ref().map(|p| p.face.w as i32);
+        let dock = l.dock(widths, open, card.face.h as i32);
+        // The open pill is its own card, so it grows out of the dock.
+        let home = |i: usize| {
+            let a = dock[i];
+            let w = widths[i].min(a.w);
+            let y = l.h - l.margin - l.pill;
+            Shape::of(Rect::new(a.x + (a.w - w) / 2, y, w, l.pill), round).moved(0., 1.4 * u)
+        };
+        // The card goes first: its controls are the first ones for the Tab key.
+        self.put(
+            Key::Tab(open),
+            dock[open],
+            0.52 * u,
+            home(open),
+            card,
+            scene,
+        );
+        for (i, sheet) in pills.into_iter().enumerate().filter(|p| p.0 != open) {
+            self.put(Key::Tab(i), dock[i], round, home(i), sheet, STILL);
+        }
+    }
+
+    pub(crate) fn sides(
+        &mut self,
+        l: &Layout,
+        raise: (i32, i32),
+        faces: impl Fn(usize, Rect) -> Sheet,
+    ) {
+        let r = l.unit as f32 / 2.;
+        for (i, area) in l.sides(raise.0, raise.1).into_iter().enumerate() {
+            let away = if i == 0 { -3. } else { 3. } * r;
+            let home = Shape::of(area, r).moved(away, 0.);
+            self.put(
+                [Key::Left, Key::Right][i],
+                area,
+                r,
+                home,
+                faces(i, area),
+                STILL,
+            );
+        }
+    }
+
+    pub(crate) fn toast(&mut self, l: &Layout, text: &str) {
+        let sheet = toast(&self.palette, l, text);
+        let (w, h) = (sheet.face.w as i32, sheet.face.h as i32);
+        let area = Rect::new((l.w - w) / 2, l.margin, w, h);
+        let r = (h.min(l.pill) / 2) as f32;
+        let away = -(h + l.margin) as f32 - 0.4 * l.unit as f32;
+        let home = Shape::of(area, r).moved(0., away);
+        self.put(Key::Toast, area, r, home, sheet, (0, text.len(), false));
+    }
+}
+
+pub fn frame(s: &State, w: i32, h: i32) -> Frame {
+    let touch = s.touch();
+    let notice = match s.pad {
+        Pad::Held(control) if s.notice.is_empty() => {
+            format!("Suelta {control} para usar el mando")
+        }
+        _ => s.notice.clone(),
+    };
+    let mut l = Layout::build(w, h, touch);
+    if s.searching() {
+        // The text and what it finds, over the touch keyboard and under a notice.
+        let room = if notice.is_empty() { 0 } else { l.pill + l.gap };
+        l.top = Some(l.margin + room);
+    }
+    let p = s.colors();
+    let mut out = Frame::new(w, h, l.unit, p);
+    let scene = (s.nav.page() as usize, s.nav.start(), true);
+    out.dock(
+        &l,
+        s.nav.open_tab(),
+        card(s, &p, &l),
+        scene,
+        pills(s, &p, &l, touch),
+    );
+    if touch {
+        out.sides(&l, (s.prefs.left, s.prefs.right), |i, area| {
+            side(s, &p, &l, i, area)
+        });
+    }
+    if !notice.is_empty() {
+        out.toast(&l, &notice);
+    }
+    out
+}
+
+/// One finished face and what can be touched on it.
+#[derive(Default)]
+pub(crate) struct Sheet {
+    face: Image,
+    fill: u32,
+    targets: Vec<Target>,
+    wave: Option<(Rect, u32, bool)>,
+    focus: Option<(Shape, u32)>,
+    thumbs: Vec<(isize, Rect)>,
+}
+
+/// Draws one face. `at` is the selected position on the screen.
+pub(crate) struct Pen<'a> {
+    pub c: Canvas<'a>,
+    pub p: &'a Palette,
+    u: f32,
+    w: f32,
+    pub at: usize,
+    targets: Vec<Target>,
+    focus: Option<Shape>,
+    thumbs: Vec<(isize, Rect)>,
+}
+
+const PAD: f32 = 0.24;
+const GUTTER: f32 = 0.14;
+const ROUND: f32 = 0.36;
+const ROW: f32 = 0.98;
+const LEGEND: f32 = 0.78;
+
+impl<'a> Pen<'a> {
+    fn new(face: &'a mut Image, p: &'a Palette, u: f32) -> Self {
+        let w = face.w as f32;
+        Self {
+            c: face.canvas(),
+            p,
+            u,
+            w,
+            at: usize::MAX,
+            targets: vec![],
+            focus: None,
+            thumbs: vec![],
+        }
+    }
+    pub fn px(&self, units: f32) -> f32 {
+        (units * self.u).round()
+    }
+    fn hair(&self) -> f32 {
+        (self.u / 60.).max(1.).round()
+    }
+    /// In high contrast the fills are all alike and only an outline tells.
+    pub fn plate(&mut self, s: Shape, color: u32) {
+        self.c.fill(s, color);
+        if self.p.high {
+            self.c.stroke(s, self.hair(), self.p.text);
+        }
+    }
+    pub fn disc(&mut self, cx: f32, cy: f32, d: f32, color: u32) -> Shape {
+        let s = Shape::circle(cx, cy, self.px(d / 2.));
+        self.plate(s, color);
+        s
+    }
+    pub fn icon(&mut self, icon: char, size: f32, cx: f32, cy: f32, color: u32) {
+        self.c.icon(icon, size * self.u, cx, cy, color);
+    }
+    /// Cut to `max` pixels. Returns where it ends.
+    #[allow(clippy::too_many_arguments)]
+    fn text(
+        &mut self,
+        face: Face,
+        size: f32,
+        x: f32,
+        cy: f32,
+        max: f32,
+        color: u32,
+        s: &str,
+    ) -> f32 {
+        let size = size * self.u;
+        let s = fit(face, size, s, max.max(0.));
+        self.c.text(face, size, x, cy, color, &s)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn middle(
+        &mut self,
+        face: Face,
+        size: f32,
+        cx: f32,
+        cy: f32,
+        max: f32,
+        color: u32,
+        s: &str,
+    ) {
+        let size = size * self.u;
+        let s = fit(face, size, s, max.max(0.));
+        self.c.centered(face, size, cx, cy, color, &s);
+    }
+    fn mark(&mut self, mark: &Mark, size: f32, cx: f32, cy: f32) {
+        let d = self.px(size);
+        let (x, y) = ((cx - d / 2.).round(), (cy - d / 2.).round());
+        match &mark.0 {
+            Some(icon) => self.c.image(icon, Shape::new(x, y, d, d, d * 0.04)),
+            None => {
+                self.plate(Shape::new(x, y, d, d, d * 0.26), self.p.button);
+                let (cx, cy) = (x + d / 2., y + d / 2.);
+                self.icon(mark.1, size * 0.58, cx, cy, self.p.text);
+            }
+        }
+    }
+    fn target(&mut self, id: usize, s: Shape, name: impl Into<String>) {
+        self.targets.push(Target {
+            id,
+            area: s.snapped(),
+            radius: s.r,
+            name: name.into(),
+        });
+    }
+    pub fn item(&mut self, pos: usize, s: Shape, name: impl Into<String>) {
+        self.target(CARD + pos, s, name);
+        if pos == self.at {
+            self.focus = Some(s);
+        }
+    }
+    pub fn round_button(&mut self, id: usize, icon: char, cx: f32, cy: f32, name: &str) {
+        let s = self.disc(cx, cy, 0.76, self.p.inner);
+        self.icon(icon, 0.36, cx, cy, self.p.text);
+        self.target(id, s, name);
+    }
+
+    /// Title, way back, the page arrows and, before them, more round buttons.
+    fn header(
+        &mut self,
+        s: &State,
+        title: &str,
+        note: &str,
+        extras: &[(usize, char, &str)],
+    ) -> f32 {
+        let cy = self.px(0.64);
+        let mut x = self.px(0.44);
+        if s.nav.nested() && s.nav.page() != Page::Help {
+            // Over a search the arrow leaves: the X on the right clears it.
+            let (icon, name) = if matches!(s.nav.page(), Page::Library | Page::Files) {
+                (icons::ARROW_LEFT, "Volver")
+            } else {
+                way_out(s)
+            };
+            self.round_button(HEADER_BACK, icon, self.px(0.64), cy, name);
+            x = self.px(1.24);
+        }
+        let mut right = self.arrows(s, self.w - self.px(PAD), cy);
+        for &(id, icon, name) in extras {
+            let cx = right - self.px(0.38);
+            self.round_button(id, icon, cx, cy, name);
+            right = cx - self.px(0.56);
+        }
+        self.title(x, right, title, note)
+    }
+
+    pub fn title(&mut self, x: f32, right: f32, title: &str, note: &str) -> f32 {
+        let cy = self.px(0.64);
+        let end = self.text(Display, 0.40, x, cy, right - x, self.p.text, title);
+        let x = end + self.px(0.2);
+        self.text(
+            Medium,
+            0.24,
+            x,
+            cy + self.px(0.03),
+            right - x,
+            self.p.dim,
+            note,
+        );
+        self.px(1.2)
+    }
+
+    /// Returns how far to the left they reach.
+    fn arrows(&mut self, s: &State, right: f32, cy: f32) -> f32 {
+        let per_page = s.nav.page().per_page();
+        let pages = s.items().div_ceil(per_page);
+        if pages < 2 {
+            return right;
+        }
+        let page = s.nav.start() / per_page + 1;
+        let next = right - self.px(0.38);
+        self.round_button(
+            NEXT_PAGE,
+            icons::CHEVRON_RIGHT,
+            next,
+            cy,
+            "Página siguiente",
+        );
+        let label = tabular(&format!("{page}/{pages}"));
+        let cx = next - self.px(0.8);
+        self.middle(Semi, 0.24, cx, cy, self.px(0.8), self.p.dim, &label);
+        let previous = cx - self.px(0.8);
+        self.round_button(
+            PREV_PAGE,
+            icons::CHEVRON_LEFT,
+            previous,
+            cy,
+            "Página anterior",
+        );
+        previous - self.px(0.56)
+    }
+
+    /// Thumb buttons replace it when there is no pad.
+    fn legend(&mut self, s: &State, y: f32) -> f32 {
+        if s.touch() {
+            return y + self.px(PAD);
+        }
+        self.keys(y, &hints(s))
+    }
+
+    /// What each button of the pad does here.
+    pub fn keys(&mut self, y: f32, hints: &[(&str, &str)]) -> f32 {
+        let mut x = self.px(0.44);
+        let cy = y + self.px(0.37);
+        for (keys, what) in hints {
+            let label = 0.22 * self.u;
+            let widths: Vec<_> = keys
+                .split(' ')
+                .map(|k| (measure(Semi, 0.21 * self.u, k) + self.px(0.16)).max(self.px(0.34)))
+                .collect();
+            let all = widths.iter().map(|w| w + self.px(0.07)).sum::<f32>();
+            // A shorter one may still fit.
+            if x + all + measure(Medium, label, what) > self.w - self.px(PAD) {
+                continue;
+            }
+            for (key, w) in keys.split(' ').zip(widths) {
+                let h = self.px(0.34);
+                self.plate(Shape::new(x, cy - h / 2., w, h, h / 2.), self.p.button);
+                self.middle(Semi, 0.21, x + w / 2., cy, w, self.p.text, key);
+                x += w + self.px(0.07);
+            }
+            x = self.text(Medium, 0.22, x, cy, self.w, self.p.dim, what) + self.px(0.26);
+        }
+        y + self.px(LEGEND)
+    }
+
+    pub fn tile(&self, pos: usize, cols: usize, y: f32, h: f32) -> Shape {
+        let gap = self.px(GUTTER);
+        let pad = self.px(PAD);
+        let w = ((self.w - 2. * pad - gap * (cols - 1) as f32) / cols as f32).floor();
+        let (col, row) = ((pos % cols) as f32, (pos / cols) as f32);
+        Shape::new(
+            pad + col * (w + gap),
+            y + row * (h + gap),
+            w,
+            h,
+            self.px(ROUND),
+        )
+    }
+
+    /// A box of rows. Each one says what it is and where it goes.
+    fn list(&mut self, y: f32, first: usize, rows: &[Row]) -> f32 {
+        let (pad, row_h) = (self.px(PAD), self.px(ROW));
+        let w = self.w - 2. * pad;
+        let area = Shape::new(pad, y, w, row_h * rows.len() as f32, self.px(ROUND));
+        self.plate(area, self.p.inner);
+        for (i, row) in rows.iter().enumerate() {
+            let top = y + i as f32 * row_h;
+            if i > 0 {
+                let x = pad + self.px(0.92);
+                let line = Shape::new(x, top, pad + w - x - self.px(0.24), self.hair(), 0.);
+                self.c.fill(line, self.p.line);
+            }
+            self.row(first + i, top, row);
+        }
+        y + area.h
+    }
+
+    fn row(&mut self, pos: usize, top: f32, row: &Row) {
+        let pad = self.px(PAD);
+        let (cy, inset) = (top + self.px(ROW / 2.), self.px(0.07));
+        let right = self.w - pad - self.px(0.28);
+        match &row.mark {
+            Lead::Glyph(icon, color) => self.icon(*icon, 0.36, pad + self.px(0.48), cy, *color),
+            Lead::App(mark) => self.mark(mark, 0.56, pad + self.px(0.48), cy),
+        }
+        let x = pad + self.px(0.92);
+        let (p, tail) = (*self.p, right - self.px(0.17));
+        let end = match &row.tail {
+            Tail::Text(s) => {
+                let size = 0.23 * self.u;
+                let x = right - measure(Medium, size, s);
+                self.c.text(Medium, size, x, cy, p.dim, s);
+                x
+            }
+            Tail::Glyph(icon, color) => {
+                self.icon(*icon, 0.32, tail, cy, *color);
+                tail - self.px(0.2)
+            }
+            Tail::Check(on) => {
+                if *on {
+                    self.disc(tail, cy, 0.42, p.blue);
+                    self.icon(icons::CHECK, 0.26, tail, cy, p.on_blue);
+                } else {
+                    let ring = Shape::circle(tail, cy, self.px(0.21));
+                    self.c
+                        .stroke(ring, 2. * self.hair(), if p.high { p.text } else { p.tick });
+                }
+                tail - self.px(0.26)
+            }
+            Tail::Steps(value) => {
+                let more = self.step(
+                    MORE + pos,
+                    icons::PLUS,
+                    right - self.px(0.31),
+                    cy,
+                    &row.title,
+                );
+                let less = self.step(
+                    LESS + pos,
+                    icons::MINUS,
+                    more - self.px(0.44),
+                    cy,
+                    &row.title,
+                );
+                let cx = less - self.px(0.62);
+                self.middle(Semi, 0.24, cx, cy, self.px(1.2), p.dim, &tabular(value));
+                cx - self.px(0.6)
+            }
+        };
+        self.text(
+            Medium,
+            0.29,
+            x,
+            cy,
+            end - x - self.px(0.16),
+            p.text,
+            &row.title,
+        );
+        let area = Shape::new(
+            pad + inset,
+            top + inset,
+            self.w - 2. * (pad + inset),
+            self.px(ROW) - 2. * inset,
+            self.px(ROUND) - inset,
+        );
+        let name = match &row.tail {
+            Tail::Text(note) | Tail::Steps(note) => format!("{}, {note}", row.title),
+            Tail::Check(true) => format!("{}, sí", row.title),
+            Tail::Check(false) => format!("{}, no", row.title),
+            Tail::Glyph(..) => row.title.clone(),
+        };
+        if pos == self.at {
+            self.focus = Some(area);
+        }
+        // Buttons inside the row keep their own place to be touched.
+        let w = if matches!(row.tail, Tail::Steps(_)) {
+            end - area.x
+        } else {
+            area.w
+        };
+        self.target(CARD + pos, Shape { w, ..area }, name);
+    }
+
+    /// Returns its left edge.
+    fn step(&mut self, id: usize, icon: char, cx: f32, cy: f32, what: &str) -> f32 {
+        let s = self.disc(cx, cy, 0.68, self.p.button);
+        self.icon(icon, 0.30, cx, cy, self.p.text);
+        let verb = if icon == icons::PLUS {
+            "Subir"
+        } else {
+            "Bajar"
+        };
+        self.target(id, s, format!("{verb} {}", what.to_lowercase()));
+        s.x
+    }
+
+    fn label(&mut self, y: f32, s: &str) -> f32 {
+        let x = self.px(0.44);
+        self.text(
+            Semi,
+            0.24,
+            x,
+            y + self.px(0.42),
+            self.w - 2. * x,
+            self.p.dim,
+            s,
+        );
+        y + self.px(0.74)
+    }
+
+    /// A page with nothing to choose explains what to do about it.
+    fn empty(&mut self, y: f32, icon: char, title: &str, text: &str) -> f32 {
+        let (cx, pad) = (self.w / 2., self.px(PAD));
+        let box_h = self.px(3.);
+        let w = self.w - 2. * pad;
+        self.plate(Shape::new(pad, y, w, box_h, self.px(ROUND)), self.p.inner);
+        self.icon(icon, 0.62, cx, y + self.px(0.78), self.p.dim);
+        let max = w - self.px(0.8);
+        self.middle(Semi, 0.32, cx, y + self.px(1.45), max, self.p.text, title);
+        let mut cy = y + self.px(1.95);
+        for line in wrap(Medium, 0.25 * self.u, text, max, 2) {
+            self.middle(Medium, 0.25, cx, cy, max, self.p.dim, &line);
+            cy += self.px(0.36);
+        }
+        y + box_h
+    }
+
+    fn windows(&mut self, s: &State) -> f32 {
+        let page = s.nav.page();
+        let refresh = (EXTRA, icons::REFRESH_CW, "Actualizar");
+        let actions = [refresh, (FILES, icons::FOLDER, "Archivos")];
+        let count = s.items();
+        let note = if count > 0 {
+            count.to_string()
+        } else {
+            String::new()
+        };
+        let y = self.header(
+            s,
+            page.title(),
+            &note,
+            if page == Page::Windows { &actions } else { &[] },
+        );
+        if count == 0 {
+            let text = if s.touch() {
+                "Toca la cuadrícula de abajo para abrir una de tus aplicaciones."
+            } else {
+                "Pulsa RB para abrir una de tus aplicaciones."
+            };
+            let y = self.empty(y, icons::APP_WINDOW, "No hay ventanas abiertas", text);
+            return self.legend(s, y);
+        }
+        let cols = count.min(2);
+        // Every page of a long list is as tall as a full one.
+        let rows = count.min(page.per_page()).div_ceil(cols);
+        let shot = match rows {
+            1 if cols == 1 => 4.6,
+            // As tall as the screen allows.
+            3 => {
+                let room = self.c.h as f32 - y - self.px(LEGEND) - 2. * self.px(GUTTER);
+                (room / 3. / self.u - 0.96).min(2.)
+            }
+            _ => 2.2,
+        };
+        let h = self.px(shot + 0.94);
+        let start = s.nav.start();
+        for (pos, i) in (start..count.min(start + page.per_page())).enumerate() {
+            let tile = self.tile(pos, cols, y, h);
+            self.plate(tile, self.p.inner);
+            let index = s.window_at(i).expect("listed window");
+            self.window(s, index, tile, self.px(shot));
+            let (name, title) = (s.window_name(index), &s.windows[index].title);
+            self.item(pos, tile, format!("{name}. {title}"));
+        }
+        let end = self.tile((rows - 1) * cols, cols, y, h);
+        self.legend(s, end.y + end.h)
+    }
+
+    fn window(&mut self, s: &State, i: usize, tile: Shape, shot: f32) {
+        let inset = self.px(0.14);
+        // The compositor cannot round corners, so neither does what it covers.
+        let r = self.px(if s.prefs.previews { 0.05 } else { ROUND - 0.14 });
+        let view = Shape::new(tile.x + inset, tile.y + inset, tile.w - 2. * inset, shot, r);
+        let mark = s.window_mark(i);
+        self.c.fill(
+            view,
+            if self.p.high {
+                self.p.island
+            } else {
+                0xff13_1315
+            },
+        );
+        let size = (shot / self.u * 0.5).min(1.2);
+        self.mark(&mark, size, view.x + view.w / 2., view.y + view.h / 2.);
+        if s.prefs.previews {
+            self.thumbs.push((s.windows[i].hwnd, view.bounds()));
+        }
+        let cy = (view.y + view.h + tile.y + tile.h) / 2.;
+        self.mark(&mark, 0.46, tile.x + self.px(0.40), cy);
+        let x = tile.x + self.px(0.76);
+        let max = tile.x + tile.w - x - self.px(0.18);
+        let (name, title) = (s.window_name(i), s.windows[i].title.as_str());
+        if !legible(title) || title.eq_ignore_ascii_case(name) {
+            self.text(Semi, 0.27, x, cy, max, self.p.text, name);
+        } else {
+            self.text(Semi, 0.27, x, cy - self.px(0.17), max, self.p.text, name);
+            self.text(Medium, 0.23, x, cy + self.px(0.18), max, self.p.dim, title);
+        }
+    }
+
+    fn app_tile(&mut self, s: &State, pos: usize, app: usize, tile: Shape) {
+        self.plate(tile, self.p.inner);
+        let cx = tile.x + tile.w / 2.;
+        self.mark(&s.app_mark(app), 1., cx, tile.y + self.px(0.80));
+        let app = &s.catalog[app];
+        let running = s.running(app);
+        let cy = tile.y + self.px(1.62);
+        let max = tile.w - self.px(0.5);
+        self.middle(Semi, 0.26, cx, cy, max, self.p.text, &app.name);
+        if running {
+            let (x, y) = (tile.x + tile.w - self.px(0.26), tile.y + self.px(0.26));
+            self.c
+                .fill(Shape::circle(x, y, self.px(0.075)), self.p.blue);
+        }
+        let state = if running { ", en uso" } else { "" };
+        self.item(pos, tile, format!("{}{state}", app.name));
+    }
+
+    fn apps(&mut self, s: &State) -> f32 {
+        let mut y = self.header(s, s.nav.page().title(), "", &[]);
+        let h = self.px(2.);
+        for (pos, &app) in s.favorites.iter().enumerate() {
+            let tile = self.tile(pos, 3, y, h);
+            self.app_tile(s, pos, app, tile);
+        }
+        let rows = s.favorites.len().div_ceil(3);
+        y += rows as f32 * (h + self.px(GUTTER));
+        let all = Row {
+            mark: Lead::Glyph(icons::SEARCH, self.p.blue),
+            title: "Todas las aplicaciones".into(),
+            tail: Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim),
+        };
+        let files = Row {
+            mark: Lead::Glyph(icons::FOLDER, self.p.blue),
+            title: "Archivos".into(),
+            tail: Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim),
+        };
+        let y = self.list(y, s.favorites.len(), &[all, files]);
+        self.legend(s, y)
+    }
+
+    fn files(&mut self, s: &State) -> f32 {
+        let files = &s.files;
+        let open = (
+            EXTRA,
+            icons::SQUARE_ARROW_OUT_UP_RIGHT,
+            "Abrir carpeta en el Explorador",
+        );
+        let find = (FIND, icons::SEARCH, "Buscar en esta carpeta");
+        let y = if !files.query.is_empty() {
+            let extras = [(EXTRA, icons::X, "Borrar la búsqueda"), find];
+            self.header(
+                s,
+                &format!("«{}»", files.query),
+                &match files.count() {
+                    1 => "1 resultado".into(),
+                    n => format!("{n} resultados"),
+                },
+                &extras[..2 - usize::from(s.typing)],
+            )
+        } else if s.typing {
+            self.header(
+                s,
+                "Buscar",
+                &files.title(),
+                &[(EXTRA, icons::X, "Cerrar el teclado")],
+            )
+        } else {
+            let buttons = [open, find];
+            let n = if files.searchable() {
+                2
+            } else if files.home() || files.loading || files.failed {
+                0
+            } else {
+                1
+            };
+            self.header(s, &files.title(), &files.subtitle(), &buttons[..n])
+        };
+        let start = s.nav.start();
+        let items =
+            (start..s.items().min(start + Page::Files.per_page())).filter_map(|i| files.at(i));
+        let y = if files.count() == 0 && !files.query.is_empty() {
+            self.empty(
+                y,
+                icons::SEARCH,
+                "Sin coincidencias",
+                if files.list.partial {
+                    "Lista parcial. Busca también en el Explorador."
+                } else {
+                    "Prueba con menos letras o borra la búsqueda."
+                },
+            )
+        } else if files.list.entries.is_empty() {
+            let (title, note) = if files.loading {
+                ("Leyendo la carpeta", "Puedes volver en cualquier momento.")
+            } else if files.failed {
+                (
+                    "Carpeta no disponible",
+                    "Vuelve y elige otra carpeta local.",
+                )
+            } else if files.list.partial {
+                (
+                    "Lista incompleta",
+                    "Abre esta carpeta en el Explorador para ver el resto.",
+                )
+            } else {
+                (
+                    "Nada que mostrar",
+                    "Aquí solo se muestran archivos y carpetas locales.",
+                )
+            };
+            self.empty(y, icons::FOLDER, title, note)
+        } else if files.home() {
+            let h = self.px(1.02);
+            for (i, e) in items.enumerate() {
+                let tile = self.tile(i, 1, y, h);
+                let cy = tile.y + h / 2.;
+                self.plate(tile, self.p.inner);
+                let accent = if self.p.high {
+                    self.p.text
+                } else {
+                    [
+                        0xff65_cbff,
+                        0xffac_9bff,
+                        0xff65_dcb5,
+                        0xffff_a470,
+                        0xffff_84a0,
+                        0xffef_92ed,
+                    ][i]
+                };
+                self.disc(
+                    tile.x + self.px(0.55),
+                    cy,
+                    0.68,
+                    if self.p.high {
+                        self.p.button
+                    } else {
+                        mix(self.p.inner, accent, 38)
+                    },
+                );
+                self.icon(e.glyph, 0.36, tile.x + self.px(0.55), cy, accent);
+                self.text(
+                    Semi,
+                    0.29,
+                    tile.x + self.px(1.1),
+                    cy,
+                    tile.w - self.px(1.9),
+                    self.p.text,
+                    &e.label(),
+                );
+                self.icon(
+                    icons::CHEVRON_RIGHT,
+                    0.29,
+                    tile.x + tile.w - self.px(0.45),
+                    cy,
+                    self.p.dim,
+                );
+                self.item(i, tile, e.label());
+            }
+            self.tile(5, 1, y, h).y + h
+        } else {
+            let rows = items
+                .map(|e| Row {
+                    mark: Lead::Glyph(
+                        e.glyph,
+                        if e.directory {
+                            self.p.blue
+                        } else {
+                            self.p.text
+                        },
+                    ),
+                    title: e.label(),
+                    tail: if e.directory {
+                        Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim)
+                    } else {
+                        Tail::Text(e.size())
+                    },
+                })
+                .collect::<Vec<_>>();
+            let end = self.list(y, 0, &rows);
+            if s.typing {
+                end
+            } else {
+                let y = if files.count() > Page::Files.per_page() {
+                    y + self.px(ROW) * Page::Files.per_page() as f32
+                } else {
+                    end
+                };
+                self.label(
+                    y,
+                    if files.list.partial {
+                        "Lista parcial. Abre la carpeta en el Explorador."
+                    } else {
+                        "Elige un archivo para localizarlo en el Explorador"
+                    },
+                )
+            }
+        };
+        self.legend(s, y)
+    }
+
+    fn library(&mut self, s: &State) -> f32 {
+        let editing = s.nav.page() == Page::Edit;
+        let count = s.items();
+        let picked = s.editor.items().len();
+        let find = (FIND, icons::SEARCH, "Buscar");
+        let y = if editing {
+            let note = tabular(&format!("{picked}/{}", FavoriteEditor::LIMIT));
+            let save = (EXTRA, icons::SAVE, "Guardar");
+            self.header(s, "Editar favoritos", &note, &[save])
+        } else if !s.query.is_empty() {
+            let extras = [(EXTRA, icons::X, "Borrar la búsqueda"), find];
+            let extras = &extras[..2 - usize::from(s.typing)];
+            let all = s.filtered.len();
+            let note = if count < all {
+                tabular(&format!("{count} de {all}"))
+            } else {
+                String::new()
+            };
+            self.header(s, &format!("«{}»", s.query), &note, extras)
+        } else if s.typing {
+            let close = (EXTRA, icons::X, "Cerrar el teclado");
+            self.header(s, "Buscar", "Escribe el nombre", &[close])
+        } else {
+            let edit = (EXTRA, icons::PENCIL, "Editar favoritos");
+            self.header(s, "Aplicaciones", "", &[edit, find])
+        };
+        if count == 0 {
+            let text = "Prueba con menos letras o borra la búsqueda.";
+            let y = self.empty(y, icons::SEARCH, "Sin coincidencias", text);
+            return self.legend(s, y);
+        }
+        let start = s.nav.start();
+        let rows: Vec<_> = (start..count.min(start + s.nav.page().per_page()))
+            .map(|i| {
+                let index = s.filtered[i];
+                let app = &s.catalog[index];
+                let tail = if editing {
+                    Tail::Check(s.editor.items().contains(&index))
+                } else if s.favorites.contains(&index) {
+                    Tail::Glyph(icons::STAR_FILL, self.p.blue)
+                } else if s.running(app) {
+                    Tail::Text("En uso".into())
+                } else {
+                    Tail::Text(String::new())
+                };
+                Row {
+                    mark: Lead::App(s.app_mark(index)),
+                    title: app.name.clone(),
+                    tail,
+                }
+            })
+            .collect();
+        self.list(y, 0, &rows);
+        let shown = if count > rows.len() {
+            s.nav.page().per_page()
+        } else {
+            count
+        };
+        let y = y + self.px(ROW) * shown as f32;
+        self.legend(s, y)
+    }
+
+    fn replace(&mut self, s: &State) -> f32 {
+        let y = self.header(s, s.nav.page().title(), "", &[]);
+        let new = s.editor.candidate().and_then(|i| s.catalog.get(i));
+        let text = format!("{} ocupará su lugar.", new.map_or("La nueva", |a| &a.name));
+        let x = self.px(0.44);
+        self.text(
+            Medium,
+            0.25,
+            x,
+            y + self.px(0.1),
+            self.w - 2. * x,
+            self.p.dim,
+            &text,
+        );
+        let (y, h) = (y + self.px(0.42), self.px(2.));
+        for (pos, &app) in s.editor.items().iter().enumerate() {
+            let tile = self.tile(pos, 3, y, h);
+            self.app_tile(s, pos, app, tile);
+        }
+        let rows = s.editor.items().len().div_ceil(3) as f32;
+        let y = y + rows * (h + self.px(GUTTER)) - self.px(GUTTER);
+        self.legend(s, y)
+    }
+
+    fn game(&mut self, s: &State) -> f32 {
+        let (name, mark) = match &s.game {
+            Some(Game::App(i)) => (s.catalog[*i].name.as_str(), s.app_mark(*i)),
+            Some(Game::Window(w)) => {
+                let i = s.windows.iter().position(|o| o.hwnd == w.hwnd);
+                let mark = i.map(|i| s.window_mark(i));
+                (
+                    i.map_or(stem(&w.exe), |i| s.window_name(i)),
+                    mark.unwrap_or(Mark(None, icons::GAMEPAD_2)),
+                )
+            }
+            None => ("Jugar", Mark(None, icons::GAMEPAD_2)),
+        };
+        let cy = self.px(1.14);
+        self.mark(&mark, 1.36, self.px(1.12), cy);
+        let x = self.px(2.1);
+        let max = self.w - x - self.px(0.44);
+        self.text(Display, 0.52, x, self.px(0.72), max, self.p.text, name);
+        let mut line = self.px(1.24);
+        let text = "El panel se cerrará. Recupera antes el perfil de juego en Legion Space.";
+        for s in wrap(Medium, 0.25 * self.u, text, max, 2) {
+            self.text(Medium, 0.25, x, line, max, self.p.dim, &s);
+            line += self.px(0.36);
+        }
+        let (pad, gap, h) = (self.px(0.36), self.px(0.2), self.px(1.16));
+        let top = self.px(2.3);
+        let back = Shape::new(pad, top, self.px(2.9), h, h / 2.);
+        let x = back.x + back.w + gap;
+        let go = Shape::new(x, top, self.w - pad - x, h, h / 2.);
+        let ink = if self.p.high {
+            self.p.on_blue
+        } else {
+            0xff04_2814
+        };
+        for (pos, (s, fill, color, label)) in [
+            (back, self.p.button, self.p.text, "Volver"),
+            (go, self.p.go, ink, "Salir y abrir"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            self.plate(s, fill);
+            self.middle(Semi, 0.32, s.x + s.w / 2., s.y + h / 2., s.w, color, label);
+            self.item(pos, s, label);
+        }
+        top + h + pad
+    }
+
+    /// A value from 0 to 100 as a row of marks, with its own two buttons.
+    fn slider(
+        &mut self,
+        pos: usize,
+        top: f32,
+        icon: char,
+        title: &str,
+        level: Option<u8>,
+        on: bool,
+    ) {
+        const MARKS: usize = 31;
+        let (pad, p) = (self.px(PAD), *self.p);
+        let cy = top + self.px(ROW / 2.);
+        let right = self.w - pad - self.px(0.28);
+        self.icon(icon, 0.38, pad + self.px(0.48), cy, p.text);
+        let more = self.step(MORE + pos, icons::PLUS, right - self.px(0.31), cy, title);
+        let less = self.step(LESS + pos, icons::MINUS, more - self.px(0.44), cy, title);
+        let value = level.map_or("–".into(), |v| format!("{v} %"));
+        let size = 0.25 * self.u;
+        let wide = measure(Semi, size, &tabular("100 %"));
+        let end = less - self.px(0.2);
+        let own = measure(Semi, size, &tabular(&value));
+        self.c
+            .text(Semi, size, end - own, cy, p.text, &tabular(&value));
+        let x = pad + self.px(0.92);
+        self.text(Medium, 0.29, x, cy, self.px(1.4), p.text, title);
+        let from = x + self.px(1.58);
+        let pitch = (end - wide - self.px(0.2) - from) / MARKS as f32;
+        let mark = (pitch * 0.46).max(1.);
+        // Never empty while there is sound, never full below the top.
+        let lit = level.map_or(0, |v| (usize::from(v) * MARKS + 50) / 100);
+        let color = if on { p.green } else { p.dim };
+        for i in 0..MARKS {
+            let (h, x) = (self.px(0.27), from + i as f32 * pitch);
+            let s = Shape::new(x, cy - h / 2., mark, h, mark / 2.);
+            self.c.fill(s, if i < lit { color } else { p.tick });
+            if p.high {
+                self.c.stroke(s, 1., p.text);
+            }
+        }
+        let inset = self.px(0.07);
+        let row = Shape::new(
+            pad + inset,
+            top + inset,
+            self.w - 2. * (pad + inset),
+            self.px(ROW) - 2. * inset,
+            self.px(ROUND) - inset,
+        );
+        let left = Shape {
+            w: less - self.px(0.1) - row.x,
+            ..row
+        };
+        self.target(CARD + pos, left, format!("{title}, {value}"));
+        if pos == self.at {
+            self.focus = Some(row);
+        }
+    }
+
+    fn controls(&mut self, s: &State) -> f32 {
+        let y = self.header(s, "Ajustes", "", &[]);
+        let (pad, gap) = (self.px(PAD), self.px(0.12));
+        let (row, button) = (self.px(ROW), self.px(1.26));
+        let inner = self.px(0.18);
+        let h = 2. * row + button + 2. * inner;
+        let w = self.w - 2. * pad;
+        self.plate(Shape::new(pad, y, w, h, self.px(ROUND)), self.p.inner);
+        let muted = s.volume.is_some_and(|v| v.1);
+        let level = s.volume.map(|v| v.0);
+        self.slider(
+            0,
+            y + inner / 2.,
+            speaker(s.volume),
+            "Volumen",
+            level,
+            !muted,
+        );
+        self.slider(
+            1,
+            y + inner / 2. + row,
+            icons::SUN,
+            "Brillo",
+            s.brightness,
+            true,
+        );
+        let top = y + 2. * row + inner;
+        let side = ((w - 2. * inner - 4. * gap) / 5.).floor();
+        for (i, (icon, label)) in [
+            (
+                if muted {
+                    icons::VOLUME_2
+                } else {
+                    icons::VOLUME_X
+                },
+                if muted { "Activar" } else { "Silenciar" },
+            ),
+            (
+                if s.online {
+                    icons::WIFI
+                } else {
+                    icons::WIFI_OFF
+                },
+                "Wi-Fi",
+            ),
+            (icons::BLUETOOTH, "Bluetooth"),
+            (icons::MONITOR, "Pantalla"),
+            (icons::HEADPHONES, "Sonido"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = pad + inner + i as f32 * (side + gap);
+            let b = Shape::new(x, top, side, button, self.px(0.32));
+            // In high contrast red is the colour of the text.
+            let alarm = i == 0 && muted && !self.p.high;
+            self.plate(b, if alarm { self.p.red } else { self.p.button });
+            let cx = x + side / 2.;
+            self.icon(icon, 0.40, cx, top + self.px(0.46), self.p.text);
+            let max = side - self.px(0.08);
+            self.middle(
+                Semi,
+                0.215,
+                cx,
+                top + self.px(0.93),
+                max,
+                self.p.text,
+                label,
+            );
+            self.item(2 + i, b, label);
+        }
+        let y = self.label(y + h, "Panel");
+        let rows = [
+            Row {
+                mark: Lead::Glyph(icons::SLIDERS_HORIZONTAL, self.p.text),
+                title: "Preferencias".into(),
+                tail: Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim),
+            },
+            Row {
+                mark: Lead::Glyph(icons::POWER, self.p.red),
+                title: "Salir del panel".into(),
+                tail: Tail::Text("Libera el atajo".into()),
+            },
+        ];
+        let y = self.list(y, 7, &rows);
+        self.legend(s, y)
+    }
+
+    fn options(&mut self, s: &State) -> f32 {
+        let y = self.header(s, "Preferencias", "", &[]);
+        let p = &s.prefs;
+        let text = self.p.text;
+        let switch = |icon, title: &str, on| Row {
+            mark: Lead::Glyph(icon, text),
+            title: title.into(),
+            tail: Tail::Check(on),
+        };
+        let rows = [
+            switch(icons::GAMEPAD_2, "Leer el mando", !p.no_pad),
+            switch(icons::IMAGE, "Ver el escritorio detrás", !p.solid),
+            switch(
+                icons::PICTURE_IN_PICTURE_2,
+                "Miniaturas de las ventanas",
+                p.previews,
+            ),
+            switch(icons::PANEL_BOTTOM, "Barra flotante", p.dock),
+        ];
+        const { assert!(PAD_SETTING == 0) };
+        let y = self.list(y, 0, &rows);
+        let y = self.label(y, "Altura de los botones laterales, sin mando");
+        let height = |title: &str, v: i32| Row {
+            mark: Lead::Glyph(icons::MOVE_VERTICAL, text),
+            title: title.into(),
+            tail: Tail::Steps(match v {
+                0 => "Centro".into(),
+                // Half a unit is about 5 mm.
+                v => format!("{:+} mm", 5 * v).replace('-', "−"),
+            }),
+        };
+        let rows = [height("Izquierda", -p.left), height("Derecha", -p.right)];
+        let y = self.list(y, 4, &rows);
+        self.legend(s, y)
+    }
+
+    fn help(&mut self, s: &State) -> f32 {
+        let (x, right) = (self.px(0.44), self.w - self.px(0.44));
+        let time = tabular(&clock(&s.clock));
+        let end = self.text(Display, 1.30, x, self.px(0.92), self.w, self.p.text, &time);
+        let day = format!("{}, {}", day_name(&s.clock), date(&s.clock));
+        self.text(Medium, 0.27, x, self.px(1.72), right - x, self.p.dim, &day);
+        let (icon, tone, text) = match s.pad {
+            Pad::Ready => (icons::GAMEPAD, self.p.blue, "Mando listo"),
+            Pad::Held(_) => (icons::GAMEPAD, self.p.dim, "Suelta los botones"),
+            Pad::Missing => (icons::GAMEPAD, self.p.dim, "Sin mando"),
+            Pad::Off => (icons::GAMEPAD, self.p.dim, "Mando sin leer"),
+        };
+        let max = right - end - self.px(0.9);
+        let mut lines = vec![];
+        if let Some((level, charging)) = s.battery {
+            let state = if charging { ", cargando" } else { "" };
+            let color = battery_color(self.p, level, charging);
+            lines.push((icons::ZAP, color, format!("Batería al {level} %{state}")));
+        }
+        lines.push((icon, tone, text.into()));
+        for (i, (icon, color, text)) in lines.iter().enumerate() {
+            let cy = self.px(if lines.len() > 1 {
+                0.68 + 0.48 * i as f32
+            } else {
+                0.92
+            });
+            let size = 0.25 * self.u;
+            let text = fit(Semi, size, text, max);
+            let x = right - measure(Semi, size, &text);
+            self.c.text(Semi, size, x, cy, self.p.text, &text);
+            self.icon(*icon, 0.32, x - self.px(0.32), cy, *color);
+        }
+        let mut y = self.px(2.24);
+        self.arrows(s, self.w - self.px(PAD), y + self.px(0.36));
+        self.text(
+            Semi,
+            0.28,
+            x,
+            y + self.px(0.36),
+            right - x,
+            self.p.text,
+            "Mandos y ayuda",
+        );
+        y += self.px(0.86);
+        let list = &HELP[s.nav.start()..];
+        let y = self.topics(y, 1.34, &list[..list.len().min(Page::Help.per_page())]);
+        self.legend(s, y)
+    }
+
+    /// A box of explanations, `row` units tall each.
+    pub fn topics(&mut self, y: f32, row: f32, list: &[Topic]) -> f32 {
+        let (pad, row) = (self.px(PAD), self.px(row));
+        let w = self.w - 2. * pad;
+        let area = Shape::new(pad, y, w, row * list.len() as f32, self.px(ROUND));
+        self.plate(area, self.p.inner);
+        for (pos, topic) in list.iter().enumerate() {
+            let top = y + pos as f32 * row;
+            let tx = pad + self.px(0.92);
+            if pos > 0 {
+                let line = Shape::new(tx, top, w - self.px(1.16), self.hair(), 0.);
+                self.c.fill(line, self.p.line);
+            }
+            let mut max = w - self.px(1.2);
+            if topic.link.is_some() {
+                let cx = pad + w - self.px(0.42);
+                self.icon(icons::CHEVRON_RIGHT, 0.32, cx, top + row / 2., self.p.dim);
+                max -= self.px(0.3);
+            }
+            let lines = wrap(Medium, 0.24 * self.u, topic.text, max, 2);
+            // Title and text sit together in the middle of the row.
+            let cy = top + row / 2. - self.px(0.02 + 0.155 * lines.len() as f32);
+            self.icon(topic.icon, 0.36, pad + self.px(0.48), cy, self.p.blue);
+            self.text(Semi, 0.27, tx, cy, max, self.p.text, topic.title);
+            for (i, line) in lines.iter().enumerate() {
+                let cy = cy + self.px(0.36 + 0.31 * i as f32);
+                self.text(Medium, 0.24, tx, cy, max, self.p.dim, line);
+            }
+            let inset = self.px(0.07);
+            let s = Shape::new(
+                pad + inset,
+                top + inset,
+                w - 2. * inset,
+                row - 2. * inset,
+                self.px(ROUND) - inset,
+            );
+            self.item(pos, s, format!("{}. {}", topic.title, topic.text));
+        }
+        y + area.h
+    }
+
+    /// Mute, down, level, up and output. The last row of the music page.
+    fn volume_row(&mut self, s: &State, first: usize, cy: f32, ink: u32) {
+        let x = self.px(0.44);
+        let w = (self.w - 2. * x) / 5.;
+        let (level, muted) = s.volume.map_or((None, false), |(v, m)| (Some(v), m));
+        let icon = speaker(s.volume);
+        let mute = if muted {
+            "Activar el sonido"
+        } else {
+            "Silenciar"
+        };
+        for (col, pos, icon, name) in [
+            (0, first, icon, mute),
+            (1, first + 1, icons::MINUS, "Bajar volumen"),
+            (3, first + 2, icons::PLUS, "Subir volumen"),
+            (4, first + 3, icons::HEADPHONES, "Sonido"),
+        ] {
+            let cx = x + (col as f32 + 0.5) * w;
+            self.icon(icon, 0.42, cx, cy, ink);
+            let h = self.px(0.9);
+            let s = Shape::new(cx - w / 2., cy - h / 2., w, h, h / 2.);
+            self.target(CARD + pos, s, name);
+            if pos == self.at {
+                self.focus = Some(Shape::circle(cx, cy, self.px(0.41)));
+            }
+        }
+        let value = level.map_or("–".into(), |v| format!("{v} %"));
+        self.middle(Semi, 0.27, self.w / 2., cy, w, ink, &tabular(&value));
+    }
+
+    fn silence(&mut self, s: &State) -> f32 {
+        let y = self.header(s, "Música", "", &[]);
+        let text = "Pon algo en Spotify, el navegador o cualquier reproductor y aparecerá aquí.";
+        let y = self.empty(y, icons::MUSIC, "Nada sonando", text) + self.px(GUTTER);
+        let (pad, h) = (self.px(PAD), self.px(1.1));
+        let s_box = Shape::new(pad, y, self.w - 2. * pad, h, self.px(ROUND));
+        self.plate(s_box, self.p.inner);
+        self.volume_row(s, 0, y + h / 2., self.p.text);
+        self.legend(s, y + h)
+    }
+
+    fn music(&mut self, s: &State, song: &Song) -> f32 {
+        let c = Ink::new(self.p, song.tint);
+        let (x, playing) = (self.px(0.54), &song.playing);
+        let max = self.w - 2. * x;
+        let cy = self.px(0.66);
+        self.mark(
+            &Mark(song.player.icon.clone(), icons::MUSIC),
+            0.46,
+            x + self.px(0.23),
+            cy,
+        );
+        let from = x + self.px(0.62);
+        self.text(
+            Semi,
+            0.26,
+            from,
+            cy,
+            max - self.px(0.62),
+            c.soft,
+            &song.player.name,
+        );
+        let title = if legible(&playing.title) {
+            &playing.title
+        } else {
+            "Sin título"
+        };
+        // One big line if it fits, or two smaller ones.
+        let single = measure(Display, 0.96 * self.u, title) <= max;
+        let (size, step, mut y) = if single {
+            (0.96, 0., 1.56)
+        } else {
+            (0.66, 0.76, 1.42)
+        };
+        let lines = wrap(
+            Display,
+            size * self.u,
+            title,
+            max,
+            if single { 1 } else { 2 },
+        );
+        for (i, line) in lines.iter().enumerate() {
+            y += if i > 0 { step } else { 0. };
+            self.text(Display, size, x, self.px(y), max, c.ink, line);
+        }
+        if legible(&playing.artist) {
+            let cy = self.px(y + if single { 0.80 } else { 0.62 });
+            self.text(Semi, 0.36, x, cy, max, c.soft, &playing.artist);
+        }
+        // The cover runs off the right edge.
+        let side = self.px(3.6);
+        let shown = (side * 0.82).round();
+        let top = self.px(if single { 3.2 } else { 3.5 });
+        let art = Shape::new(self.w - shown, top, side, side, (side * 0.17).round());
+        match &playing.art {
+            Some(img) => self.c.image(img, art),
+            None => {
+                self.c.fill(art, c.disc);
+                self.icon(
+                    icons::MUSIC_NOTES,
+                    1.5,
+                    art.x + shown / 2.,
+                    art.y + art.h / 2.,
+                    c.soft,
+                );
+            }
+        }
+        let bottom = art.y + art.h;
+        let small = 1.02;
+        let r = self.px(small / 2.);
+        let (big, cy) = (2. * small + 0.2, bottom - r);
+        let cx = x + self.px(big / 2.);
+        let icon = if song.sounding() {
+            icons::PAUSE
+        } else {
+            icons::PLAY
+        };
+        let name = if song.sounding() {
+            "Pausar"
+        } else {
+            "Reproducir"
+        };
+        // The ring of high contrast would be lost on a bright disc.
+        let (fill, ink) = if self.p.high {
+            (c.disc, c.ink)
+        } else {
+            (c.ink, c.on_ink)
+        };
+        let play = self.disc(cx, cy - r - self.px(0.18 + big / 2.), big, fill);
+        self.icon(icon, 0.84, cx, play.y + play.h / 2., ink);
+        self.item(0, play, name);
+        for (pos, icon, name, on) in [
+            (1, icons::REWIND, "Anterior", playing.controls.previous),
+            (2, icons::FAST_FORWARD, "Siguiente", playing.controls.next),
+        ] {
+            let cx = if pos == 1 {
+                x + r
+            } else {
+                x + self.px(big) - r
+            };
+            let s = self.disc(cx, cy, small, c.disc);
+            self.icon(icon, 0.42, cx, cy, if on { c.ink } else { c.faint });
+            self.item(pos, s, name);
+        }
+        let mut y = bottom + self.px(0.34);
+        if let Some((at, all)) = s.song_time() {
+            let h = self.px(0.17);
+            let bar = Shape::new(x, y, max, h, h / 2.);
+            self.plate(bar, c.track);
+            let done = (max * at.as_secs_f32() / all.as_secs_f32()).round();
+            let clip = self.c.clip;
+            self.c.within(Shape { w: done, ..bar }.bounds());
+            self.c.fill(bar, c.ink);
+            self.c.clip = clip;
+            let cy = y + h + self.px(0.28);
+            let left = format!("−{}", minutes(all.saturating_sub(at)));
+            self.text(Semi, 0.24, x, cy, max, c.soft, &tabular(&minutes(at)));
+            let end = x + max - measure(Semi, 0.24 * self.u, &tabular(&left));
+            self.text(Semi, 0.24, end, cy, max, c.soft, &tabular(&left));
+            y = cy + self.px(0.22);
+        }
+        self.volume_row(s, 3, y + self.px(0.46), c.soft);
+        y + self.px(1.04)
+    }
+}
+
+/// Dark ink on the colour of the cover, or the theme in high contrast.
+struct Ink {
+    ink: u32,
+    on_ink: u32,
+    soft: u32,
+    faint: u32,
+    disc: u32,
+    track: u32,
+}
+impl Ink {
+    fn new(p: &Palette, tint: u32) -> Self {
+        if p.high {
+            return Self {
+                ink: p.text,
+                on_ink: p.island,
+                soft: p.text,
+                faint: p.dim,
+                disc: p.island,
+                track: p.island,
+            };
+        }
+        let ink = DARK.island;
+        let blend = |part: f32| mix(tint, ink, (part * 256.) as u32);
+        Self {
+            ink,
+            on_ink: DARK.text,
+            soft: blend(0.70),
+            faint: blend(0.36),
+            disc: blend(0.13),
+            track: blend(0.20),
+        }
+    }
+}
+
+enum Lead {
+    Glyph(char, u32),
+    App(Mark),
+}
+enum Tail {
+    Text(String),
+    Glyph(char, u32),
+    Check(bool),
+    Steps(String),
+}
+struct Row {
+    mark: Lead,
+    title: String,
+    tail: Tail,
+}
+
+fn card(s: &State, p: &Palette, l: &Layout) -> Sheet {
+    let page = s.nav.page();
+    let song = s.song.as_ref().filter(|_| page == Page::Music);
+    let fill = match song {
+        Some(song) if !p.high => song.tint,
+        _ => p.island,
+    };
+    let ring = if song.is_some() && !p.high {
+        DARK.island
+    } else {
+        ring(p)
+    };
+    sheet(p, l, fill, ring, |pen| {
+        pen.at = s.nav.selected() - s.nav.start();
+        match page {
+            Page::Windows | Page::Matches => pen.windows(s),
+            Page::Apps => pen.apps(s),
+            Page::Files => pen.files(s),
+            Page::Music => match song {
+                Some(song) => pen.music(s, song),
+                None => pen.silence(s),
+            },
+            Page::Controls => pen.controls(s),
+            Page::Help => pen.help(s),
+            Page::Library | Page::Edit => pen.library(s),
+            Page::Replace => pen.replace(s),
+            Page::Game => pen.game(s),
+            Page::Options => pen.options(s),
+        }
+    })
+}
+
+/// The colour of the outline around the selection on a plain card.
+pub(crate) fn ring(p: &Palette) -> u32 {
+    if p.high { p.blue } else { p.text }
+}
+
+/// A card as tall as what is drawn on it, which `draw` returns.
+pub(crate) fn sheet(
+    p: &Palette,
+    l: &Layout,
+    fill: u32,
+    ring: u32,
+    draw: impl FnOnce(&mut Pen) -> f32,
+) -> Sheet {
+    let mut face = Image::new(l.card, l.tall, fill);
+    let mut pen = Pen::new(&mut face, p, l.unit as f32);
+    let end = draw(&mut pen);
+    debug_assert!(end <= l.tall as f32, "{end} {l:?}");
+    let Pen {
+        targets,
+        focus,
+        thumbs,
+        ..
+    } = pen;
+    face.h = (end.ceil() as usize).min(face.h);
+    face.px.truncate(face.w * face.h);
+    Sheet {
+        face,
+        fill,
+        targets,
+        focus: focus.map(|shape| (shape, ring)),
+        thumbs,
+        ..Sheet::default()
+    }
+}
+
+fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
+    let b = ("B", way_out(s).1);
+    let mut out = match s.nav.page() {
+        Page::Windows if s.windows.is_empty() => vec![b, ("X", "Actualizar")],
+        Page::Windows => vec![("A", "Abrir"), b, ("X", "Actualizar")],
+        Page::Matches => vec![("A", "Abrir"), b],
+        Page::Files => {
+            let mut keys = vec![];
+            if let Some(entry) = s.files.at(s.nav.selected()) {
+                keys.push((
+                    "A",
+                    if entry.directory {
+                        "Entrar"
+                    } else {
+                        "Localizar"
+                    },
+                ));
+            }
+            keys.push(b);
+            if s.keys {
+                return vec![("Menú", "Elegir"), ("LB RB", "Mover"), b];
+            }
+            if !s.files.query.is_empty() {
+                keys.push(("X", "Borrar"));
+            } else if !s.files.home() && !s.files.loading && !s.files.failed {
+                keys.push(("X", "Explorador"))
+            }
+            keys
+        }
+        Page::Apps => vec![("A", "Abrir"), b, ("X", "Todas")],
+        // On the touch keyboard they are Enter and the arrows.
+        Page::Library if s.keys && s.items() > 0 => {
+            return vec![("Menú", "Abrir"), ("LB RB", "Elegir"), b];
+        }
+        Page::Library if s.keys => return vec![b],
+        Page::Library if s.filtered.is_empty() => vec![b],
+        Page::Library if s.searching() => vec![("A", "Abrir"), b],
+        Page::Library => vec![("A", "Abrir"), b, ("X", "Editar")],
+        Page::Edit => vec![("A", "Marcar"), b, ("X", "Guardar")],
+        Page::Replace => vec![("A", "Sustituir"), b],
+        Page::Options => vec![("A", "Cambiar"), b],
+        Page::Controls | Page::Music => vec![("A", "Elegir"), b],
+        _ => vec![b],
+    };
+    let page = s.nav.page();
+    let topic = HELP.get(s.nav.selected());
+    if page == Page::Help && topic.is_some_and(|t| t.link.is_some()) {
+        out.insert(0, ("A", "Abrir"));
+    }
+    if page == Page::Library || page == Page::Files && s.files.searchable() {
+        out.push(("Y", "Buscar"));
+    } else if !s.nav.editing() && page != Page::Help {
+        out.push(("Y", "Ayuda"));
+    }
+    if s.items() > page.per_page() {
+        out.push(("LT RT", "Página"));
+    }
+    // The last one is the first to go when there is no room for all.
+    if !s.nav.editing() {
+        out.push(("LB RB", "Sección"));
+    }
+    out
+}
+
+fn speaker(volume: Option<(u8, bool)>) -> char {
+    match volume {
+        None | Some((_, true)) | Some((0, _)) => icons::VOLUME_X,
+        Some((1..=49, _)) => icons::VOLUME_1,
+        _ => icons::VOLUME_2,
+    }
+}
+
+fn battery_color(p: &Palette, level: u8, charging: bool) -> u32 {
+    if charging {
+        p.green
+    } else if level <= 20 {
+        p.red
+    } else {
+        p.text
+    }
+}
+
+fn clock(c: &Clock) -> String {
+    format!("{:02}:{:02}", c.hour, c.minute)
+}
+fn day_name(c: &Clock) -> &'static str {
+    const DAYS: [&str; 7] = [
+        "Domingo",
+        "Lunes",
+        "Martes",
+        "Miércoles",
+        "Jueves",
+        "Viernes",
+        "Sábado",
+    ];
+    DAYS[usize::from(c.weekday) % 7]
+}
+fn date(c: &Clock) -> String {
+    const MONTHS: [&str; 12] = [
+        "enero",
+        "febrero",
+        "marzo",
+        "abril",
+        "mayo",
+        "junio",
+        "julio",
+        "agosto",
+        "septiembre",
+        "octubre",
+        "noviembre",
+        "diciembre",
+    ];
+    let month = MONTHS[usize::from(c.month.max(1) - 1) % 12];
+    format!("{} de {month}", c.day)
+}
+fn minutes(d: Duration) -> String {
+    let s = d.as_secs();
+    if s < 3600 {
+        format!("{}:{:02}", s / 60, s % 60)
+    } else {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    }
+}
+
+/// What a closed pill is made of, from left to right.
+pub(crate) enum Bit {
+    Glyph(char, u32),
+    Marks(Vec<Mark>),
+    Words(Face, String, u32),
+    /// Title and artist, cut to these units.
+    Track(String, String, f32),
+    Cover,
+    Wave,
+    Battery(u8, bool),
+    Badge(bool),
+    Line,
+}
+
+impl Bit {
+    fn width(&self, u: f32) -> f32 {
+        let units = match self {
+            Self::Glyph(..) => 0.42,
+            Self::Marks(list) => 0.52 + PEEK * (list.len() as f32 - 1.),
+            Self::Words(face, s, _) => return measure(*face, 0.27 * u, s),
+            Self::Track(title, artist, max) => {
+                let artist = if legible(artist) {
+                    measure(Medium, 0.26 * u, artist) + 0.12 * u
+                } else {
+                    0.
+                };
+                return (measure(Semi, 0.26 * u, title) + artist).min(max * u);
+            }
+            Self::Cover => 0.58,
+            Self::Wave => 0.42,
+            Self::Battery(..) => 0.60,
+            Self::Badge(_) => 0.44,
+            Self::Line => 0.02,
+        };
+        units * u
+    }
+    /// Round and square pieces sit closer to the round end of the pill.
+    fn margin(&self) -> f32 {
+        match self {
+            Self::Cover => 0.12,
+            Self::Marks(_) => 0.18,
+            Self::Badge(_) => 0.19,
+            _ => 0.25,
+        }
+    }
+}
+
+const SPACE: f32 = 0.15;
+/// From one overlapped icon to the next.
+const PEEK: f32 = 0.40;
+
+pub(crate) fn width(bits: &[Bit], u: f32) -> i32 {
+    let ends = bits.first().map_or(0., Bit::margin) + bits.last().map_or(0., Bit::margin);
+    let spaces = SPACE * bits.len().saturating_sub(1) as f32;
+    let all: f32 = bits.iter().map(|b| b.width(u)).sum();
+    (all + (ends + spaces) * u).ceil() as i32
+}
+
+const BADGE: u32 = 1;
+const LEVEL: u32 = 2;
+const SONG: u32 = 4;
+const SIGNAL: u32 = 8;
+const PINS: u32 = 16;
+const DATE: u32 = 32;
+
+fn bits(s: &State, p: &Palette, tab: usize, extras: u32, room: f32) -> Vec<Bit> {
+    let has = |extra| extras & extra != 0;
+    match tab {
+        0 if s.windows.is_empty() => vec![Bit::Glyph(icons::APP_WINDOW, p.text)],
+        0 => {
+            let mut marks: Vec<(&str, Mark)> = vec![];
+            for (i, w) in s.windows.iter().enumerate() {
+                if marks.len() < 3
+                    && marks
+                        .iter()
+                        .all(|(exe, _)| !w.exe.eq_ignore_ascii_case(exe))
+                {
+                    marks.push((&w.exe, s.window_mark(i)));
+                }
+            }
+            let count = tabular(&s.windows.len().to_string());
+            vec![
+                Bit::Marks(marks.into_iter().map(|m| m.1).collect()),
+                Bit::Words(Semi, count, p.text),
+            ]
+        }
+        1 => {
+            let mut out = vec![Bit::Glyph(icons::LAYOUT_GRID, p.blue)];
+            if has(PINS) && !s.favorites.is_empty() {
+                out.push(Bit::Line);
+                let pins = s.favorites.iter().take(3);
+                out.extend(pins.map(|&i| Bit::Marks(vec![s.app_mark(i)])));
+            }
+            out
+        }
+        2 => match &s.song {
+            None => vec![Bit::Glyph(icons::MUSIC, p.text)],
+            Some(song) => {
+                let mut out = vec![Bit::Cover];
+                if has(SONG) && legible(&song.playing.title) {
+                    let Playing { title, artist, .. } = &song.playing;
+                    out.push(Bit::Track(title.clone(), artist.clone(), room));
+                }
+                out.push(Bit::Wave);
+                out
+            }
+        },
+        3 => {
+            let mut out = vec![];
+            if has(SIGNAL) {
+                let icon = if s.online {
+                    icons::WIFI
+                } else {
+                    icons::WIFI_OFF
+                };
+                out.push(Bit::Glyph(icon, p.text));
+            }
+            if has(LEVEL) || s.battery.is_none() {
+                out.push(Bit::Glyph(speaker(s.volume), p.text));
+            }
+            if let Some((level, charging)) = s.battery {
+                out.push(Bit::Battery(level, charging));
+                out.push(Bit::Words(Semi, tabular(&level.to_string()), p.text));
+            }
+            out
+        }
+        _ => {
+            let mut out = vec![Bit::Words(Semi, tabular(&clock(&s.clock)), p.text)];
+            if has(DATE) {
+                let day: String = day_name(&s.clock).to_lowercase().chars().take(3).collect();
+                let text = format!("{day}. {}", tabular(&s.clock.day.to_string()));
+                out.push(Bit::Words(Medium, text, p.dim));
+            }
+            if has(BADGE) {
+                out.push(Bit::Badge(s.pad == Pad::Ready));
+            }
+            out
+        }
+    }
+}
+
+/// The dock keeps the same content whichever pill is open.
+fn pills(s: &State, p: &Palette, l: &Layout, touch: bool) -> [Sheet; 5] {
+    const SHORT: f32 = 1.3;
+    let (u, room) = (l.unit as f32, l.room(touch));
+    let build = |extras, song| [0, 1, 2, 3, 4].map(|tab| bits(s, p, tab, extras, song));
+    let widths = |all: &[Vec<Bit>; 5]| [0, 1, 2, 3, 4].map(|i| width(&all[i], u).max(l.pill));
+    // The narrowest being the open one is the tightest case.
+    let need = |w: [i32; 5]| w.iter().sum::<i32>() - w.iter().min().expect("five pills");
+    // What comes after the song must not cut a title of the usual length.
+    let song = s.song.as_ref();
+    let title = song.map_or(0., |song| measure(Semi, 0.26, &song.playing.title));
+    let title = title.clamp(SHORT, 2.2);
+    let mut extras = 0;
+    for extra in [BADGE, LEVEL, SONG, SIGNAL, PINS, DATE] {
+        let track = if extra > SONG { title } else { SHORT };
+        if need(widths(&build(extras | extra, track))) <= room {
+            extras |= extra;
+        }
+    }
+    let spare = room - need(widths(&build(extras, SHORT)));
+    let mut all = build(extras, SHORT + (spare as f32 / u).min(2.6));
+    for bit in &mut all[2] {
+        // The first letters of an artist say nothing.
+        if let Bit::Track(title, artist, max) = bit {
+            let left = *max * u - measure(Semi, 0.26 * u, title);
+            if left < (1.7 * u).min(measure(Medium, 0.26 * u, artist) + 0.12 * u) {
+                artist.clear();
+            }
+        }
+    }
+    let w = widths(&all);
+    let names = [
+        match s.windows.len() {
+            1 => "Ventanas, 1 abierta".into(),
+            n => format!("Ventanas, {n} abiertas"),
+        },
+        "Favoritos".into(),
+        song.map_or("Música".into(), |song| {
+            format!("Música, {}, {}", song.playing.title, song.playing.artist)
+        }),
+        s.battery.map_or("Ajustes".into(), |(level, _)| {
+            format!("Ajustes, batería al {level} %")
+        }),
+        format!("{}, mandos y ayuda", clock(&s.clock)),
+    ];
+    std::array::from_fn(|i| pill(p, l, TAB + i, &names[i], song, &all[i], w[i]))
+}
+
+/// `song` is what the cover and the bars belong to.
+pub(crate) fn pill(
+    p: &Palette,
+    l: &Layout,
+    id: usize,
+    name: &str,
+    song: Option<&Song>,
+    bits: &[Bit],
+    w: i32,
+) -> Sheet {
+    let mut face = Image::new(w, l.pill, p.island);
+    let u = l.unit as f32;
+    let mut pen = Pen::new(&mut face, p, u);
+    let cy = l.pill as f32 / 2.;
+    let natural = width(bits, u);
+    let mut wave = None;
+    let mut x = (w - natural) as f32 / 2. + bits.first().map_or(0., Bit::margin) * u;
+    for bit in bits {
+        let wide = bit.width(u);
+        let cx = x + wide / 2.;
+        match bit {
+            Bit::Glyph(icon, color) => pen.icon(*icon, 0.40, cx, cy, *color),
+            Bit::Marks(list) => {
+                // Later ones peek out from behind the first.
+                for (i, mark) in list.iter().enumerate().rev() {
+                    let cx = x + (0.26 + PEEK * i as f32) * u;
+                    if i + 1 < list.len() {
+                        let d = pen.px(0.62);
+                        let hole = Shape::new(cx - d / 2., cy - d / 2., d, d, d * 0.3);
+                        pen.c.fill(hole, p.island);
+                    }
+                    pen.mark(mark, 0.52, cx, cy);
+                }
+            }
+            Bit::Words(font, text, color) => {
+                pen.c.text(*font, 0.27 * u, x, cy, *color, text);
+            }
+            Bit::Track(title, artist, _) => {
+                let end = pen.text(Semi, 0.26, x, cy, wide, p.text, title) + 0.12 * u;
+                if x + wide > end {
+                    pen.text(Medium, 0.26, end, cy, x + wide - end + 1., p.dim, artist);
+                }
+            }
+            Bit::Cover => {
+                let d = pen.px(0.58);
+                let area = Shape::new(x.round(), (cy - d / 2.).round(), d, d, d * 0.42);
+                match song.and_then(|song| song.playing.art.as_ref()) {
+                    Some(art) => pen.c.image(art, area),
+                    None => {
+                        pen.plate(area, p.button);
+                        pen.icon(icons::MUSIC_NOTES, 0.32, cx, cy, p.text);
+                    }
+                }
+            }
+            Bit::Wave => {
+                let h = pen.px(0.36) as i32;
+                let area = Rect::new(x.round() as i32, cy as i32 - h / 2, wide as i32, h);
+                let color = song.map_or(p.text, |song| if p.high { p.text } else { song.tint });
+                wave = Some((area, color, song.is_some_and(Song::sounding)));
+            }
+            Bit::Battery(level, charging) => {
+                let (bw, bh) = (pen.px(0.52), pen.px(0.29));
+                let body = Shape::new(x.round(), (cy - bh / 2.).round(), bw, bh, bh * 0.34);
+                pen.c
+                    .fill(body, if p.high { p.island } else { 0xff5a_5a5e });
+                let clip = pen.c.clip;
+                let full = (bw * f32::from((*level).clamp(8, 100)) / 100.).round();
+                pen.c.within(Shape { w: full, ..body }.bounds());
+                pen.c.fill(body, battery_color(p, *level, *charging));
+                pen.c.clip = clip;
+                if p.high {
+                    pen.c.stroke(body, pen.hair(), p.text);
+                }
+                let (tw, th) = (pen.px(0.04).max(1.), pen.px(0.11));
+                let tip = Shape::new(
+                    body.x + bw + tw / 2.,
+                    (cy - th / 2.).round(),
+                    tw,
+                    th,
+                    tw / 2.,
+                );
+                pen.c.fill(tip, if p.high { p.text } else { 0xff5a_5a5e });
+            }
+            Bit::Badge(on) => {
+                let (fill, ink) = if *on {
+                    (p.blue, p.on_blue)
+                } else {
+                    (p.button, p.dim)
+                };
+                pen.disc(cx, cy, 0.44, fill);
+                pen.icon(icons::GAMEPAD, 0.28, cx, cy, ink);
+            }
+            Bit::Line => {
+                let h = pen.px(0.34);
+                let line = Shape::new(x.round(), cy - h / 2., pen.hair(), h, 0.);
+                pen.c.fill(line, if p.high { p.text } else { p.tick });
+            }
+        }
+        x += wide + SPACE * u;
+    }
+    let area = Shape::new(0., 0., w as f32, l.pill as f32, l.pill as f32 / 2.);
+    pen.target(id, area, name);
+    let targets = pen.targets;
+    Sheet {
+        face,
+        fill: p.island,
+        targets,
+        wave,
+        ..Sheet::default()
+    }
+}
+
+fn side(s: &State, p: &Palette, l: &Layout, i: usize, area: Rect) -> Sheet {
+    thumbs(p, l, i, area, way_out(s), [false; 2])
+}
+
+/// What B does here. The panel stays ready when it is only hidden.
+fn way_out(s: &State) -> (char, &'static str) {
+    match s.nav.page() {
+        Page::Edit => (icons::X, "Descartar"),
+        Page::Replace => (icons::X, "Cancelar"),
+        Page::Library | Page::Files if s.typing => (icons::X, "Cerrar"),
+        Page::Files if !s.files.query.is_empty() => (icons::X, "Borrar"),
+        Page::Library if !s.query.is_empty() => (icons::X, "Borrar"),
+        _ if s.nav.nested() => (icons::ARROW_LEFT, "Volver"),
+        _ => (icons::X, "Ocultar"),
+    }
+}
+
+/// Two thumb buttons for one side: move and answer. A tried one is lit.
+pub(crate) fn thumbs(
+    p: &Palette,
+    l: &Layout,
+    side: usize,
+    area: Rect,
+    back: (char, &str),
+    lit: [bool; 2],
+) -> Sheet {
+    let mut face = Image::new(area.w, area.h, p.island);
+    let mut pen = Pen::new(&mut face, p, l.unit as f32);
+    let (cx, half) = (area.w as f32 / 2., area.h as f32 / 2.);
+    let (move_id, arrow, moving, answer, (icon, label), color) = if side == 0 {
+        (PREV, icons::CHEVRON_LEFT, "Anterior", BACK, back, p.text)
+    } else {
+        let choose = (icons::CHECK, "Elegir");
+        (
+            NEXT,
+            icons::CHEVRON_RIGHT,
+            "Siguiente",
+            ACCEPT,
+            choose,
+            p.blue,
+        )
+    };
+    let tops = [half / 2. + pen.px(0.04), half * 1.5 - pen.px(0.2)];
+    let mut spots = [(arrow, 0.46, p.text), (icon, 0.42, color)];
+    for ((spot, cy), _) in spots.iter_mut().zip(tops).zip(lit).filter(|(_, lit)| *lit) {
+        pen.disc(cx, cy, 0.58, p.blue);
+        spot.2 = p.on_blue;
+    }
+    for ((icon, size, color), cy) in spots.into_iter().zip(tops) {
+        pen.icon(icon, size, cx, cy, color);
+    }
+    // The longest word gets smaller letters rather than touching the edge.
+    let max = area.w as f32 * 0.86;
+    let size = 0.22 * (max / measure(Semi, 0.22 * pen.u, label)).min(1.);
+    pen.middle(
+        Semi,
+        size,
+        cx,
+        half * 1.5 + pen.px(0.22),
+        max + 1.,
+        p.dim,
+        label,
+    );
+    let w = pen.px(0.44);
+    pen.c
+        .fill(Shape::new(cx - w / 2., half, w, pen.hair(), 0.), p.line);
+    let r = cx;
+    let place = Shape::new(0., 0., area.w as f32, half, r);
+    pen.target(move_id, place, moving);
+    pen.target(answer, place.moved(0., half), label);
+    let targets = pen.targets;
+    Sheet {
+        face,
+        fill: p.island,
+        targets,
+        ..Sheet::default()
+    }
+}
+
+fn toast(p: &Palette, l: &Layout, text: &str) -> Sheet {
+    let u = l.unit as f32;
+    let size = 0.27 * u;
+    let max = (l.w - 2 * l.margin) as f32 - 1.3 * u;
+    let lines = wrap(Semi, size, text, max.min(9. * u), 2);
+    let wide = lines
+        .iter()
+        .map(|s| measure(Semi, size, s))
+        .fold(0., f32::max);
+    let h = l.pill
+        + if lines.len() > 1 {
+            (0.36 * u) as i32
+        } else {
+            0
+        };
+    let mut face = Image::new((wide + 1.16 * u).ceil() as i32, h, p.island);
+    let mut pen = Pen::new(&mut face, p, u);
+    let cy = h as f32 / 2.;
+    pen.icon(icons::INFO, 0.38, pen.px(0.44), cy, p.blue);
+    let first = cy - (lines.len() - 1) as f32 * 0.18 * u;
+    for (i, line) in lines.iter().enumerate() {
+        let cy = first + i as f32 * 0.36 * u;
+        pen.c.text(Semi, size, pen.px(0.78), cy, p.text, line);
+    }
+    Sheet {
+        face,
+        fill: p.island,
+        ..Sheet::default()
+    }
+}
+
+pub struct Topic {
+    icon: char,
+    title: &'static str,
+    text: &'static str,
+    /// Where choosing it leads.
+    pub link: Option<Page>,
+}
+
+pub(crate) const fn topic(icon: char, title: &'static str, text: &'static str) -> Topic {
+    Topic {
+        icon,
+        title,
+        text,
+        link: None,
+    }
+}
+
+pub const HELP: [Topic; 16] = [
+    topic(
+        icons::POWER,
+        "Encender o apagar un mando",
+        "Mantén Legion\u{a0}L (izquierdo) o Legion\u{a0}R (derecho) durante 3\u{a0}segundos.",
+    ),
+    topic(
+        icons::PLUG,
+        "Si no conecta",
+        "Tras 10\u{a0}minutos sin uso se apagan. Acopla los dos para cargarlos y recuperarlos.",
+    ),
+    topic(
+        icons::GAMEPAD_2,
+        "Con un solo mando suelto",
+        "Pasa a doble D-input y el panel no lo lee. Acopla ambos o separa los dos.",
+    ),
+    topic(
+        icons::CROSSHAIR,
+        "Modo FPS",
+        "Para navegar con el mando, deja en OFF el interruptor FPS del derecho.",
+    ),
+    topic(
+        icons::KEYBOARD,
+        "Teclado en pantalla",
+        "Dentro de cualquier aplicación, pulsa Legion\u{a0}L\u{a0}+\u{a0}B.",
+    ),
+    topic(
+        icons::PANEL_BOTTOM,
+        "Abrir el panel con Y1",
+        "En el perfil de escritorio de Legion\u{a0}Space, asigna Ctrl\u{a0}+\u{a0}Mayús\u{a0}+\u{a0}F10 a ese botón.",
+    ),
+    topic(
+        icons::LAYERS,
+        "Cambiar de hilo en T3",
+        "Ctrl\u{a0}+\u{a0}Tab avanza. Ctrl\u{a0}+\u{a0}Mayús\u{a0}+\u{a0}Tab retrocede. También sirve en el navegador.",
+    ),
+    topic(
+        icons::PLANE,
+        "Antes de volar el dron",
+        "Sal del panel y recupera el perfil original antes de abrir Cometa.",
+    ),
+    Topic {
+        icon: icons::REPLACE,
+        title: "Si las pulsaciones se repiten",
+        text: "Steam o Game\u{a0}Bar pueden duplicarlas. Apaga «Leer\u{a0}el\u{a0}mando» en Preferencias.",
+        link: Some(Page::Options),
+    },
+    Topic {
+        icon: icons::HAND,
+        title: "Sin mando, con los pulgares",
+        text: "Salen botones a los lados. Ajusta su altura en Preferencias.",
+        link: Some(Page::Options),
+    },
+    topic(
+        icons::SEARCH,
+        "Buscar una aplicación",
+        "En «Todas las aplicaciones», pulsa Y, toca la lupa o escribe con un teclado físico.",
+    ),
+    topic(
+        icons::LOG_OUT,
+        "Cerrar por completo",
+        "Ajustes, «Salir del panel». Libera el atajo y no deja nada en marcha.",
+    ),
+    Topic {
+        icon: icons::PANEL_BOTTOM,
+        title: "Barra flotante",
+        text: "Actívala en Preferencias. La flecha la pliega y el reloj vuelve a desplegarla.",
+        link: Some(Page::Options),
+    },
+    Topic {
+        icon: icons::FOLDER,
+        title: "Tus carpetas",
+        text: "A entra en una carpeta o localiza el archivo. X abre la carpeta en el Explorador.",
+        link: Some(Page::Files),
+    },
+    topic(
+        icons::HAND,
+        "Desliza para pasar página",
+        "Desliza hacia arriba sobre una fila para avanzar o hacia abajo para retroceder.",
+    ),
+    topic(
+        icons::STAR,
+        "Favoritos en la barra",
+        "Los tres primeros favoritos con icono tienen acceso directo en horizontal.",
+    ),
+];
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::{
+        launch,
+        layout::SCREENS,
+        media::{Controls, Timeline},
+        practice::{Practice, Tab},
+        stage::OUTSIDE,
+    };
+    use std::{collections::HashMap, sync::Arc};
+
+    const PAGES: [Page; 12] = [
+        Page::Files,
+        Page::Windows,
+        Page::Apps,
+        Page::Music,
+        Page::Controls,
+        Page::Help,
+        Page::Library,
+        Page::Edit,
+        Page::Replace,
+        Page::Matches,
+        Page::Game,
+        Page::Options,
+    ];
+
+    fn song(title: &str, artist: &str, art: Option<u32>) -> Song {
+        let playing = Playing {
+            app: "Spotify.exe".into(),
+            title: title.into(),
+            artist: artist.into(),
+            state: Playback::Playing,
+            controls: Controls::default(),
+            timeline: Some(Timeline {
+                start: 0,
+                end: 2_130_000_000,
+                position: 760_000_000,
+                updated: 0,
+                rate: 1.,
+            }),
+            art: art.map(|color| Arc::new(Image::new(48, 48, color))),
+        };
+        Song::new(playing, Look::default())
+    }
+
+    /// The panel on one page with a bit of everything.
+    pub(crate) fn state(page: Page, windows: usize) -> State {
+        let catalog = launch::sample();
+        let mut s = State {
+            filtered: launch::filtered(&catalog, ""),
+            favorites: (0..6).collect(),
+            catalog,
+            windows: (1..=windows)
+                .map(|i| Window {
+                    hwnd: i as isize,
+                    pid: 1,
+                    title: format!("Un documento con el título bastante largo {i}"),
+                    exe: format!("programa{i}.exe"),
+                })
+                .collect(),
+            song: Some(song("Marea baja", "Las Horas Azules", Some(0xffe0_8030))),
+            volume: Some((64, false)),
+            brightness: Some(80),
+            battery: Some((100, true)),
+            online: true,
+            pad: Pad::Ready,
+            ..State::default()
+        };
+        s.matches = (0..windows).collect();
+        s.editor = FavoriteEditor::begin(&s.favorites);
+        s.editor.toggle(7);
+        s.game = Some(Game::App(0));
+        s.nav.tab(page.tab());
+        s.nav.push(page);
+        s
+    }
+
+    /// What holds for any picture, whatever it shows.
+    fn check(f: &Frame, what: &str) {
+        let inside = |a: Rect, b: Rect| a.intersect(b) == a;
+        for (i, a) in f.islands.iter().enumerate() {
+            let area = a.shape.bounds();
+            assert!(
+                inside(area, Rect::new(0, 0, f.w, f.h)),
+                "{what} {:?}",
+                a.key
+            );
+            assert_eq!((a.face.w as i32, a.face.h as i32), (area.w, area.h));
+            for b in &f.islands[..i] {
+                // Only a notice may lie over something else.
+                let apart = area.intersect(b.shape.bounds()).w == 0;
+                assert!(
+                    apart || a.key == Key::Toast,
+                    "{what} {:?} {:?}",
+                    a.key,
+                    b.key
+                );
+            }
+        }
+        for (i, t) in f.targets.iter().enumerate() {
+            assert!(t.id < LIMIT && !t.name.trim().is_empty(), "{what} {t:?}");
+            // Some 6.5 mm on the console.
+            let least = 0.65 * f.unit as f32;
+            assert!(t.area.w.min(t.area.h) as f32 >= least, "{what} {t:?}");
+            let holds = |i: &Island| inside(t.area, i.shape.bounds());
+            assert!(f.islands.iter().any(holds), "{what} {t:?}");
+            for o in &f.targets[..i] {
+                let apart = t.id != o.id && t.area.intersect(o.area).w == 0;
+                assert!(apart, "{what} {t:?} {o:?}");
+            }
+        }
+        for (i, (_, slot)) in f.thumbs.iter().enumerate() {
+            assert!(inside(*slot, f.islands[0].shape.bounds()), "{what}");
+            assert!(f.thumbs[..i].iter().all(|t| t.1.intersect(*slot).w == 0));
+        }
+        if let Some(focus) = &f.focus {
+            let home = f.islands.iter().find(|i| i.key == focus.key).unwrap();
+            // Its outline may be drawn this much further out.
+            let ring = focus.shape.grown(OUTSIDE * f.unit as f32).bounds();
+            let face = Rect::new(0, 0, home.face.w as i32, home.face.h as i32);
+            assert!(inside(ring, face), "{what} {:?}", focus.shape);
+        }
+    }
+
+    /// Goes through every page on a third of the screens.
+    fn walk(part: usize) {
+        for (w, h) in SCREENS.into_iter().skip(part).step_by(3) {
+            for pad in [Pad::Ready, Pad::Missing] {
+                for page in PAGES {
+                    let mut s = state(page, 9);
+                    s.pad = pad;
+                    let count = s.items();
+                    for at in [0, count / 2, count - 1] {
+                        s.nav.select(at);
+                        let f = frame(&s, w, h);
+                        let what = format!("{w}x{h} {page:?} {pad:?} {at}");
+                        check(&f, &what);
+                        let shown = (count - s.nav.start()).min(page.per_page());
+                        assert!((0..shown).all(|i| f.target(CARD + i).is_some()), "{what}");
+                        assert!(f.target(CARD + shown).is_none(), "{what}");
+                        assert!(f.focus.is_some(), "{what}");
+                        let sides = [BACK, ACCEPT, PREV, NEXT];
+                        assert!(sides.iter().all(|&i| f.target(i).is_some() == s.touch()));
+                    }
+                }
+            }
+        }
+    }
+    // Apart so that they run at the same time.
+    #[test]
+    fn every_page_fits_and_can_be_touched() {
+        walk(0);
+    }
+    #[test]
+    fn every_page_fits_and_can_be_touched_too() {
+        walk(1);
+    }
+    #[test]
+    fn every_page_fits_and_can_be_touched_as_well() {
+        walk(2);
+    }
+
+    #[test]
+    fn unusual_content_still_fits() {
+        let long = "Una canción cuyo título no se acaba nunca, en directo desde un sitio lejano";
+        for (w, h) in [(2560, 1600), (800, 1280), (640, 480)] {
+            for n in 0..=13 {
+                for previews in [false, true] {
+                    let mut s = state(Page::Windows, n);
+                    s.prefs.previews = previews;
+                    s.notice = long.into();
+                    let f = frame(&s, w, h);
+                    check(&f, &format!("{w}x{h} {n} windows"));
+                    let bare = f.thumbs.len();
+                    assert!(if previews {
+                        bare <= n.min(6)
+                    } else {
+                        bare == 0
+                    });
+                    assert_eq!(f.focus.is_some(), n > 0);
+                }
+            }
+            for (title, artist, art) in [
+                (long, long, None),
+                ("", "", None),
+                ("夜に駆ける", "🔥", Some(0xff10_10ff)),
+                ("A", "", Some(0xff00_0000)),
+            ] {
+                let mut s = state(Page::Music, 3);
+                s.song = Some(song(title, artist, art));
+                (s.volume, s.battery, s.brightness) = (None, None, None);
+                check(&frame(&s, w, h), title);
+                s.song = None;
+                check(&frame(&s, w, h), "silence");
+            }
+            for page in [Page::Library, Page::Edit] {
+                let mut s = state(page, 0);
+                (s.query, s.filtered) = (long.into(), vec![]);
+                let f = frame(&s, w, h);
+                check(&f, "no match");
+                assert!(f.focus.is_none() && f.target(CARD).is_none());
+            }
+            let mut s = state(Page::Apps, 0);
+            (s.favorites, s.catalog) = (vec![], vec![]);
+            check(&frame(&s, w, h), "nothing installed");
+        }
+    }
+
+    #[test]
+    fn the_chosen_application_is_still_chosen_when_others_come_and_go() {
+        let all = launch::sample();
+        let some: Vec<_> = all.iter().filter(|a| a.known()).cloned().collect();
+        let place = |apps: &[App], name| apps.iter().position(|a| a.name == name).unwrap();
+        let chosen = |s: &State| {
+            let app = s.app_at(s.nav.selected());
+            app.map(|i| s.catalog[i].name.clone())
+        };
+        let mut s = state(Page::Library, 0);
+        for (catalog, name) in [
+            (&some, "Pantalla"),
+            (&all, "Pantalla"),
+            (&some, "Pantalla"),
+            (&all, "Spotify"),
+        ] {
+            s.set_catalog(catalog.clone(), vec![0]);
+            assert_eq!(s.items(), catalog.len());
+            if name == "Spotify" {
+                s.nav.select(0);
+                while chosen(&s).unwrap() != name {
+                    s.nav.step(true, catalog.len());
+                }
+            } else if chosen(&s).unwrap() != name {
+                s.nav.select(place(&some, name));
+            }
+            assert_eq!(chosen(&s).unwrap(), name);
+        }
+        // It is gone: whatever took its place is in the list.
+        s.set_catalog(some.clone(), vec![0]);
+        s.nav.clamp(s.items());
+        assert!(chosen(&s).is_some());
+
+        let spotify = place(&all, "Spotify");
+        let mut s = state(Page::Apps, 0);
+        (s.catalog, s.favorites) = (some.clone(), vec![0, 1]);
+        s.nav.select(1);
+        s.set_catalog(all.clone(), vec![0, spotify, 1]);
+        assert_eq!((s.nav.selected(), chosen(&s).unwrap()), (2, "Edge".into()));
+        // The row that opens the whole list has no application.
+        s.nav.select(3);
+        s.set_catalog(some.clone(), vec![0]);
+        assert_eq!((s.nav.selected(), chosen(&s)), (1, None));
+        // Pushed out of the few in sight, it leaves its place to the best one.
+        let mut s = state(Page::Library, 0);
+        s.catalog = some.clone();
+        s.search("t");
+        s.write(true);
+        s.nav.select(2);
+        let before = chosen(&s);
+        s.set_catalog(all.clone(), vec![0]);
+        let mut hidden = s.filtered.iter().skip(3).map(|&i| &s.catalog[i].name);
+        assert!(hidden.any(|name| Some(name) == before.as_ref()));
+        assert_eq!(s.nav.selected(), 0);
+        // On any other page the selection is about something else.
+        let mut s = state(Page::Windows, 4);
+        s.nav.select(1);
+        s.set_catalog(all, vec![1, spotify, 0]);
+        assert_eq!(s.nav.selected(), 1);
+    }
+
+    #[test]
+    fn practice_fits_every_screen_and_answers_every_touch() {
+        for (w, h) in SCREENS {
+            for tab in [Tab::Pad, Tab::Reach, Tab::Guide] {
+                let practice = || {
+                    let mut p = Practice::default();
+                    p.tab = tab;
+                    p
+                };
+                let f = practice().frame(None, w, h);
+                check(&f, &format!("{w}x{h} {tab:?}"));
+                for t in &f.targets {
+                    let mut p = practice();
+                    let leaves = p.press(t.id);
+                    assert_eq!(leaves, t.name == "Salir", "{t:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_legend_only_offers_what_works() {
+        let offers = |page, at, key: &str| {
+            let mut s = state(page, 4);
+            s.nav.select(at);
+            hints(&s).iter().any(|h| h.0 == key)
+        };
+        for (i, topic) in HELP.iter().enumerate() {
+            assert_eq!(offers(Page::Help, i, "A"), topic.link.is_some());
+        }
+        assert!(offers(Page::Library, 0, "LT RT"));
+        assert!(!offers(Page::Windows, 0, "LT RT"));
+        assert!(!offers(Page::Edit, 0, "LB RB"));
+        assert!(!hints(&state(Page::Windows, 0)).iter().any(|h| h.0 == "A"));
+        let mut s = state(Page::Library, 0);
+        assert!(hints(&s).contains(&("Y", "Buscar")));
+        // The touch keyboard has its own use for the other buttons.
+        s.write(true);
+        let keys = |s: &State| hints(s).iter().map(|h| h.0).collect::<Vec<_>>();
+        assert_eq!(keys(&s), ["Menú", "LB RB", "B"]);
+        s.search("steamy");
+        assert_eq!(keys(&s), ["B"]);
+        // It was asked for and has not come.
+        (s.typing, s.keys) = (true, false);
+        s.search("e");
+        assert_eq!(keys(&s), ["A", "B", "Y", "LB RB"]);
+    }
+
+    #[test]
+    fn the_volume_stays_chosen_when_the_music_starts_or_ends() {
+        for (playing, silent, again) in [(0, 0, 0), (2, 0, 0), (3, 0, 0), (5, 2, 5), (6, 3, 6)] {
+            let mut s = state(Page::Music, 1);
+            s.nav.select(playing);
+            let song = s.song.clone();
+            // Another song changes nothing.
+            s.set_song(song.clone());
+            assert_eq!(s.nav.selected(), playing);
+            s.set_song(None);
+            assert_eq!(s.nav.selected(), silent);
+            s.set_song(song);
+            assert_eq!(s.nav.selected(), again);
+        }
+        let mut s = state(Page::Library, 1);
+        s.nav.select(5);
+        s.set_song(None);
+        assert_eq!(s.nav.selected(), 5);
+    }
+
+    #[test]
+    fn extensions_are_cut_off_however_they_are_written() {
+        for (exe, name) in [
+            ("Code.exe", "Code"),
+            ("SETUP.EXE", "SETUP"),
+            ("T3 Code", "T3 Code"),
+            (".exe", ".exe"),
+            ("ñ.ex", "ñ.ex"),
+            ("€", "€"),
+            ("", ""),
+        ] {
+            assert_eq!(stem(exe), name);
+        }
+    }
+
+    fn contrast(a: u32, b: u32) -> f32 {
+        let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn text_stands_out_on_every_colour() {
+        let p = DARK;
+        for (text, ground) in [
+            (p.text, p.island),
+            (p.text, p.inner),
+            (p.text, p.button),
+            (p.text, p.red),
+            (p.dim, p.island),
+            (p.dim, p.inner),
+            (p.dim, p.button),
+            (p.on_blue, p.blue),
+            (p.island, p.go),
+        ] {
+            let c = contrast(text, ground);
+            assert!(c >= 4.5, "{text:x} on {ground:x}: {c}");
+        }
+        for glyph in [p.blue, p.green, p.red] {
+            assert!(contrast(glyph, p.inner) >= 3.);
+        }
+        // Covers of any hue, dull or vivid, and the ones without colour.
+        for hue in 0..36 {
+            for (s, l) in [(1., 0.5), (0.4, 0.2), (0.5, 0.9), (0.02, 0.5)] {
+                let art = Image::new(8, 8, from_hsl(hue as f32 / 36., s, l));
+                let tint = tint(&art);
+                let c = Ink::new(&p, tint);
+                assert!(contrast(c.ink, tint) >= 7., "{tint:x}");
+                assert!(contrast(c.soft, tint) >= 4.5, "{tint:x}");
+            }
+        }
+        assert!(contrast(Ink::new(&p, CORAL).soft, CORAL) >= 4.5);
+    }
+
+    /// Most of a control is ground, and something on it stands out.
+    fn visible(f: &Frame, what: &str) {
+        for t in &f.targets {
+            let a = t.area.inset(t.area.h / 8);
+            let holds = |i: &&Island| i.shape.bounds().intersect(a) == a;
+            let home = f.islands.iter().find(holds).unwrap();
+            let (x, y) = (a.x - home.shape.x as i32, a.y - home.shape.y as i32);
+            let mut seen = HashMap::new();
+            for y in y..y + a.h {
+                let from = y as usize * home.face.w + x as usize;
+                for &p in &home.face.px[from..from + a.w as usize] {
+                    *seen.entry(p).or_insert(0) += 1;
+                }
+            }
+            let ground = *seen.iter().max_by_key(|e| e.1).unwrap().0;
+            let far = seen.iter().filter(|e| contrast(*e.0, ground) >= 3.);
+            let shown = far.map(|e| e.1).sum::<i32>();
+            assert!(shown * 200 > a.w * a.h, "{what}: {}", t.name);
+        }
+    }
+
+    #[test]
+    fn what_can_be_pressed_can_be_seen() {
+        let theme = Palette::system(0xff00_0000, 0xffff_ffff, 0xff1a_ebff, 0xff00_0000);
+        for palette in [None, Some(theme)] {
+            for page in PAGES {
+                for muted in [false, true] {
+                    let mut s = state(page, 4);
+                    (s.palette, s.pad) = (palette, Pad::Missing);
+                    s.volume = Some((64, muted));
+                    let controls = &mut s.song.as_mut().unwrap().playing.controls;
+                    (controls.previous, controls.next) = (true, true);
+                    let what = format!("{page:?} {} {muted}", palette.is_some());
+                    visible(&frame(&s, 1280, 800), &what);
+                }
+            }
+            for tab in [Tab::Pad, Tab::Reach, Tab::Guide] {
+                let mut p = Practice::default();
+                p.tab = tab;
+                visible(&p.frame(palette, 1280, 800), &format!("{tab:?}"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_search_can_be_cleared_or_left() {
+        let mut s = state(Page::Library, 0);
+        s.pad = Pad::Missing;
+        let says = |s: &State, id| {
+            let f = frame(s, 2560, 1600);
+            f.target(id).map_or(String::new(), |t| t.name.clone())
+        };
+        for (query, typing, back, extra, find) in [
+            ("", false, "Volver", "Editar favoritos", "Buscar"),
+            ("", true, "Cerrar", "Cerrar el teclado", ""),
+            ("a", true, "Cerrar", "Borrar la búsqueda", ""),
+            ("a", false, "Borrar", "Borrar la búsqueda", "Buscar"),
+        ] {
+            s.search(query);
+            s.typing = typing;
+            assert_eq!(says(&s, HEADER_BACK), "Volver");
+            assert_eq!((&*says(&s, BACK), &*says(&s, EXTRA)), (back, extra));
+            assert_eq!(says(&s, FIND), find);
+        }
+    }
+
+    #[test]
+    fn a_search_leaves_the_bottom_free_for_the_touch_keyboard() {
+        for (w, h) in SCREENS {
+            for pad in [Pad::Ready, Pad::Missing, Pad::Held("la cruceta")] {
+                for (query, typing, rows) in [
+                    ("", true, 3),
+                    ("e", true, 3),
+                    ("edge", true, 1),
+                    ("steamy", true, 0),
+                    ("e", false, 7),
+                    ("edge", false, 1),
+                    ("steamy", false, 0),
+                ] {
+                    let mut s = state(Page::Library, 0);
+                    s.search(query);
+                    s.write(typing);
+                    s.pad = pad;
+                    let f = frame(&s, w, h);
+                    let what = format!("{w}x{h} {pad:?} {query} {typing}");
+                    check(&f, &what);
+                    let shown = (0..7).filter_map(|i| f.target(CARD + i));
+                    let ends: Vec<_> = shown.map(|t| t.area.bottom()).collect();
+                    assert_eq!(ends.len(), rows, "{what}");
+                    // What can be chosen is in the half that stays in sight. A
+                    // notice takes some of it, but not for long.
+                    let quiet = f.islands.iter().all(|i| i.key != Key::Toast);
+                    let sure = if typing && quiet { rows } else { 1 };
+                    assert!(ends.iter().take(sure).all(|&y| y <= h / 2), "{what}");
+                    let back = f.target(BACK).map_or(0, |t| t.area.y);
+                    assert!(back < h / 2, "{what} {back}");
+                    if (w, h) == (2560, 1600) && typing && quiet {
+                        let card = f.islands[0].shape.bounds();
+                        assert!(card.bottom() < h / 2, "{what} {card:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_touch_keyboard_takes_the_pad_and_gives_it_back() {
+        let mut s = state(Page::Library, 0);
+        s.nav.select(9);
+        s.write(true);
+        assert!(s.typing && s.keys);
+        assert_eq!((s.nav.selected(), s.items()), (0, 3));
+        s.search("t");
+        assert!(s.filtered.len() > 3);
+        s.nav.select(2);
+        // Asked for again, or found on the screen, it changes nothing.
+        s.write(true);
+        let found = s.app_at(2);
+        assert_eq!((s.nav.selected(), s.items()), (2, 3));
+        s.write(false);
+        assert!(!s.typing && !s.keys);
+        assert_eq!(s.app_at(s.nav.selected()), found);
+        assert_eq!(s.items(), s.filtered.len());
+        // With its text gone, what is seen starts from the top.
+        s.write(true);
+        s.nav.select(2);
+        s.search("");
+        assert_eq!((s.nav.selected(), s.items()), (0, 3));
+    }
+
+    #[test]
+    fn what_a_search_finds_is_still_chosen_without_it() {
+        let mut s = state(Page::Apps, 0);
+        s.nav.select(3);
+        s.search("");
+        assert_eq!((s.nav.page(), s.nav.selected()), (Page::Library, 0));
+        s.search("te");
+        assert!(s.items() > 2 && s.items() < s.catalog.len());
+        s.nav.select(2);
+        let found = s.app_at(2);
+        s.search("");
+        assert_eq!(s.app_at(s.nav.selected()), found);
+        assert_eq!(s.items(), s.catalog.len());
+        // Each new letter starts from the best match.
+        s.search("t");
+        assert_eq!(s.nav.selected(), 0);
+        // Left with a text and opened again, the list is whole and at its start.
+        s.nav.select(1);
+        s.nav.tab(1);
+        s.search("");
+        assert_eq!((s.nav.selected(), s.items()), (0, s.catalog.len()));
+        assert!(s.query.is_empty());
+    }
+
+    #[test]
+    fn a_touch_near_an_island_is_not_for_the_desktop() {
+        let f = frame(&state(Page::Windows, 4), 2560, 1600);
+        assert!(f.outside(1280, 60));
+        let card = f.islands[0].shape.bounds();
+        assert!(!f.outside(card.x + 200, card.y + 200));
+        assert!(!f.outside(card.x + 200, card.y - f.unit / 10));
+        assert!(f.outside(card.x + 200, card.y - f.unit / 2));
+    }
+}

@@ -1,0 +1,181 @@
+LEGION PANEL 0.4.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
+
+ANTES DE EMPEZAR
+
+Cierra Cometa, incluso si está en modo demo. Comprueba el ZIP según
+«Entrega y retirada» y extráelo en una carpeta local nueva. Si falta un
+archivo o falla la verificación, no continúes. Ninguno de los dos
+programas está firmado. No requieren administrador ni instalación.
+Si Windows bloquea un archivo, revisa su procedencia y la suma del ZIP.
+Mantén activas las protecciones de Windows.
+
+1. Abre Practicar.exe con los dos mandos acoplados y FPS en OFF.
+   • Mando muestra los sticks, los gatillos y los botones que pulsas.
+     Suelta los controles al empezar.
+   • Pulsa RB o toca Tacto. Marca las seis tarjetas y los cuatro botones
+     de los lados. El contador mide zonas distintas y también admite el
+     ratón. X borra las marcas. Y abre la ayuda.
+   • Toca Salir, pulsa Esc o mantén B a solas 1,2 s para cerrar.
+     Práctica se cierra al perder el foco. No guarda datos, no registra
+     el atajo ni envía órdenes a otras aplicaciones. No bloquea los
+     atajos que Windows, Steam o Legion Space puedan gestionar.
+
+2. Cierra Práctica antes de abrir legion-panel.exe.
+   • Abajo aparecen cinco islas sobre lo que tenías en pantalla:
+     Ventanas, Favoritos, Música, Ajustes y el reloj, que abre la ayuda.
+     La que eliges crece y se convierte en una tarjeta.
+   • Cruceta o stick izquierdo para moverte. Suelta A para entrar y B
+     para volver. También puedes tocar cualquier cosa directamente.
+   • LB y RB cambian de sección. LT y RT pasan de página cuando hay más
+     de una. Suelta el gatillo antes de repetir.
+   • Toca fuera de las islas para cerrar el panel, como en un menú.
+   • Sin mando salen dos islas más a los lados, para los pulgares:
+     anterior, siguiente, volver y elegir.
+
+3. En Legion Space puedes crear un perfil Escritorio y asignar a Y1 la
+   combinación Ctrl + Mayús + F10. Conserva el perfil original. Es un
+   atajo propuesto que debes probar en tu versión de Legion Space.
+   Con el panel en ejecución, Y1 lo abre o lo oculta. Sin perfil, vuelve
+   a abrir el ejecutable o su acceso directo para mostrar la misma instancia.
+4. Abre dos ventanas, por ejemplo el navegador y T3. Desde el navegador
+   abre el panel. Deberías ver primero la ventana anterior. A debe volver
+   a ella sin alterar el borrador. Si Windows deniega el foco, usa Win + Tab.
+5. Comprueba que puedes cerrar por completo con «Salir del panel», en
+   Ajustes, antes de jugar o usar el dron. B solo oculta el panel.
+
+BARRA FLOTANTE
+
+En Ajustes → Preferencias activa «Barra flotante». Oculta el panel con B
+o toca fuera. La barra queda por encima de la de Windows. Al inicio está
+desactivada. No modifica el escritorio ni reserva espacio en las ventanas.
+
+• Toca Ventanas, Favoritos, Archivos, Música, Ajustes o el reloj.
+• En horizontal, si hay espacio, aparecen los iconos que Windows entregue
+  de los tres primeros favoritos. Tócalos para cambiar de ventana o abrir
+  la aplicación. Si hay varias ventanas, elige una. Los juegos siguen
+  pidiendo confirmación.
+• La flecha pliega la barra. Toca el reloj plegado para recuperarla.
+  Para quitarla desactiva la opción o usa «Salir del panel».
+• Se aparta al detectar pantalla completa, una presentación o el teclado
+  táctil. Puede tardar medio segundo. Antes de jugar, sal del panel.
+
+ARCHIVOS
+
+En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
+«Archivos». El acceso «Explorador» abre directamente el de Windows.
+
+• Elige Descargas, Documentos, Escritorio, Imágenes, Vídeos o Música.
+• A entra en una carpeta. En un archivo, lo selecciona en el Explorador
+  sin ejecutarlo. X abre la carpeta actual en el Explorador.
+• En una carpeta con contenido, pulsa Y o toca la lupa para filtrar por
+  nombre. También puedes escribir con teclado físico. Se buscan las
+  palabras en cualquier orden dentro de la carpeta actual.
+• B cierra el teclado, borra el filtro o vuelve al nivel anterior.
+  Si hay un filtro, X lo borra. La selección se recupera al volver.
+• Desliza una fila hacia arriba o a la izquierda para avanzar una página,
+  hacia abajo o a la derecha para retroceder. También sirven LT y RT,
+  las flechas de la cabecera y la rueda del ratón.
+• Solo carpetas locales. Se omiten entradas ocultas, del sistema y puntos
+  de reanálisis, incluidos algunos elementos de la nube. El panel examina
+  hasta 2.048 entradas por carpeta y 24 niveles. Para el resto y para
+  copiar, mover o borrar, usa el Explorador. No hay un índice en disco.
+
+MANDOS
+
+• Para encender o apagar el izquierdo, mantén Legion L durante 3 segundos.
+  Para el derecho, mantén Legion R durante 3 segundos. No añadas otros
+  botones. Pueden apagarse tras diez minutos de inactividad. Si no
+  responden, acopla ambos para cargar y recuperar la conexión.
+• Con ambos acoplados o ambos separados se espera XInput. Al separar
+  uno solo, la Legion Go 8APU1 puede pasar a D-input doble. El panel
+  sigue siendo táctil. El software no puede encender un mando apagado.
+• Al abrir o reconectar suelta botones, gatillos y sticks. El panel
+  espera 120 ms de reposo y usa el primer mando XInput disponible.
+  Si el mando deja de responder durante 400 ms o más, vuelve a soltar
+  los controles. El panel no identifica el estado de cada mitad.
+• Si Steam Input o el cursor de Game Bar duplican pulsaciones, usa la
+  pantalla para ir a Ajustes, Preferencias, «Leer el mando». Tócalo
+  o pulsa Intro para desactivar o recuperar la lectura. A no desactiva
+  el propio mando. El tacto y el teclado siguen funcionando.
+
+TRABAJO
+
+• Ventanas. A abre la elegida y X actualiza la lista.
+• Favoritos. X abre «Todas las aplicaciones». Salen los accesos habituales
+  y las aplicaciones del menú Inicio, que se abren igual que desde allí. No
+  salen las herramientas internas de Windows, los documentos, los enlaces ni
+  los desinstaladores. Cometa no sale a propósito: se abre con el panel cerrado.
+• Editar favoritos. En esa misma lista, pulsa X o toca el lápiz.
+  A o un toque añade o quita una aplicación sin abrirla. Si ya hay seis,
+  elige cuál sustituir. X guarda el conjunto y B descarta los cambios.
+  Al ocultar el panel se pierde lo que no hayas guardado.
+• Buscar. En «Todas las aplicaciones», pulsa Y o toca la lupa. Sale el
+  teclado de Windows y la tarjeta sube, con los tres mejores resultados,
+  para que no la tape. Si no aparece, ábrelo con Legion L + B. Un teclado
+  físico sirve sin abrir nada.
+  Mientras está fuera, el mando es del teclado: la cruceta recorre las
+  letras, A las escribe, X borra, LB y RB cambian de resultado y Menú (≡)
+  lo abre. B cierra el teclado y sigues en la lista completa. Otra B borra
+  lo escrito y la siguiente vuelve. La flecha de arriba vuelve siempre.
+  Al ocultar el panel, el teclado se va con él. Si ya estaba fuera al
+  abrirlo, se quita para no tapar los botones.
+• Juegos. Los juegos y sus tiendas (Steam, Playnite, Xbox, Battle.net) piden
+  confirmación y cierran el panel del todo. Para volver, abre otra vez
+  legion-panel.exe.
+• Música. Muestra lo que suena en Spotify, el navegador u otro
+  reproductor que lo comunique a Windows, con su portada y su color.
+  Puedes pausar, cambiar de canción y ajustar el volumen. Si el
+  reproductor no admite una orden, el panel lo dice.
+• Ajustes. Volumen y brillo cambian con izquierda y derecha o con
+  sus botones − y +. El brillo depende de que Windows identifique un
+  único monitor compatible. Si falla, usa Pantalla. Wi-Fi, Bluetooth,
+  Pantalla y Sonido abren los ajustes de Windows.
+• Preferencias. Leer el mando, ver el escritorio detrás, las miniaturas
+  de las ventanas y la altura de los botones de los lados.
+• Legion L + B abre el teclado de Windows. En T3 y Edge puedes probar
+  Ctrl + Tab y Ctrl + Mayús + Tab para cambiar de hilo o pestaña.
+  El dictado se hace en T3. El panel no lee ni envía conversaciones.
+• Teclado físico. Flechas para moverte, Intro para elegir, Esc para volver,
+  Re Pág y Av Pág para cambiar de sección, F1 para la ayuda y F2 para la
+  acción X. Mayús + Re Pág o Av Pág cambia de página. Tab recorre los
+  botones. Alt + F4 cierra la aplicación.
+
+LO QUE HAY DETRÁS DE LAS ISLAS ES UNA IMAGEN
+
+Al abrirse, el panel copia la pantalla para ponerla de fondo. La copia
+está solo en memoria, no se guarda ni se envía y se borra al ocultar el
+panel. Lo de detrás no se mueve hasta que lo cierras. Si prefieres un
+fondo liso, desactiva «Ver el escritorio detrás» en Preferencias.
+
+ANTES DE ABRIR COMETA
+
+Comprueba que ni legion-panel.exe ni Practicar.exe siguen abiertos
+en el Administrador de tareas. Recupera el perfil original de Legion Space
+y comprueba que Steam Input y el cursor de Game Bar no intervienen.
+No uses las dos aplicaciones a la vez. El bloqueo preventivo no puede
+garantizar aislamiento si se inician simultáneamente. No realices pruebas
+con el dron. El modo demo de Cometa también queda excluido.
+
+ENTREGA Y RETIRADA
+
+Los scripts son opcionales. En PowerShell, desde la carpeta extraída,
+si tu política de ejecución lo permite, puedes usar
+
+    .\scripts\verify-windows.ps1
+    .\scripts\create-shortcut.ps1 -Add
+    .\scripts\create-shortcut.ps1 -Remove
+
+El primero exige las ocho entradas en SHA256SUMS.txt y comprueba los
+archivos. También muestra datos locales del equipo. No autentica al autor.
+Si tu equipo no permite scripts, puedes usar Get-FileHash con el ZIP
+original y cotejarlo con el archivo .zip.sha256 externo antes de extraerlo.
+El acceso directo del panel es manual, sin inicio automático. Para retirar
+el panel, sal, vuelve al perfil original, quita el acceso si lo creaste y
+retira la carpeta extraída. Los favoritos y las preferencias están en
+%LOCALAPPDATA%\LegionPanel.
+
+Compilado desde macOS para el procesador de la Legion Go (x86-64-v3).
+La versión 0.3.2 se probó en pantalla. La 0.4.0 está pendiente de prueba
+interactiva en la Legion, incluidos mandos y tacto.
+Guía del modelo 8APU1 de Lenovo
+https://download.lenovo.com/pccbbs/pubs/legion_go_8apu1/user_guide/es/index.html

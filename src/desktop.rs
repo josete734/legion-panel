@@ -1,0 +1,386 @@
+//! Win32 desktop adapter. Never persist window titles or process paths.
+//!
+//! The flight-app checks are snapshots. They cannot exclude a concurrent
+//! launch. Exit the panel and revert the controller profile before flying.
+#![cfg_attr(not(any(windows, test)), allow(dead_code))]
+
+#[derive(Clone, Debug)]
+pub struct Window {
+    pub hwnd: isize,
+    pub pid: u32,
+    pub title: String,
+    /// File name (including extension), preserving the original case.
+    pub exe: String,
+}
+
+fn permitted_image(image: &str) -> bool {
+    let name = image.rsplit(['/', '\\']).next().unwrap_or_default();
+    !name.is_empty()
+        && !["cometa.exe", "ally-neo.exe", "Cometa-Setup-x64.exe"]
+            .iter()
+            .any(|blocked| name.eq_ignore_ascii_case(blocked))
+}
+
+fn same_target(saved: &Window, hwnd: isize, pid: u32, exe: &str) -> bool {
+    hwnd != 0
+        && pid != 0
+        && hwnd == saved.hwnd
+        && pid == saved.pid
+        && exe.eq_ignore_ascii_case(&saved.exe)
+        && permitted_image(exe)
+}
+
+fn is_shell_class(class: &str) -> bool {
+    matches!(
+        class,
+        "Progman"
+            | "WorkerW"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "TaskListThumbnailWnd"
+            | "tooltips_class32"
+            | "SysShadow"
+            | "#32768" // Menu
+    )
+}
+
+fn prioritize(windows: &mut [Window], foreground: isize) {
+    if let Some(position) = windows.iter().position(|w| w.hwnd == foreground) {
+        windows[..=position].rotate_right(1);
+    }
+}
+
+// Require positive evidence for both checks. A mutex can appear while
+// Toolhelp is walking the process list, so check again after a clean scan.
+fn exclusions_clear(
+    mut mutex_absent: impl FnMut() -> bool,
+    clean_snapshot: impl FnOnce() -> bool,
+) -> bool {
+    mutex_absent() && clean_snapshot() && mutex_absent()
+}
+
+#[cfg(windows)]
+pub use native::{activate, allowed, foreground, is_foreground, list, valid};
+
+#[cfg(windows)]
+mod native {
+    use super::*;
+    use std::mem::{size_of, size_of_val};
+    use windows_sys::{
+        Win32::{
+            Foundation::{
+                CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, GetLastError, HWND,
+                INVALID_HANDLE_VALUE, LPARAM, SetLastError,
+            },
+            Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+            System::{
+                Diagnostics::ToolHelp::{
+                    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+                    TH32CS_SNAPPROCESS,
+                },
+                Threading::{
+                    GetCurrentProcessId, OpenMutexW, OpenProcess, PROCESS_NAME_WIN32,
+                    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+                    SYNCHRONIZATION_SYNCHRONIZE,
+                },
+            },
+            UI::{
+                Input::KeyboardAndMouse::IsWindowEnabled,
+                WindowsAndMessaging::{
+                    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow,
+                    GetLastActivePopup, GetWindow, GetWindowLongW, GetWindowTextW,
+                    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE,
+                    SetForegroundWindow, ShowWindowAsync, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+                    WS_EX_TOOLWINDOW,
+                },
+            },
+        },
+        core::{BOOL, w},
+    };
+
+    fn mutex_absent() -> bool {
+        // SAFETY: name is a NUL-terminated UTF-16 string. No wait, creation
+        // or ownership transfer. Release an existing mutex handle immediately.
+        unsafe {
+            let mutex = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, w!("Local\\cometa-rs"));
+            if !mutex.is_null() {
+                CloseHandle(mutex);
+                return false;
+            }
+            GetLastError() == ERROR_FILE_NOT_FOUND
+        }
+    }
+
+    fn clean_snapshot() -> bool {
+        // SAFETY: local, zero-initialized POD with SDK size, valid for all
+        // writes until enumeration finishes. The handle is closed once.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
+                return false;
+            }
+            let mut entry = PROCESSENTRY32W {
+                dwSize: size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            let mut available = Process32FirstW(snapshot, &mut entry) != 0;
+            let mut clear = false;
+            while available {
+                let Some(end) = entry.szExeFile.iter().position(|&unit| unit == 0) else {
+                    break;
+                };
+                let Ok(image) = String::from_utf16(&entry.szExeFile[..end]) else {
+                    break;
+                };
+                if !permitted_image(&image) {
+                    break;
+                }
+                available = Process32NextW(snapshot, &mut entry) != 0;
+                if !available {
+                    clear = GetLastError() == ERROR_NO_MORE_FILES;
+                }
+            }
+            CloseHandle(snapshot) != 0 && clear
+        }
+    }
+
+    /// False also covers inaccessible mutexes and incomplete process scans.
+    pub fn allowed() -> bool {
+        exclusions_clear(mutex_absent, clean_snapshot)
+    }
+
+    fn process_id(hwnd: HWND) -> Option<u32> {
+        let mut pid = 0;
+        // SAFETY: writable PID. A stale HWND fails without a process ID.
+        unsafe {
+            (GetWindowThreadProcessId(hwnd, &mut pid) != 0
+                && pid != 0
+                && pid != GetCurrentProcessId())
+            .then_some(pid)
+        }
+    }
+
+    fn executable(pid: u32) -> Option<String> {
+        // SAFETY: only query the process image. len is measured in UTF-16
+        // code units, including space for a terminator on input.
+        let mut out = [0u16; 32768];
+        let mut len = out.len() as u32;
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return None;
+            }
+            let ok =
+                QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, out.as_mut_ptr(), &mut len);
+            CloseHandle(process);
+            if ok == 0 {
+                return None;
+            }
+        }
+        let path = out.get(..len as usize)?;
+        let name = path.rsplit(|&u| u == b'\\' as u16).next()?;
+        String::from_utf16(name).ok().filter(|s| permitted_image(s))
+    }
+
+    fn switchable(hwnd: HWND) -> bool {
+        // SAFETY: only inspect top-level metadata. Invalid/stale handles
+        // and unavailable compositor metadata are rejected.
+        unsafe {
+            if hwnd.is_null() || IsWindowVisible(hwnd) == 0 || IsWindowEnabled(hwnd) == 0 {
+                return false;
+            }
+            SetLastError(0);
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if (ex == 0 && GetLastError() != 0) || ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 {
+                return false;
+            }
+            // Includes windows cloaked by the shell on other virtual desktops.
+            let mut cloaked = 0u32;
+            if DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED as u32,
+                (&raw mut cloaked).cast(),
+                size_of_val(&cloaked) as u32,
+            ) != 0
+                || cloaked != 0
+            {
+                return false;
+            }
+            let mut buffer = [0u16; 256];
+            let length = GetClassNameW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32);
+            if length <= 0 {
+                return false;
+            }
+            let class = String::from_utf16_lossy(&buffer[..length as usize]);
+            if is_shell_class(&class) {
+                return false;
+            }
+            // Select a visible modal instead of its disabled owner. An
+            // independent app window can still have an invisible owner.
+            let owner = GetWindow(hwnd, GW_OWNER);
+            owner.is_null()
+                || ex & WS_EX_APPWINDOW != 0
+                || IsWindowVisible(owner) == 0
+                || ((IsWindowEnabled(owner) == 0 || class == "#32770")
+                    && GetLastActivePopup(owner) == hwnd)
+        }
+    }
+
+    fn describe(hwnd: HWND) -> Option<Window> {
+        if !switchable(hwnd) {
+            return None;
+        }
+        let pid = process_id(hwnd)?;
+        let exe = executable(pid)?;
+        let mut text = [0u16; 256];
+        // SAFETY: only the foreign window's caption, never child control text.
+        let length = unsafe { GetWindowTextW(hwnd, text.as_mut_ptr(), text.len() as i32) };
+        let title = String::from_utf16_lossy(&text[..length.max(0) as usize]);
+        let title = title.trim();
+        if process_id(hwnd)? != pid {
+            return None;
+        }
+        Some(Window {
+            hwnd: hwnd as isize,
+            pid,
+            title: if title.is_empty() {
+                exe.clone()
+            } else {
+                title.into()
+            },
+            exe,
+        })
+    }
+
+    pub fn foreground() -> Option<Window> {
+        // SAFETY: current desktop, no retained references.
+        describe(unsafe { GetForegroundWindow() })
+    }
+
+    pub fn list(panel: isize) -> Vec<Window> {
+        unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
+            // SAFETY: EnumWindows runs synchronously. The callback has
+            // exclusive access to this vector for this invocation.
+            unsafe { &mut *(data as *mut Vec<HWND>) }.push(hwnd);
+            1
+        }
+        let mut handles: Vec<HWND> = Vec::new();
+        // SAFETY: handles remains alive at a stable address during enumeration.
+        let foreground = unsafe { GetForegroundWindow() };
+        if unsafe { EnumWindows(Some(collect), (&raw mut handles) as isize) } == 0 {
+            return Vec::new();
+        }
+        let mut windows: Vec<_> = handles
+            .into_iter()
+            .filter(|&hwnd| hwnd as isize != panel)
+            .filter_map(describe)
+            .collect();
+        prioritize(&mut windows, foreground as isize);
+        windows
+    }
+
+    /// Recheck the handle, owning process and image, never the mutable caption.
+    pub fn valid(w: &Window) -> bool {
+        let hwnd = w.hwnd as HWND;
+        switchable(hwnd)
+            && process_id(hwnd).is_some_and(|pid| {
+                pid == w.pid && executable(pid).is_some_and(|exe| same_target(w, w.hwnd, pid, &exe))
+            })
+    }
+
+    pub fn is_foreground(w: &Window) -> bool {
+        let hwnd = w.hwnd as HWND;
+        // A successful restore request may still be pending. Only report
+        // success once the actual foreground window is no longer minimized.
+        // SAFETY: read-only queries on a freshly validated target.
+        valid(w) && unsafe { GetForegroundWindow() == hwnd && IsIconic(hwnd) == 0 }
+    }
+
+    /// Request focus once. The caller must verify it later, without retrying.
+    pub fn activate(w: &Window, still_active: impl Fn() -> bool) -> bool {
+        if !allowed() || !valid(w) || !still_active() {
+            return false;
+        }
+        // SAFETY: cross-process window operations accept opaque handles.
+        // Never attach input queues, synthesize keypresses or wait on the app.
+        unsafe {
+            let hwnd = w.hwnd as HWND;
+            if IsIconic(hwnd) != 0 {
+                if ShowWindowAsync(hwnd, SW_RESTORE) == 0 || !allowed() || !valid(w) {
+                    return false;
+                }
+                // SW_RESTORE can transfer focus itself. Never reissue a
+                // request while waiting for the target to paint.
+                if GetForegroundWindow() == hwnd {
+                    return true;
+                }
+            }
+            still_active() && SetForegroundWindow(hwnd) != 0
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn browser(hwnd: isize) -> Window {
+        Window {
+            hwnd,
+            pid: 10,
+            title: String::from("Example"),
+            exe: String::from("browser.exe"),
+        }
+    }
+
+    #[test]
+    fn flight_exclusions_do_not_depend_on_path_or_case() {
+        for image in [
+            "COMETA.EXE",
+            r"D:\Program Files\Cometa\Cometa.exe",
+            "ally-NEO.exe",
+            "Downloads/cOmEtA-seTup-X64.exe",
+            "",
+        ] {
+            assert!(!permitted_image(image), "{image}");
+        }
+        assert!(permitted_image("mycometa.exe"));
+        assert!(permitted_image("explorer.exe"));
+    }
+
+    #[test]
+    fn a_reused_window_handle_is_not_enough() {
+        let w = browser(42);
+        assert_eq!(w.title, "Example");
+        assert!(same_target(&w, 42, 10, "BROWSER.EXE"));
+        assert!(!same_target(&w, 42, 11, "browser.exe"));
+        assert!(!same_target(&w, 42, 10, "other.exe"));
+        assert!(!same_target(&w, 43, 10, "browser.exe"));
+        assert!(!same_target(&browser(0), 0, 10, "browser.exe"));
+    }
+
+    #[test]
+    fn checks_before_and_after_process_scan_fail_closed() {
+        assert!(!exclusions_clear(|| false, || panic!("skip process scan")));
+        assert!(!exclusions_clear(|| true, || false));
+        let mut scans = [true, false].into_iter();
+        assert!(!exclusions_clear(|| scans.next().unwrap(), || true));
+        assert!(exclusions_clear(|| true, || true));
+    }
+
+    #[test]
+    fn keep_same_process_windows_and_relative_z_order() {
+        let mut v = [browser(4), browser(2), browser(1), browser(3)];
+        prioritize(&mut v, 1);
+        prioritize(&mut v, 0);
+        assert_eq!(v.map(|w| w.hwnd), [1, 4, 2, 3]);
+    }
+
+    #[test]
+    fn skip_taskbars_and_menus_but_keep_dialogs_and_folders() {
+        assert!(is_shell_class("Shell_SecondaryTrayWnd"));
+        assert!(is_shell_class("#32768"));
+        assert!(!is_shell_class("#32770"));
+        assert!(!is_shell_class("CabinetWClass"));
+    }
+}

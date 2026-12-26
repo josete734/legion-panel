@@ -1,0 +1,111 @@
+"""Package an already-built, resource-bearing x64 Windows desktop executable."""
+from hashlib import sha256
+from pathlib import Path
+import json
+import shutil
+import struct
+import subprocess
+import sys
+import tomllib
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "dist"
+
+
+def output(*args: str) -> str:
+    return subprocess.check_output(args, cwd=ROOT, text=True).strip()
+
+
+def licenses() -> bytes:
+    packages = json.loads(output("cargo", "metadata", "--offline", "--locked", "--format-version", "1"))["packages"]
+    grouped: dict[str, list[str]] = {}
+    for package in packages:
+        if not package["source"]:
+            continue
+        folder = Path(package["manifest_path"]).parent
+        for file in sorted(folder.iterdir()):
+            if file.name.lower() in {"license", "license-mit", "license-unicode"}:
+                grouped.setdefault(file.read_text(), []).append(f"{package['name']} {package['version']}")
+    # The fonts and icons inside both programs.
+    for file in sorted((ROOT / "assets").glob("LICENSE-*.txt")):
+        grouped.setdefault(file.read_text(), []).append(file.stem.split("-")[1])
+    notes = ["\n".join(names) + "\n\n" + text for text, names in grouped.items()]
+    return "\n\n".join(notes).encode()
+
+
+def executable(exe: Path, version: str, *, practice: bool = False) -> bytes:
+    binary = exe.read_bytes()
+    if len(binary) < 64:
+        raise SystemExit("Truncated executable")
+    pe = struct.unpack_from("<I", binary, 60)[0]
+    if (pe + 94 > len(binary) or binary[:2] != b"MZ" or binary[pe:pe+6] != b"PE\0\0\x64\x86"
+            or struct.unpack_from("<H", binary, pe+24)[0] != 0x20B
+            or struct.unpack_from("<H", binary, pe+24+68)[0] != 2
+            or b'level="asInvoker"' not in binary or b"PerMonitorV2" not in binary):
+        raise SystemExit("Expected a Windows x64 GUI binary with a per-user DPI-aware manifest")
+    manifest = (ROOT / "resources/panel.manifest").read_bytes()
+    if practice:
+        manifest = manifest.replace(b"LegionPanel", b"LegionPractice").replace(
+            b"Legion Panel", b"Legion Panel - Practicar"
+        )
+    identity = "practicar.exe" if practice else "legion-panel.exe"
+    if (manifest not in binary or f'version="{version}.0"'.encode() not in manifest
+            or (version + "\0").encode("utf-16le") not in binary
+            or (identity + "\0").encode("utf-16le") not in binary):
+        raise SystemExit(f"Unexpected version or application identity in {exe.name}")
+    # Both programs read the controller. Only the live panel may import the
+    # shell launcher and the global shortcut API. Inspect the final linked PE.
+    imports = {line.split()[-1] for line in output("llvm-objdump", "-p", str(exe)).splitlines()
+               if line.strip()}
+    live_apis = {"ShellExecuteW", "RegisterHotKey", "SHOpenFolderAndSelectItems", "UpdateLayeredWindow"}
+    if ("XInputGetState" not in imports or (practice and live_apis & imports)
+            or (not practice and not live_apis <= imports)):
+        raise SystemExit(f"Unexpected Windows imports in {exe.name}")
+    return binary
+
+
+def package(exe: Path) -> None:
+    version = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
+    guide = (ROOT / "LEEME.txt").read_bytes()
+    if not guide.startswith(f"LEGION PANEL {version} ".encode()):
+        raise SystemExit("Package version differs from the guide")
+    files = {
+        "legion-panel.exe": executable(exe, version),
+        "Practicar.exe": executable(exe.with_name("practicar.exe"), version, practice=True),
+        "LEEME.txt": guide,
+        "licenses/dependencies.txt": licenses(),
+    }
+    for name in ("verify-windows.ps1", "create-shortcut.ps1"):
+        files[f"scripts/{name}"] = (ROOT / "scripts" / name).read_bytes()
+    std = Path(output("rustc", "--print", "sysroot")) / "share/doc/rust/COPYRIGHT-library.html"
+    files["licenses/rust-library.html"] = std.read_bytes()
+    compiler = shutil.which("x86_64-w64-mingw32-clang")
+    if not compiler:
+        raise SystemExit("Package using the LLVM-MinGW toolchain from scripts/windows.sh")
+    llvm = Path(compiler).parent.parent
+    files["licenses/llvm-mingw.txt"] = (llvm / "LICENSE.TXT").read_bytes()
+    if not all(files.values()):
+        raise SystemExit("Missing package contents or license notices")
+    files["SHA256SUMS.txt"] = "".join(
+        f"{sha256(data).hexdigest()}  {name}\n" for name, data in sorted(files.items())
+    ).encode()
+    OUT.mkdir(exist_ok=True)
+    name = f"Legion-Panel-{version}-win-x64"
+    archive = OUT / (name + ".zip")
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for path, data in files.items():
+            z.writestr(f"{name}/{path}", data)
+    with zipfile.ZipFile(archive) as z:
+        if z.testzip() is not None:
+            raise SystemExit("ZIP validation failed")
+        for path, data in files.items():
+            if z.read(f"{name}/{path}") != data:
+                raise SystemExit("Unexpected ZIP entry " + path)
+    digest = sha256(archive.read_bytes()).hexdigest()
+    archive.with_suffix(".zip.sha256").write_text(f"{digest}  {archive.name}\n")
+    print(f"{archive} ({archive.stat().st_size} bytes)\n{digest}")
+
+
+if __name__ == "__main__":
+    package(Path(sys.argv[1]))
