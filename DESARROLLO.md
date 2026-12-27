@@ -1,0 +1,117 @@
+# Desarrollo y pruebas de Legion Panel
+
+[Volver al proyecto](README.md) · [Guía de uso](LEEME.txt) · [Bandeja experimental](BANDEJA.md)
+
+La interfaz está escrita en Rust. El mismo código calcula el diseño, dibuja cada pantalla y determina sus zonas táctiles en la aplicación, la demo y las pruebas. Windows se encarga de las ventanas, el audio, las miniaturas en vivo y los controles nativos.
+
+## Estado de 0.13.0
+
+| Comprobación | Resultado antes de publicar |
+|---|---|
+| Rust 1.100.1 en Apple Silicon | 305 pruebas superadas, incluidas las dos mediciones de dibujo |
+| Recorridos de integración | 17 incluidos en las 305 pruebas |
+| Formato y Clippy | Correctos para el anfitrión y el destino Windows x64, con advertencias tratadas como errores |
+| Compilación cruzada | 8 ejecutables de prueba generados para Windows. Falta ejecutarlos allí |
+| ZIP principal | 9 archivos verificados con el manifiesto, incluidos 3 ejecutables |
+| ZIP de bandeja | 5 archivos verificados con el manifiesto, incluido 1 ejecutable |
+| Demostración | 4.669 fotogramas de vídeo H.264 a 1920 × 1200 y 60 fps, sin pista de audio |
+
+Las pruebas del Mac cubren navegación, almacenamiento y representación de la interfaz, además de lógica de audio, entrada, dictado y recuperación con datos controlados. El vídeo simula las respuestas del sistema. Ni la compilación ni la simulación confirman la latencia táctil, el reconocimiento de voz o la recuperación real en Windows.
+
+## Compilación
+
+En macOS con Apple Silicon se utilizan Rust estable con rustup, rustfmt, Clippy, Python 3.12 y LLVM-MinGW. Desde la raíz del proyecto, la primera ejecución prepara el destino, verifica el archivo del compilador, descarga las versiones fijadas por Cargo y ejecuta el proceso completo.
+
+```sh
+./scripts/windows.sh --prepare
+```
+
+En las siguientes ejecuciones basta con `./scripts/windows.sh`. El script compila para `x86_64-pc-windows-gnullvm` con `target-cpu=x86-64-v3`. Los programas se ejecutan sin elevar permisos. El empaquetado excluye las rutas de compilación del usuario y fija las marcas de tiempo de los ZIP.
+
+- [windows.sh](scripts/windows.sh) comprueba formato, pruebas y Clippy. Compila las pruebas para Windows sin ejecutarlas y genera los cinco binarios de producción.
+- [package.py](scripts/package.py) comprueba la arquitectura PE, el subsistema, las versiones, los iconos en diez tamaños, las API importadas y los manifiestos. Genera dos distribuciones en `dist`. Cada una tiene su suma SHA-256 externa y una lista de comprobación interna. `Laboratorio.exe` queda fuera de ambas.
+- [verify-windows.ps1](scripts/verify-windows.ps1) comprueba la distribución principal una vez extraída. Es opcional y no modifica la política de ejecución. [create-shortcut.ps1](scripts/create-shortcut.ps1) solo se utiliza si se desea crear o retirar un acceso directo.
+
+Para ejecutar las pruebas portátiles, incluidas las dos mediciones de dibujo, usa el primer comando. El segundo mide la composición a 2560 × 1600 con optimizaciones. Los tiempos dependen del equipo.
+
+```sh
+cargo test --locked --all-targets -- --include-ignored
+cargo test --release --locked --lib -- --ignored --nocapture time_to_draw
+```
+
+En Windows x64, la ruta de desarrollo con Visual Studio, el SDK de Windows y `rc.exe` en el PATH queda pendiente de validación. En un equipo de prueba, sin elevar permisos y con Cometa cerrada, usa `cargo test --locked --all-targets` y `cargo build --locked --release`. No actives las pruebas ignoradas en bloque en Windows. Algunas consultan dispositivos reales.
+
+## Imágenes y vídeo
+
+El [ejemplo de vista previa](examples/preview.rs) funciona en el Mac con FFmpeg en el PATH. Las dos modalidades siguientes crean sus propios datos, iconos y paisajes. No necesitan una grabación de pantalla, un dispositivo de audio ni una biblioteca de aplicaciones real.
+
+```sh
+cargo run --locked --release --example preview -- --gallery target/gallery
+cargo run --locked --release --example preview -- --demo target/demo
+```
+
+La galería incluye el teclado sin mando, la posición vertical, el alto contraste, los símbolos y la revisión de frases largas. El vídeo recorre las transiciones de la interfaz. Para la portada se convirtieron las imágenes a WebP y se extrajo una secuencia corta de búsqueda. El icono del proyecto se genera a partir del mismo [dibujo](resources/mark.rs) que el de Windows.
+
+## Dónde está cada función
+
+| Función | Código y comportamiento |
+|---|---|
+| Entrada | [input.rs](src/input.rs) convierte cuatro ranuras XInput en acciones. Exige reposo al conectar, cancela combinaciones y confirma al soltar A o B. [practice.rs](src/practice.rs) permite comprobar el mando y las zonas de toque. |
+| Interfaz | [layout.rs](src/layout.rs) calcula la geometría. [ui.rs](src/ui.rs) genera caras, zonas de interacción y nombres accesibles. [stage.rs](src/stage.rs) anima por tiempo y repinta las regiones que cambian. [view.rs](src/platform/view.rs) muestra la composición y las miniaturas de Windows. |
+| Inicio y barra | [home.rs](src/home.rs) dibuja los temas y favoritos. [dock.rs](src/dock.rs) adapta la barra al espacio y a los seis accesos opcionales. [El adaptador de Windows](src/platform/dock.rs) negocia una [AppBar](https://learn.microsoft.com/en-us/windows/win32/shell/application-desktop-toolbars) y vuelve al modo flotante si la reserva no se refleja en el área de trabajo. |
+| Biblioteca | [library.rs](src/library.rs) guarda el orden, la vista y las aplicaciones ocultas por identidad. [launch.rs](src/launch.rs) resuelve las entradas de Inicio. [icons.rs](src/platform/icons.rs) intenta obtener la imagen de Windows y usa un símbolo si no está disponible. |
+| Archivos | [files.rs](src/files.rs) consulta solo la carpeta elegida y omite rutas de red, puntos de reanálisis y entradas ocultas o de sistema. [file_ops.rs](src/file_ops.rs) vuelve a comprobar el destino y rechaza sobrescrituras. El límite es de 2.048 elementos y 24 niveles. Una copia interrumpida puede dejar una carpeta de copia incompleta. |
+| Sonido | [mixer.rs](src/mixer.rs) lee las sesiones de la salida multimedia. Comprueba el dispositivo, el proceso y el [identificador de instancia de audio](https://learn.microsoft.com/en-us/windows/win32/api/audiopolicy/nf-audiopolicy-iaudiosessioncontrol2-getsessioninstanceidentifier) antes de aplicar cambios. La lista se actualiza a petición para que una fila no cambie de aplicación bajo el dedo. |
+| Bandeja | [area.rs](src/area.rs) usa los controles accesibles que ofrece Explorer. [Bandeja.exe](BANDEJA.md) prueba por separado la recepción de iconos en un escritorio Win32 temporal, sin cambiar al usuario de escritorio. |
+
+### Teclado y dictado
+
+El [estado del teclado](src/keyboard.rs) y las [teclas visibles](src/keyboard_ui.rs) son comunes a los dos modos. Dentro del panel hay un campo editable. La [ventana flotante](src/platform/floating.rs) se abre sin tomar el foco y no conserva una copia del texto del destino.
+
+- La ventana utiliza [GUITHREADINFO](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-guithreadinfo) para identificar el control y, cuando existe, el rectángulo del cursor de texto. Elige un borde al abrirse y respeta los cambios manuales.
+- Antes de [SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput), comprueba la sesión, ventana, proceso, hilo, control y modificadores. Una escritura parcial no se reintenta. Windows puede cambiar el foco entre la comprobación y el envío. Los controles de contraseña clásicos se rechazan, pero una vista web puede alojar varios campos en un solo control. Evita cualquier dato sensible.
+- El [dictado](src/platform/voice.rs) solicita un reconocedor privado SAPI solo al pulsar el micrófono. Da preferencia al español de España, utiliza la [entrada de audio](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ee413281%28v%3Dvs.85%29) predeterminada y activa [una gramática de dictado](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ee413306%28v%3Dvs.85%29). Un intento dispone de 15 segundos, incluida la preparación. El motor y el acceso al micrófono dependen de la instalación de Windows.
+- El resultado requiere una confirmación aparte. Se descartan los controles, caracteres invisibles incompatibles y glifos que no se pueden mostrar en la revisión. El límite es de 32 caracteres en búsquedas y 120 en nombres y aplicaciones externas. Las frases tardías o canceladas no se insertan.
+- El teclado no lee ni escribe en el portapapeles. La aplicación no guarda el audio ni un historial del dictado. La aplicación de destino sí recibe el texto que confirmes. Las preferencias se guardan en `%LOCALAPPDATA%\LegionPanel`, en `appearance.txt`, `favorites.txt` y `library.txt`.
+
+## Prueba interactiva pendiente
+
+Usa una sesión local desbloqueada, con Explorer y las protecciones de Windows activos. Cierra Cometa antes de abrir cualquier programa del paquete. Usa solo contenido de prueba.
+
+1. **Entrada.** En Práctica verifica sticks, gatillos, cruceta y tacto. Prueba la orientación vertical, el alto contraste y las animaciones reducidas. Comprueba que tocar y soltar fuera de una tecla no la activa.
+2. **Panel.** Abre Biblioteca, busca «música», borra y deshaz. En una carpeta de prueba dicta un nombre, descártalo y repite. La carpeta debe aparecer solo tras la confirmación final.
+3. **Flotante.** Abre un documento en blanco, acerca el cursor a la parte inferior y pulsa Ctrl + Mayús + F8. Prueba «¡Qué día!» y mueve el teclado. Durante una segunda frase cambia de ventana. Comprueba que el resultado se descarta y que la nueva ventana queda intacta.
+4. **Voz.** Comprueba permisos denegados, falta de motor, silencio y cancelación. Prueba también el botón de teclado de Windows. Ningún fallo debe dejar un micrófono activo ni pulsar Intro.
+5. **Sonido.** Con dos aplicaciones reproduciendo, cambia el volumen de una y silencia la otra. Verifica los niveles en Windows. Cambia la salida y actualiza la lista. Ninguna acción pendiente debería aplicarse a una sesión nueva.
+6. **Barra.** Activa y desactiva los accesos, comprueba los iconos reales, maximiza una ventana y verifica el espacio útil al reservar, plegar y salir. Repite al bloquear y desbloquear la sesión.
+7. **Escritorio.** Verifica la salida normal y la de emergencia con Explorer activo. Evalúa el diagnóstico antes y después y comprueba también Inicio y el Explorador de archivos.
+
+## Recuperación
+
+El [supervisor](src/recovery.rs) registra Ctrl + Mayús + F11 antes de iniciar el ensayo. Vigila al panel y, si un cierre solicitado no progresa, intenta minimizar sus ventanas. El [diagnóstico](src/rescue.rs) comprueba la identidad y la respuesta del escritorio y la barra. Si ambos faltan, el modo de rescate puede solicitar un único inicio de Explorer. El programa no configura el inicio de sesión.
+
+Esta comprobación es de solo lectura y devuelve un código de salida.
+
+```powershell
+(Start-Process .\Escritorio.exe -ArgumentList "--comprobar" -Wait -PassThru).ExitCode
+```
+
+| Código | Significado |
+|---|---|
+| 0 | Explorer responde en el escritorio y en la barra |
+| 10 | Sesión o escritorio no disponibles para la comprobación |
+| 11 | Exclusión preventiva |
+| 12 | Faltan tanto el escritorio como la barra |
+| 13 | Identidad, estado parcial o respuesta sin verificar |
+| 14 / 15 | El supervisor no pudo iniciar el ensayo o confirmar el cierre del panel |
+| 64 | Argumentos no reconocidos |
+
+Si el escritorio no responde, intenta primero **Ctrl + Mayús + F11**. Como vía independiente, abre el Administrador de tareas con **Ctrl + Alt + Supr** y usa «Ejecutar nueva tarea» para abrir `explorer.exe` sin elevar permisos. Si Explorer se está recuperando, espera a que vuelva la barra.
+
+**La sustitución del escritorio de la cuenta sigue fuera de la versión publicada.** Antes de plantearla faltan pruebas en un entorno Windows separado con una cuenta de rescate independiente. Deben cubrir ausencia del ejecutable, caída, bloqueo, pérdida del supervisor, salida de emergencia y reversión del inicio de sesión tras reiniciar. Un código 0 por sí solo no demuestra que Inicio y Archivos funcionen. La [prueba de bandeja](BANDEJA.md) no cubre ese recorrido.
+
+## Referencias y avisos
+
+El [vídeo de Solis](https://x.com/solisapp1/status/2136934203098812480) y su [repositorio](https://github.com/canraenn9/solis) inspiraron la selección de módulos, la búsqueda desde la barra y el acceso al volumen por aplicación. [Smooth](https://github.com/fursonek/smooth) fue una referencia para las transiciones y la convivencia con Explorer. El diseño y la implementación del panel son independientes.
+
+Las fuentes e iconos incluidos tienen sus propios avisos de [Inter](assets/LICENSE-Inter-OFL.txt), [Lucide](assets/LICENSE-Lucide-ISC.txt) y [Phosphor](assets/LICENSE-Phosphor-MIT.txt). Los ZIP incluyen además los avisos de Cargo, la biblioteca estándar de Rust y LLVM-MinGW. La [documentación anterior a 0.13.0](https://github.com/josete734/legion-panel/blob/594fc72d1c2d27e1a98e5a4c1c1c2feb5814ba15/README.md) conserva el historial de investigación y pruebas de las versiones previas.
