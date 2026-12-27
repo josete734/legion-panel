@@ -398,7 +398,7 @@ impl State {
     }
 
     /// A batch that stopped after `done` items. What was done can be undone,
-    /// so neither the selection nor the rest of a move hides that.
+    /// so the rest of a move does not hide that.
     pub fn keep_partial(
         &mut self,
         operation: &crate::files::Operation,
@@ -409,7 +409,6 @@ impl State {
         if done == 0 {
             return;
         }
-        self.files.end_selection();
         self.work.undo = undo;
         if matches!(operation.kind(), crate::files::Operation::Move(_)) {
             self.work.transfer = None;

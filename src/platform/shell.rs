@@ -1184,6 +1184,11 @@ impl Shell {
             if self.exit {
                 let _ = job.receiver.recv_timeout(Duration::from_millis(500));
             } else {
+                // Its selection ends here: by the time it is told, the one on
+                // show may be another.
+                if matches!(operation.kind(), Operation::Trash(_)) {
+                    self.s.files.end_selection();
+                }
                 self.stopped = Some((operation, job));
             }
         }
@@ -1418,6 +1423,10 @@ impl Shell {
                     undo,
                     stop: Some(stop),
                 })) => {
+                    // It would hide that the rest can be undone.
+                    if stop.done > 0 {
+                        self.s.files.end_selection();
+                    }
                     self.s.keep_partial(&operation, undo, stop.done);
                     self.tell(&stop.notice);
                     self.read_folder((!name.is_empty()).then_some((name, 0)));
@@ -3948,6 +3957,47 @@ mod tests {
         assert_eq!(shell.s.files.title(), "Descargas");
     }
 
+    /// A change that hiding the panel leaves at work: its session is over.
+    fn late<T>() -> (mpsc::Sender<T>, Job<T>) {
+        let (sender, receiver) = mpsc::channel();
+        let job = Job {
+            receiver,
+            cancel: Arc::default(),
+            deadline: Deadline {
+                session: SESSION.id().wrapping_sub(1),
+                started: 0,
+            },
+            limit: Some(Deadline::TIMEOUT_MS),
+            beat: None,
+        };
+        (sender, job)
+    }
+
+    #[test]
+    fn a_deletion_cut_by_hiding_the_panel_takes_its_selection_with_it() {
+        for (cut, kept) in [
+            (Operation::Trash as fn(Item) -> Operation, false),
+            (Operation::Move, true),
+        ] {
+            let mut shell = Shell::new(std::ptr::null_mut(), false);
+            let entries = vec![shell.s.files.at(0).unwrap().clone()];
+            let partial = false;
+            assert!(shell.s.files.enter(0));
+            shell
+                .s
+                .files
+                .finish(Some(Listing { entries, partial }), None);
+            assert!(shell.s.files.select() && shell.s.files.toggle_mark(0));
+            let (_sender, job) = late();
+            let two = Operation::batch(vec![cut(any_item()); 2]).unwrap();
+            shell.change = Some((two, job));
+            shell.hide();
+            assert!(shell.stopped.is_some());
+            shell.s.file_tabs.resume(&mut shell.s.files);
+            assert_eq!(shell.s.files.selecting(), kept);
+        }
+    }
+
     #[test]
     fn a_batch_still_at_work_when_the_panel_reopens_is_told_later() {
         let two = || Operation::batch(vec![Operation::Move(any_item()); 2]).unwrap();
@@ -3965,18 +4015,7 @@ mod tests {
             (Err("No cabe."), "No cabe.", true),
         ] {
             let mut shell = Shell::new(std::ptr::null_mut(), false);
-            let (sender, receiver) = mpsc::channel();
-            let job = Job {
-                receiver,
-                cancel: Arc::default(),
-                // Hiding ends its session.
-                deadline: Deadline {
-                    session: SESSION.id().wrapping_sub(1),
-                    started: 0,
-                },
-                limit: Some(Deadline::TIMEOUT_MS),
-                beat: None,
-            };
+            let (sender, job) = late();
             let cancel = Arc::clone(&job.cancel);
             shell.s.work.transfer = Some(two());
             shell.change = Some((two(), job));

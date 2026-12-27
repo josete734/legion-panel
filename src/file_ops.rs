@@ -3382,13 +3382,12 @@ mod tests {
             s.nav.push(Page::Files);
             s.files = b;
             s.files.location = at;
-            // A move is pasted after choosing has ended; a deletion is not.
+            s.files.end_selection();
             if !trash {
-                s.files.end_selection();
                 s.work.transfer = Some(op.clone());
             }
             s.keep_partial(&op, change.undo, 2);
-            assert!(!s.files.selecting() && s.work.transfer.is_none());
+            assert!(s.work.transfer.is_none());
             let menu = s.file_actions(None).unwrap();
             assert!(menu.entries.contains(&Command::Undo), "{:?}", menu.entries);
         }
