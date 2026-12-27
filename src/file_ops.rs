@@ -936,9 +936,8 @@ impl Item {
     }
 
     /// Invoke only in response to an explicit confirmation. The argument is an
-    /// ordinary local file, with a fixed verb and no parameters. `choose` hands
-    /// it to the «Open with» dialog of Windows, which has no verb of its own
-    /// for the types that already have an application.
+    /// ordinary local file, with a fixed verb and no parameters. `choose` asks
+    /// Windows to ask with which application.
     #[cfg(windows)]
     pub fn open(&self, choose: bool, permitted: impl Fn() -> bool) -> bool {
         use std::ptr::{null, null_mut};
@@ -964,17 +963,10 @@ impl Item {
         let Some(path) = self.parent.shell_path(path) else {
             return false;
         };
-        let (target, argument) = if choose {
-            let Some(dialog) = os::chooser() else {
-                return false;
-            };
-            let mut quoted = std::ffi::OsString::from("\"");
-            quoted.push(&path);
-            quoted.push("\"");
-            (dialog, Some(os::wide(Path::new(&quoted))))
-        } else {
-            (os::wide(&path), None)
-        };
+        let target = os::wide(&path);
+        if choose {
+            return permitted() && bin::choose(target);
+        }
         // A program expects to start where it lives.
         let runs = matches!(self.opening(), Some(Opening::Program | Opening::Shortcut));
         let folder = path.parent().filter(|_| runs).map(os::wide);
@@ -988,7 +980,7 @@ impl Item {
                 null_mut(),
                 w!("open"),
                 target.as_ptr(),
-                argument.as_ref().map_or(null(), Vec::as_ptr),
+                null(),
                 folder.as_ref().map_or(null(), Vec::as_ptr),
                 SW_SHOWNORMAL,
             ) as isize
@@ -1622,17 +1614,6 @@ mod os {
         path.as_os_str().encode_wide().chain([0]).collect()
     }
 
-    /// Where the «Open with» dialog lives. Asked for in full, so that nothing
-    /// with the same name can take its place.
-    pub fn chooser() -> Option<Vec<u16>> {
-        use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
-        let mut folder = [0_u16; 260];
-        // SAFETY: the buffer and the length given for it are the same one.
-        let len = unsafe { GetSystemDirectoryW(folder.as_mut_ptr(), folder.len() as u32) };
-        let folder = folder.get(..len as usize).filter(|f| !f.is_empty())?;
-        Some([folder, &wide(Path::new(r"\OpenWith.exe"))].concat())
-    }
-
     pub fn identity(file: &fs::File) -> CopyResult<Identity> {
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
         // SAFETY: the live file handle and writable structure span this call.
@@ -1835,7 +1816,9 @@ mod bin {
         },
         core::{HRESULT, PCWSTR, Result as Shell},
     };
-    use windows_sys::Win32::Storage::FileSystem::*;
+    use windows_sys::Win32::{
+        Storage::FileSystem::*, UI::WindowsAndMessaging::GetForegroundWindow,
+    };
 
     struct Apartment;
     impl Drop for Apartment {
@@ -1844,6 +1827,7 @@ mod bin {
             unsafe { CoUninitialize() };
         }
     }
+            Foundation::ERROR_CANCELLED,
 
     /// Runs `step` with the transfer of the folder that holds the object, and
     /// returns a handle that keeps pointing at that object wherever it went.
@@ -1925,6 +1909,50 @@ mod bin {
     /// Fails if the name is taken. It never replaces or merges anything.
     pub fn restore(path: &Path, expected: &Stamp, target: &Path) -> CopyResult<()> {
         let folder = os::wide(target.parent().ok_or(INVALID)?);
+    /// The «Open with» dialog of Windows, which opens the file with what is
+    /// chosen there. The call only comes back once it is closed, so it waits in
+    /// a thread of its own. Says whether the dialog came out.
+    pub fn choose(name: Vec<u16>) -> bool {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        let (tell, answer) = channel();
+        let ask = move || {
+            // SAFETY: the name is NUL-terminated and outlives the call, and the
+            // guard balances the apartment of this thread.
+            let asked = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+                .ok()
+                .map(|()| Apartment)
+                .and_then(|_apartment| unsafe {
+                    let file = OPENASINFO {
+                        pcszFile: PCWSTR(name.as_ptr()),
+                        oaifInFlags: OAIF_EXEC,
+                        ..Default::default()
+                    };
+                    SHOpenWithDialog(None, &file)
+                });
+            // Closing it without choosing is an answer too.
+            let closed = |e: windows::core::Error| e.code() == ERROR_CANCELLED.to_hresult();
+            let _ = tell.send(asked.map_or_else(closed, |()| true));
+        };
+        // SAFETY: only asks which window is in front.
+        let front = || unsafe { GetForegroundWindow() };
+        let before = front();
+        let thread = std::thread::Builder::new().name("open-with".into());
+        if thread.spawn(ask).is_err() {
+            return false;
+        }
+        // Whoever asks stays in front until the dialog is: it is only allowed
+        // to take the focus while they have it.
+        for _ in 0..80 {
+            match answer.recv_timeout(Duration::from_millis(25)) {
+                Ok(done) => return done,
+                Err(RecvTimeoutError::Disconnected) => return false,
+                Err(RecvTimeoutError::Timeout) if front() != before => break,
+                Err(RecvTimeoutError::Timeout) => (),
+            }
+        }
+        true
+    }
+
         let name = os::wide(Path::new(target.file_name().ok_or(INVALID)?));
         // SAFETY: both strings are NUL-terminated and outlive the call.
         let (_object, sent) = transfer(path, expected, |source, item| unsafe {
@@ -2628,15 +2656,6 @@ mod tests {
         ] {
             assert_eq!(opens(true, target, "").is_some(), allowed, "{target}");
         }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_has_its_open_with_dialog_where_it_is_looked_for() {
-        let mut dialog = os::chooser().unwrap();
-        assert_eq!(dialog.pop(), Some(0));
-        let dialog = PathBuf::from(String::from_utf16(&dialog).unwrap());
-        assert!(dialog.is_absolute() && dialog.is_file(), "{dialog:?}");
     }
 
     #[cfg(windows)]
