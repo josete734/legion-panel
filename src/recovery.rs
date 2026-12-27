@@ -96,8 +96,8 @@ fn supervise(
 mod windows {
     use super::*;
     use legion_panel::rescue::windows::{
-        FAILURE, PANEL_CLASS as CLASS, active_desktop, inspect, recovery_permitted, responsive,
-        restore,
+        FAILURE, PANEL_CLASS as CLASS, TrayStop, active_desktop, inspect, recovery_permitted,
+        responsive, restore, supervisor_ready,
     };
     use std::{
         os::windows::io::AsRawHandle,
@@ -170,6 +170,30 @@ mod windows {
         surfaces(pid).find_map(|(hwnd, kind)| (kind == Surface::Panel).then_some(hwnd))
     }
 
+    /// The base overlay is normally hidden. A surviving overlay alone
+    /// must not mask a lost desktop. The strip may pause or be recreated.
+    fn healthy(pid: u32) -> bool {
+        let mut main = None;
+        let mut home = None;
+        for (hwnd, kind) in surfaces(pid) {
+            let slot = match kind {
+                Surface::Panel => &mut main,
+                Surface::Home => &mut home,
+                Surface::Strip => continue,
+            };
+            if slot.replace(hwnd).is_some() {
+                return false;
+            }
+        }
+        let (Some(main), Some(home)) = (main, home) else {
+            return false;
+        };
+        responsive(main as isize)
+            && responsive(home as isize)
+            && surface(pid, main) == Some(Surface::Panel)
+            && surface(pid, home) == Some(Surface::Home)
+    }
+
     fn visible_surfaces(child: &Child) -> impl Iterator<Item = HWND> {
         let pid = child.id();
         surfaces(pid).filter_map(move |(hwnd, kind)| unsafe {
@@ -195,7 +219,7 @@ mod windows {
                 // Check the deadline even with a continuously busy queue.
                 let now = Instant::now();
                 if now >= next {
-                    if panel(child.id()).is_some_and(|hwnd| responsive(hwnd as isize)) {
+                    if healthy(child.id()) {
                         responsive_at = Instant::now();
                     } else if responsive_at.elapsed() >= timeout {
                         break;
@@ -303,7 +327,7 @@ mod windows {
             }
             return report;
         }
-        if !active_desktop() {
+        if !supervisor_ready() {
             return Report::Unavailable;
         }
         if !legion_panel::desktop::allowed() {
@@ -328,10 +352,13 @@ mod windows {
                 VK_F11 as u32,
             ) != 0
         };
+        use legion_panel::shell_policy::{Policy, configuration};
+        let alternative = configuration() == Policy::Package;
+        let release = alternative.then(TrayStop::create).flatten();
         let mut finished = None;
         let result = supervise(
             || {
-                if !registered || !recovery_permitted() {
+                if !registered || (alternative && release.is_none()) || !recovery_permitted() {
                     return Err(io::ErrorKind::PermissionDenied.into());
                 }
                 Command::new(std::env::current_exe()?.with_file_name("legion-panel.exe"))
@@ -339,7 +366,18 @@ mod windows {
                     .arg(std::process::id().to_string())
                     .spawn()
             },
-            |child| finished = Some(wait(child)),
+            |child| {
+                let exited = wait(child);
+                if !exited && let Some(event) = &release {
+                    event.release(child);
+                }
+                finished = Some(exited);
+                // Do not mistake a locked session for a verified recovery.
+                // This only waits in a real, explicitly configured replacement.
+                if !active_desktop() {
+                    supervisor_ready();
+                }
+            },
             || {
                 if recovery_permitted() {
                     inspect()
@@ -398,7 +436,11 @@ mod windows {
                     let instance = GetModuleHandleW(null());
                     // The base window is created last as a readiness signal.
                     let windows = [
-                        w!("LegionPanel.Home.v1"),
+                        if scenario == "missing-home" {
+                            w!("LegionPanel.Home.v1.extra")
+                        } else {
+                            w!("LegionPanel.Home.v1")
+                        },
                         w!("LegionPanel.Strip.v1"),
                         w!("LegionPanel.Window.v1.extra"),
                         CLASS,
@@ -496,6 +538,27 @@ mod windows {
             }
             assert!(panel(std::process::id()).is_none());
             child
+        }
+
+        #[test]
+        fn a_live_overlay_cannot_cover_up_a_lost_home_window() {
+            let _guard = FIXTURE.lock().unwrap();
+            let mut child = fixture("missing-home");
+            let mut foreign = fixture("live");
+            assert!(responsive(panel(child.id()).unwrap() as isize));
+            assert!(!healthy(child.id()));
+            assert!(healthy(foreign.id()));
+            let start = Instant::now();
+            assert!(monitor(
+                &mut child,
+                Duration::from_millis(40),
+                Duration::from_millis(160)
+            ));
+            assert!(child.wait().unwrap().success());
+            assert!(start.elapsed() < Duration::from_secs(4));
+            assert!(healthy(foreign.id()));
+            assert!(request_exit(&foreign, 2000));
+            assert!(foreign.wait().unwrap().success());
         }
 
         #[test]

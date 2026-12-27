@@ -36,6 +36,9 @@ pub const FIND: usize = 18;
 pub const FILES: usize = 19;
 /// The three ranges below add the position of the item on the screen.
 pub const CARD: usize = 20;
+// Reserved above the largest page of cards, below the stepper controls.
+pub const PASTE_HERE: usize = 38;
+pub const FILE_TAB: usize = 39;
 pub const LESS: usize = 40;
 pub const MORE: usize = 60;
 pub const LIMIT: usize = crate::keyboard::LIMIT;
@@ -257,8 +260,10 @@ impl Palette {
 pub struct State {
     pub nav: Nav,
     pub files: crate::files::Browser,
+    pub file_tabs: crate::files::Tabs,
     pub work: Tasks,
     pub rehearsal: bool,
+    pub report: crate::shell_policy::Report,
     pub windows: Vec<Window>,
     /// In the order of `windows`. May be shorter while icons load.
     pub looks: Vec<Look>,
@@ -292,6 +297,7 @@ pub struct State {
     pub online: bool,
     pub tray: crate::tray::Details,
     pub area: crate::area::Listing,
+    pub own_tray: bool,
     pub mixer: crate::mixer::Listing,
     pub pad: Pad,
     pub prefs: Preferences,
@@ -303,6 +309,64 @@ impl State {
     /// An empty destination has no row for A or a tap to select. Offer
     /// exactly one action there, leading to the normal confirmation.
     pub fn paste_in_empty_folder(&self) -> Option<&crate::files::Operation> {
+        if !self.files.list.entries.is_empty() {
+            return None;
+        }
+        self.paste_here()
+    }
+
+    pub fn can_switch_files(&self) -> bool {
+        self.nav.page() == Page::Files
+            && !self.typing
+            && self.board.is_none()
+            && !self.work.busy
+            && !self.files.loading
+    }
+
+    fn preview_index(&self) -> Option<usize> {
+        if let Some(crate::tasks::Target::Entry(_, at)) = self.work.menu.as_ref().map(|m| &m.target)
+        {
+            return Some(*at);
+        }
+        None
+    }
+
+    pub fn preview_neighbours(&self) -> [Option<usize>; 2] {
+        if self.nav.page() != Page::Preview || self.work.busy {
+            return [None; 2];
+        }
+        self.preview_index()
+            .map_or([None; 2], |at| self.files.preview_neighbours(at))
+    }
+
+    pub fn file_actions(&self, index: Option<usize>) -> Option<crate::tasks::Menu> {
+        if self.nav.page() != Page::Files || self.work.busy || self.typing {
+            return None;
+        }
+        let mut menu = crate::tasks::Menu::files(&self.files, index, self.work.transfer.is_some())?;
+        if self.paste_here().is_none() {
+            menu.entries.retain(|entry| *entry != Task::Paste);
+        }
+        if self.work.transfer.is_none()
+            && self
+                .work
+                .undo
+                .as_ref()
+                .is_some_and(|ticket| ticket.applies_to(&self.files.location))
+        {
+            // The pad opens the row menu when a folder isn't empty.
+            // Keep the first action on the row about the row itself.
+            menu.entries
+                .insert(usize::from(index.is_some()), Task::Undo);
+        }
+        Some(if self.rehearsal {
+            menu.internal_only()
+        } else {
+            menu
+        })
+    }
+
+    pub fn paste_here(&self) -> Option<&crate::files::Operation> {
         use crate::files::Operation;
         let op = self.work.transfer.as_ref()?;
         let files = &self.files;
@@ -315,7 +379,6 @@ impl State {
             || files.failed
             || files.list.partial
             || !files.query.is_empty()
-            || !files.list.entries.is_empty()
         {
             return None;
         }
@@ -334,10 +397,10 @@ impl State {
             Page::Files if self.paste_in_empty_folder().is_some() => 1,
             Page::Files => self.files.count(),
             Page::Actions => self.work.menu.as_ref().map_or(0, |m| m.entries.len()),
-            Page::Name => 1,
+            Page::Name | Page::Preview => 1,
             Page::Confirm => {
                 if self.work.busy {
-                    0
+                    usize::from(self.work.can_cancel_copy())
                 } else {
                     2
                 }
@@ -350,11 +413,13 @@ impl State {
             // Without a song only the volume row is left.
             Page::Music if self.song.is_none() => VOLUME_ROW,
             Page::Music => MUSIC,
-            Page::Controls => CONTROLS - usize::from(self.rehearsal),
+            Page::Controls => CONTROLS,
+            Page::DesktopStatus => 1,
             Page::Tray => crate::panel::TRAY,
             Page::Mixer => self.mixer.count(),
             Page::TrayIcons => match &self.area {
                 crate::area::Listing::Ready(entries) => entries.len().max(1),
+                crate::area::Listing::Native(entries, _) => entries.len().max(1),
                 crate::area::Listing::Loading => 0,
                 _ => 1,
             },
@@ -832,7 +897,8 @@ pub fn frame(s: &State, w: i32, h: i32) -> Frame {
     let start = match s.nav.page() {
         Page::Library if s.nav.grid() => 1 + s.nav.start() * 2,
         Page::Library => s.nav.start() * 2,
-        Page::Files => s.files.scene_index(s.nav.start()),
+        Page::Files => s.file_tabs.scene(&s.files, s.nav.start()),
+        Page::Preview => s.preview_index().unwrap_or_default(),
         // Loading has no actions. Give results a separate scene so the
         // incoming buttons stay inert until their labels become readable.
         Page::TrayIcons if s.area == crate::area::Listing::Loading => 0,
@@ -1032,6 +1098,36 @@ impl<'a> Pen<'a> {
 
     /// Returns how far to the left they reach.
     fn arrows(&mut self, s: &State, right: f32, cy: f32) -> f32 {
+        if s.nav.page() == Page::Preview {
+            let [previous, next] = s.preview_neighbours();
+            if previous.is_none() && next.is_none() {
+                return right;
+            }
+            // Both slots keep their positions at either end of the sequence.
+            let mut x = right - self.px(0.38);
+            for (slot, id, glyph, label) in [
+                (
+                    next,
+                    NEXT_PAGE,
+                    icons::CHEVRON_RIGHT,
+                    "Vista previa siguiente",
+                ),
+                (
+                    previous,
+                    PREV_PAGE,
+                    icons::CHEVRON_LEFT,
+                    "Vista previa anterior",
+                ),
+            ] {
+                if slot.is_some() && !matches!(s.work.preview, crate::files::Preview::Loading) {
+                    self.round_button(id, glyph, x, cy, label);
+                } else {
+                    self.icon(glyph, 0.36, x, cy, self.p.dim);
+                }
+                x -= self.px(0.94);
+            }
+            return x + self.px(0.38);
+        }
         let per_page = s.nav.per_page();
         let pages = s.items().div_ceil(per_page);
         if pages < 2 {
@@ -1493,6 +1589,87 @@ impl<'a> Pen<'a> {
         self.legend(s, y)
     }
 
+    /// The two slots keep their positions when the user changes sides.
+    /// Use a filled selection and an icon, not color alone, in high contrast.
+    fn folder_tabs(&mut self, s: &State) -> f32 {
+        let y = self.px(1.09);
+        let pad = self.px(PAD);
+        let h = self.px(0.73);
+        let band = Shape::new(pad, y, self.w - 2. * pad, h, self.px(0.24));
+        self.plate(band, self.p.inner);
+        let active = if s.files.home() {
+            "Carpetas".into()
+        } else {
+            s.files.title()
+        };
+        let other = s.file_tabs.other_title();
+        let other_label = other.as_deref().unwrap_or(if s.work.transfer.is_some() {
+            "Elegir destino"
+        } else {
+            "Otra carpeta"
+        });
+        let cy = y + h / 2.;
+        let w = (band.w / 2.).floor();
+        for right in [false, true] {
+            let current = right == s.file_tabs.second();
+            let x = pad + if right { w } else { 0. };
+            let (glyph, name, ink, accent) = if current {
+                let d = self.px(0.045);
+                let face = Shape::new(x + d, y + d, w - 2. * d, h - 2. * d, self.px(0.2));
+                self.plate(
+                    face,
+                    if self.p.high {
+                        self.p.blue
+                    } else {
+                        self.p.button
+                    },
+                );
+                let (ink, accent) = if self.p.high {
+                    (self.p.on_blue, self.p.on_blue)
+                } else {
+                    (self.p.text, self.p.blue)
+                };
+                (icons::FOLDER, active.as_str(), ink, accent)
+            } else {
+                if s.can_switch_files() {
+                    self.target(
+                        FILE_TAB,
+                        Shape::new(x, y, w, h, band.r),
+                        format!(
+                            "Cambiar a la pestaña {} · {other_label}",
+                            if right { 2 } else { 1 }
+                        ),
+                    );
+                }
+                (
+                    if other.is_some() {
+                        icons::FOLDER
+                    } else {
+                        icons::PLUS
+                    },
+                    other_label,
+                    self.p.dim,
+                    self.p.dim,
+                )
+            };
+            let label = file_label(name, self.u * 0.265, w - self.px(0.82));
+            let left = x
+                + ((w - measure(Medium, self.u * 0.265, &label) - self.px(0.44)) / 2.)
+                    .max(self.px(0.13));
+            self.icon(glyph, 0.29, left + self.px(0.145), cy, accent);
+            self.text(
+                Medium,
+                0.265,
+                left + self.px(0.44),
+                cy,
+                w - self.px(0.58),
+                ink,
+                &label,
+            );
+        }
+        y + h + self.px(0.10)
+    }
+
     fn files(&mut self, s: &State) -> f32 {
         let files = &s.files;
         let transfer = s.work.transfer_label();
@@ -1506,7 +1683,7 @@ impl<'a> Pen<'a> {
             let refresh = [(EXTRA, icons::REFRESH_CW, "Actualizar unidades")];
             self.header(
                 s,
-                &files.title(),
+                "Archivos",
                 &files.subtitle(),
                 if files.loading { &[] } else { &refresh },
             )
@@ -1537,8 +1714,15 @@ impl<'a> Pen<'a> {
             } else {
                 1
             };
-            self.header(s, &files.title(), &files.subtitle(), &buttons[..n])
+            let summary = files.subtitle();
+            self.header(
+                s,
+                "Archivos",
+                if files.home() { "" } else { &summary },
+                &buttons[..n],
+            )
         };
+        let y = if s.typing { y } else { self.folder_tabs(s) };
         let start = s.nav.start();
         let items =
             (start..s.items().min(start + Page::Files.per_page())).filter_map(|i| files.at(i));
@@ -1548,7 +1732,7 @@ impl<'a> Pen<'a> {
                 icons::SEARCH,
                 "Sin coincidencias",
                 if files.list.partial {
-                    "Lista parcial. Busca también en el Explorador."
+                    "La búsqueda solo incluye los elementos visibles."
                 } else {
                     "Prueba con menos letras o borra la búsqueda."
                 },
@@ -1608,7 +1792,7 @@ impl<'a> Pen<'a> {
             } else if files.list.partial {
                 (
                     "Lista incompleta",
-                    "Abre esta carpeta en el Explorador para ver el resto.",
+                    "Hay elementos que no se han podido leer.",
                 )
             } else {
                 (
@@ -1627,10 +1811,10 @@ impl<'a> Pen<'a> {
                 .collect::<Vec<_>>();
             let end = self.list(y, 0, &rows);
             let pad = self.px(PAD);
-            let h = self.px(ROW);
+            let h = self.px(0.78);
             let drives = Shape::new(
                 pad,
-                end + self.px(0.14),
+                end + self.px(0.08),
                 self.w - 2. * pad,
                 h,
                 self.px(ROUND),
@@ -1705,7 +1889,7 @@ impl<'a> Pen<'a> {
                     } else if let Some(text) = transfer.as_deref() {
                         text
                     } else if files.list.partial {
-                        "Lista parcial · Ver el resto en el Explorador"
+                        "Lista parcial · Solo elementos disponibles"
                     } else {
                         &trail
                     };
@@ -1714,8 +1898,25 @@ impl<'a> Pen<'a> {
                     let width = measure(Semi, self.u * 0.245, label) + self.px(0.64);
                     let cx = self.w - x - width;
                     let cy = y + self.px(0.37);
-                    let room = cx - x - self.px(0.10);
-                    if note == trail {
+                    let mut room = cx - x - self.px(0.10);
+                    if let Some(pending) = transfer.as_deref()
+                        && s.paste_here().is_some()
+                    {
+                        let paste = "Pegar aquí";
+                        let w = measure(Semi, self.u * 0.245, paste) + self.px(0.44);
+                        let left = cx - w - self.px(0.08);
+                        let button =
+                            Shape::new(left, y + self.px(0.025), w, self.px(0.69), self.px(0.22));
+                        self.plate(button, self.p.blue);
+                        self.middle(Semi, 0.245, left + w / 2., cy, w, self.p.on_blue, paste);
+                        self.target(
+                            PASTE_HERE,
+                            button,
+                            format!("Pegar aquí · {pending} · Revisar en {}", files.trail()),
+                        );
+                        room = left - x - self.px(0.12);
+                    }
+                    if note == trail || transfer.is_some() {
                         let path = file_label(note, self.u * 0.235, room);
                         self.c
                             .text(Medium, self.u * 0.235, x, cy, self.p.dim, &path);
@@ -1968,7 +2169,12 @@ impl<'a> Pen<'a> {
                 let (label, glyph) = cmd.label();
                 let color = match cmd {
                     Task::Close => self.p.red,
-                    Task::Paste | Task::NewFolder | Task::Open | Task::Activate => self.p.blue,
+                    Task::Paste
+                    | Task::NewFolder
+                    | Task::NewText
+                    | Task::Undo
+                    | Task::Open
+                    | Task::Activate => self.p.blue,
                     _ => self.p.text,
                 };
                 Row {
@@ -1982,10 +2188,134 @@ impl<'a> Pen<'a> {
         self.legend(s, y)
     }
 
+    fn preview(&mut self, s: &State) -> f32 {
+        use crate::{files::Preview, tasks::Target};
+        let Some(Target::Entry(item, _)) = s.work.menu.as_ref().map(|m| &m.target) else {
+            return self.header(s, "Información", "", &[]);
+        };
+        let details = item.details();
+        let (heading, note) = match &s.work.preview {
+            Preview::Photo { width, height, .. } => ("Vista previa", format!("{width} × {height}")),
+            Preview::Text(_) => ("Primeras líneas", details[0].1.clone()),
+            Preview::Loading => ("Vista previa", details[0].1.clone()),
+            _ => ("Información", String::new()),
+        };
+        let y = self.header(s, heading, &note, &[]);
+        let pad = self.px(PAD);
+        let well = Shape::new(pad, y, self.w - 2. * pad, self.px(4.64), self.px(ROUND));
+        self.plate(well, self.p.inner);
+        let width = well.w - 2. * pad;
+        let left = well.x + pad;
+        let mid = y + well.h * 0.5;
+        let center = self.w * 0.5;
+        match &s.work.preview {
+            Preview::Photo { image, .. } => {
+                let scale = (well.w / image.w as f32).min(well.h / image.h as f32);
+                let (w, h) = (image.w as f32 * scale, image.h as f32 * scale);
+                self.c.image(
+                    image,
+                    Shape::new(
+                        center - w * 0.5,
+                        mid - h * 0.5,
+                        w,
+                        h,
+                        self.px(0.20).min(w.min(h) * 0.5),
+                    ),
+                );
+            }
+            Preview::Text(text) if !text.trim().is_empty() => {
+                let lines = crate::canvas::excerpt_lines(self.u * 0.28, text, width, 10);
+                for (row, part) in lines.iter().enumerate() {
+                    self.text(
+                        Medium,
+                        0.28,
+                        left,
+                        y + self.px(0.48 + 0.40 * row as f32),
+                        width,
+                        self.p.text,
+                        part,
+                    );
+                }
+            }
+            Preview::Loading | Preview::Text(_) => {
+                let message = if matches!(s.work.preview, Preview::Loading) {
+                    "Cargando…"
+                } else {
+                    "Sin texto visible"
+                };
+                self.middle(Medium, 0.28, center, mid, width, self.p.dim, message);
+            }
+            Preview::Info | Preview::Unavailable => {
+                for (i, (key, value)) in details.iter().enumerate() {
+                    let top = y + self.px(0.38 + 0.94 * i as f32);
+                    self.text(Medium, 0.23, left, top, width, self.p.dim, key);
+                    let value = file_label(value, self.u * 0.29, width);
+                    self.text(
+                        Semi,
+                        0.29,
+                        left,
+                        top + self.px(0.36),
+                        width,
+                        self.p.text,
+                        &value,
+                    );
+                }
+                if matches!(s.work.preview, Preview::Unavailable) {
+                    self.text(
+                        Medium,
+                        0.24,
+                        left,
+                        y + self.px(4.20),
+                        width,
+                        self.p.dim,
+                        "Vista previa no disponible",
+                    );
+                }
+            }
+        }
+        let base = y + well.h;
+        let label = file_label(&item.label(), self.u * 0.30, width);
+        self.text(
+            Semi,
+            0.30,
+            left,
+            base + self.px(0.40),
+            width,
+            self.p.text,
+            &label,
+        );
+        let caption = match &s.work.preview {
+            Preview::Photo { .. } => format!("{} · {}", details[0].1, details[1].1),
+            Preview::Info | Preview::Unavailable => "Fechas en UTC".into(),
+            _ => details[1].1.clone(),
+        };
+        self.text(
+            Medium,
+            0.24,
+            left,
+            base + self.px(0.79),
+            width,
+            self.p.dim,
+            &caption,
+        );
+        let bottom = self.list(
+            base + self.px(1.16),
+            0,
+            &[Row {
+                mark: Lead::Glyph(icons::ARROW_LEFT, self.p.text),
+                title: "Volver a Archivos".into(),
+                tail: Tail::Text(String::new()),
+            }],
+        );
+        self.legend(s, bottom)
+    }
+
     fn name_field(&mut self, s: &State) -> f32 {
         let old = s.work.rename.as_ref();
         let title = if old.is_some() {
             "Cambiar nombre"
+        } else if s.work.text_file {
+            "Nuevo documento"
         } else {
             "Nueva carpeta"
         };
@@ -1999,9 +2329,13 @@ impl<'a> Pen<'a> {
         self.plate(field, self.p.inner);
         let x = field.x + self.px(0.22);
         let middle = y + field.h / 2.;
-        let hint = old
-            .map(|item| item.label())
-            .unwrap_or("Nombre de la carpeta".into());
+        let hint = old.map(|item| item.label()).unwrap_or_else(|| {
+            if s.work.text_file {
+                "Nombre del documento".into()
+            } else {
+                "Nombre de la carpeta".into()
+            }
+        });
         if s.work.name.is_empty() {
             self.text(
                 Medium,
@@ -2040,7 +2374,9 @@ impl<'a> Pen<'a> {
         }
         let y = self.label(
             y + field.h,
-            if old.is_some_and(|i| !i.is_dir()) {
+            if s.work.text_file {
+                "Se guardará como texto (.txt)"
+            } else if old.is_some_and(|i| !i.is_dir()) {
                 "Se conserva la extensión del archivo"
             } else {
                 "Escribe un nombre sin barras ni dos puntos"
@@ -2058,11 +2394,107 @@ impl<'a> Pen<'a> {
         self.legend(s, y)
     }
 
+    fn copying(
+        &mut self,
+        s: &State,
+        item: &crate::files::Item,
+        stage: crate::files::CopyStage,
+    ) -> f32 {
+        use crate::files::CopyStage;
+        let (heading, value) = match stage {
+            CopyStage::Preparing => ("Preparando copia…", None),
+            CopyStage::Copying(n) => ("Copiando", Some(n.min(99))),
+            CopyStage::Checking => ("Verificando copia…", None),
+            CopyStage::Cancelling => ("Cancelando…", None),
+        };
+        let pad = self.px(PAD);
+        let y = self.title(pad + self.px(0.20), self.w - pad, heading, "");
+        let well = Shape::new(pad, y, self.w - 2. * pad, self.px(2.94), self.px(ROUND));
+        self.plate(well, self.p.inner);
+        let x = well.x + self.px(0.32);
+        let width = self.w - 2. * x;
+        let percent = value.map_or_else(String::new, |n| format!("{n} %"));
+        let tail = measure(Semi, self.u * 0.30, &percent);
+        let label = file_label(&item.label(), self.u * 0.31, width - pad - tail);
+        let mid = y + self.px(0.62);
+        self.text(Semi, 0.31, x, mid, width - pad - tail, self.p.text, &label);
+        self.text(
+            Semi,
+            0.30,
+            self.w - x - tail,
+            mid,
+            tail + 1.,
+            self.p.text,
+            &percent,
+        );
+        let track = Shape::new(x, y + self.px(1.13), width, self.px(0.13), self.px(0.065));
+        self.c.fill(track, self.p.button);
+        if let Some(n) = value.filter(|n| *n > 0) {
+            let w = track.w * f32::from(n) / 100.;
+            self.c.fill(
+                Shape {
+                    w,
+                    r: track.r.min(w * 0.5),
+                    ..track
+                },
+                if self.p.high {
+                    self.p.text
+                } else {
+                    self.p.blue
+                },
+            );
+        }
+        let target = format!("Destino · {}", s.files.trail());
+        self.text(
+            Medium,
+            0.25,
+            x,
+            y + self.px(1.76),
+            width,
+            self.p.text,
+            &target,
+        );
+        self.text(
+            Medium,
+            0.24,
+            x,
+            y + self.px(2.34),
+            width,
+            self.p.dim,
+            "Mantén el panel abierto hasta que termine.",
+        );
+        let bottom = y + well.h + self.px(GUTTER);
+        if !s.work.can_cancel_copy() {
+            return bottom + pad;
+        }
+        let bottom = self.list(
+            bottom,
+            0,
+            &[Row {
+                mark: Lead::Glyph(icons::X, self.p.text),
+                title: "Cancelar copia".into(),
+                tail: Tail::Text("Esc".into()),
+            }],
+        );
+        if let Some(button) = self.targets.iter_mut().find(|t| t.id == CARD) {
+            button.name = format!(
+                "Cancelar copia. {heading} {}. {percent}. {target}",
+                item.label()
+            );
+        }
+        self.legend(s, bottom)
+    }
+
     fn confirm(&mut self, s: &State) -> f32 {
         let Some(request) = &s.work.request else {
             return self.header(s, "Confirmar", "", &[]);
         };
         if s.work.busy {
+            if let Some(item) = request.copy_source()
+                && let Some(stage) = s.work.copying
+            {
+                return self.copying(s, item, stage);
+            }
             return self.empty(
                 self.px(PAD),
                 icons::CLOCK,
@@ -2073,11 +2505,10 @@ impl<'a> Pen<'a> {
         let destination = s.files.trail();
         let source = request.transfer_source();
         let (title, name, detail, verb) = request.detail(&destination);
-        let note = match request {
-            crate::tasks::Request::Change(crate::files::Operation::Copy(item)) if item.is_dir() => {
-                "Con todo su contenido"
-            }
-            _ => "",
+        let note = if request.copy_source().is_some_and(|item| item.is_dir()) {
+            "Con todo su contenido"
+        } else {
+            ""
         };
         let y = self.header(s, title, note, &[]);
         let pad = self.px(PAD);
@@ -2415,7 +2846,12 @@ impl<'a> Pen<'a> {
             },
             Row {
                 mark: Lead::Glyph(icons::LAYOUT_GRID, p.blue),
-                title: "Iconos de Windows".into(),
+                title: if s.own_tray {
+                    "Iconos de aplicaciones"
+                } else {
+                    "Iconos de Windows"
+                }
+                .into(),
                 tail: Tail::Glyph(icons::CHEVRON_RIGHT, p.dim),
             },
             Row {
@@ -2592,7 +3028,9 @@ impl<'a> Pen<'a> {
         use crate::area::{Kind, Listing};
         let y = self.header(
             s,
-            if s.items() > Page::TrayIcons.per_page() {
+            if s.own_tray {
+                "Aplicaciones"
+            } else if s.items() > Page::TrayIcons.per_page() {
                 "Iconos"
             } else {
                 "Iconos de Windows"
@@ -2602,6 +3040,33 @@ impl<'a> Pen<'a> {
         );
         let p = *self.p;
         let rows = match &s.area {
+            Listing::Native(entries, _) if !entries.is_empty() => {
+                let rows = entries
+                    .iter()
+                    .skip(s.nav.start())
+                    .take(Page::TrayIcons.per_page())
+                    .map(|entry| Row {
+                        mark: Lead::App(Mark(Some(Rc::new(entry.art.clone())), icons::APP_WINDOW)),
+                        title: entry.label.clone(),
+                        tail: Tail::Glyph(icons::ARROW_UP_RIGHT, p.dim),
+                    })
+                    .collect::<Vec<_>>();
+                let end = self.list(y, 0, &rows);
+                let end = self.label(end, "Selecciona un icono para ir a su ventana abierta.");
+                return self.legend(s, end);
+            }
+            Listing::Native(_, counts) => (
+                "Sin iconos visibles",
+                if counts.hidden > 0 {
+                    "Las aplicaciones han ocultado sus iconos."
+                } else if counts.pending > 0 {
+                    "Esperando la imagen de la aplicación."
+                } else {
+                    "Aquí aparecen las aplicaciones que registren un icono."
+                },
+                "Actualizar",
+                icons::REFRESH_CW,
+            ),
             Listing::Ready(entries) if !entries.is_empty() => {
                 let rows = entries
                     .iter()
@@ -2762,38 +3227,98 @@ impl<'a> Pen<'a> {
             self.item(2 + i, b, label);
             x += side + gap;
         }
-        let y = self.label(
-            y + h,
-            if s.rehearsal {
-                "Ensayo · Ctrl + Mayús + F11 para salir"
-            } else {
-                "Panel"
-            },
-        );
-        let mut rows = vec![
+        let y = self.label(y + h, if s.rehearsal { "Escritorio" } else { "Panel" });
+        let rows = [
             Row {
                 mark: Lead::Glyph(icons::SLIDERS_HORIZONTAL, self.p.text),
                 title: "Preferencias".into(),
                 tail: Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim),
             },
             Row {
+                mark: Lead::Glyph(icons::PANEL_BOTTOM, self.p.blue),
+                title: if s.rehearsal {
+                    "Estado del escritorio"
+                } else {
+                    "Probar escritorio"
+                }
+                .into(),
+                tail: Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim),
+            },
+            Row {
                 mark: Lead::Glyph(icons::POWER, self.p.red),
-                title: "Salir del panel".into(),
-                tail: Tail::Text("Libera el atajo".into()),
+                title: if s.rehearsal {
+                    "Salir del ensayo"
+                } else {
+                    "Salir del panel"
+                }
+                .into(),
+                tail: Tail::Text(
+                    if s.rehearsal {
+                        "Ctrl + Mayús + F11"
+                    } else {
+                        "Libera el atajo"
+                    }
+                    .into(),
+                ),
             },
         ];
-        if !s.rehearsal {
-            rows.insert(
-                1,
-                Row {
-                    mark: Lead::Glyph(icons::PANEL_BOTTOM, self.p.blue),
-                    title: "Probar escritorio".into(),
-                    tail: Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim),
-                },
-            );
-        }
         let y = self.list(y, 7, &rows);
         self.legend(s, y)
+    }
+
+    fn desktop_status(&mut self, s: &State) -> f32 {
+        let y = self.header(s, "Estado del escritorio", "", &[]);
+        let pad = self.px(PAD);
+        let width = self.w - 2. * pad;
+        let y = self.label(y, s.report.title());
+        let well = Shape::new(pad, y, width, self.px(3.84), self.px(ROUND));
+        self.plate(well, self.p.inner);
+        let left = pad + self.px(0.30);
+        let right = self.w - left;
+        let mut summary = s.report.title().to_string();
+        for (i, (key, value)) in s.report.rows().into_iter().enumerate() {
+            let top = y + self.px(i as f32 * 0.96);
+            if i != 0 {
+                self.c.fill(
+                    Shape::new(left, top, right - left, self.hair(), 0.),
+                    self.p.line,
+                );
+            }
+            let mid = top + self.px(0.48);
+            let x = right - measure(Semi, self.u * 0.28, value);
+            self.text(Medium, 0.28, left, mid, x - left - pad, self.p.dim, key);
+            self.text(Semi, 0.28, x, mid, right - x + 1., self.p.text, value);
+            summary.push_str(&format!(". {key}, {value}"));
+        }
+        let text = "Ctrl + Mayús + F11 pide la salida. Esta lectura no comprueba la recuperación al iniciar sesión.";
+        let top = y + well.h;
+        for (i, line) in wrap(Medium, self.u * 0.24, text, width - 2. * pad, 3)
+            .iter()
+            .enumerate()
+        {
+            self.text(
+                Medium,
+                0.24,
+                left,
+                top + self.px(0.38 + 0.32 * i as f32),
+                width - 2. * pad,
+                self.p.dim,
+                line,
+            );
+        }
+        let bottom = self.list(
+            top + self.px(1.38),
+            0,
+            &[Row {
+                mark: Lead::Glyph(icons::REFRESH_CW, self.p.text),
+                title: "Actualizar".into(),
+                tail: Tail::Text("F5".into()),
+            }],
+        );
+        if let Some(target) = self.targets.iter_mut().find(|t| t.id == CARD) {
+            target.name = format!("Actualizar. {summary}. {text}");
+        }
+        self.legend(s, bottom)
     }
 
     fn options(&mut self, s: &State) -> f32 {
@@ -3278,6 +3803,7 @@ fn card(s: &State, p: &Palette, l: &Layout) -> Sheet {
             Page::Apps => pen.apps(s),
             Page::Files => pen.files(s),
             Page::Actions => pen.actions(s),
+            Page::Preview => pen.preview(s),
             Page::Name => pen.name_field(s),
             Page::Confirm => pen.confirm(s),
             Page::Music => match song {
@@ -3285,6 +3811,7 @@ fn card(s: &State, p: &Palette, l: &Layout) -> Sheet {
                 None => pen.silence(s),
             },
             Page::Controls => pen.controls(s),
+            Page::DesktopStatus => pen.desktop_status(s),
             Page::Tray => pen.tray(s),
             Page::Mixer => pen.mixer(s),
             Page::TrayIcons => pen.tray_icons(s),
@@ -3359,9 +3886,18 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
         Page::Windows if s.windows.is_empty() => vec![b, ("X", "Actualizar")],
         Page::Windows => vec![("A", "Abrir"), b, ("X", "Acciones")],
         Page::Actions => vec![("A", "Elegir"), b],
+        Page::Preview => {
+            let mut hints = vec![("A B", "Volver")];
+            if s.preview_neighbours().iter().any(Option::is_some) {
+                hints.push(("LT RT", "Anterior y siguiente"));
+            }
+            return hints;
+        }
         Page::Name => return vec![(if s.keys { "Menú" } else { "A" }, "Continuar"), b],
         Page::Confirm => {
-            return if s.work.busy {
+            return if s.work.can_cancel_copy() {
+                vec![("A B", "Cancelar copia")]
+            } else if s.work.busy {
                 vec![]
             } else {
                 vec![("A", "Elegir"), b]
@@ -3389,6 +3925,9 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
                 } else {
                     vec![("Menú", "Elegir"), ("LB RB", "Mover"), b]
                 };
+            }
+            if s.can_switch_files() {
+                keys.push(("← →", "Pestaña"));
             }
             if s.files.home() {
                 keys.push(("X", "Unidades"));
@@ -3432,6 +3971,7 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
         Page::Options => vec![("A", "Cambiar"), b, ("X", "Tema")],
         Page::Dock => vec![("A", "Cambiar"), b, ("X", "Restablecer")],
         Page::Controls => vec![("A", "Elegir"), b, ("X", "Bandeja")],
+        Page::DesktopStatus => vec![("A", "Actualizar"), b],
         Page::Mixer if s.items() == 0 => vec![b],
         Page::Mixer => {
             if let Some(ch) = s.mixer.at(s.nav.selected()) {
@@ -4043,7 +4583,7 @@ pub const HELP: [Topic; 20] = [
     Topic {
         icon: icons::FOLDER,
         title: "Tus carpetas",
-        text: "A entra en una carpeta. X o los tres puntos muestran acciones para el elemento elegido.",
+        text: "A entra. X abre las acciones. Con ← y → cambia de pestaña para copiar o mover.",
         link: Some(Page::Files),
     },
     topic(
@@ -4092,12 +4632,14 @@ pub(crate) mod tests {
     };
     use std::{collections::HashMap, sync::Arc};
 
-    const PAGES: [Page; 22] = [
+    const PAGES: [Page; 24] = [
         Page::Mixer,
         Page::Dock,
+        Page::DesktopStatus,
         Page::Tray,
         Page::TrayIcons,
         Page::Actions,
+        Page::Preview,
         Page::Name,
         Page::Confirm,
         Page::Files,
@@ -4175,6 +4717,14 @@ pub(crate) mod tests {
                     false,
                     false,
                 ));
+            }
+            Page::Preview => {
+                s.files.enter(1);
+                s.files
+                    .finish(Some(crate::files::Listing::sample_documents()), None);
+                s.work.menu = crate::tasks::Menu::files(&s.files, Some(4), false);
+                s.work.preview =
+                    crate::files::Preview::Text("Sábado\nRecorrer la costa a primera hora.".into());
             }
             Page::Visibility => s.draft = Some(s.library.clone()),
             Page::Name => s.work.name = "Nueva carpeta de trabajo".into(),
@@ -4297,6 +4847,87 @@ pub(crate) mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn preview_arrows_track_the_selected_photo_and_never_target_a_loading_photo() {
+        use crate::files::{Listing, Preview};
+        let mut s = state(Page::Files, 0);
+        assert!(s.files.enter(1));
+        let mut listing = Listing::sample_documents();
+        for name in ["Bahía.png", "Dunas.jpeg"] {
+            listing
+                .entries
+                .push(Listing::sample_documents_with_photo(name).entries[2].clone());
+        }
+        s.files.finish(Some(listing), None);
+        for (index, prev, next) in [
+            (2, None, Some(6)),
+            (6, Some(2), Some(7)),
+            (7, Some(6), None),
+        ] {
+            s.work.menu = s.file_actions(Some(index));
+            s.nav.select(index);
+            s.nav.push(Page::Actions);
+            s.nav.push(Page::Preview);
+            assert_eq!(s.preview_neighbours(), [prev, next]);
+            for (w, h) in [(1280, 800), (800, 1280)] {
+                for pad in [Pad::Ready, Pad::Missing] {
+                    s.pad = pad;
+                    s.work.preview = Preview::Loading;
+                    let f = frame(&s, w, h);
+                    assert!(f.target(NEXT_PAGE).is_none() && f.target(PREV_PAGE).is_none());
+                    check(&f, "preview loading");
+                    s.work.preview = Preview::Photo {
+                        image: Arc::new(Image::new(240, 160, 0xff1a_3344)),
+                        width: 3840,
+                        height: 2400,
+                    };
+                    let f = frame(&s, w, h);
+                    check(&f, "photo navigation");
+                    assert_eq!(f.target(PREV_PAGE).is_some(), prev.is_some());
+                    assert_eq!(f.target(NEXT_PAGE).is_some(), next.is_some());
+                }
+            }
+            s.nav.back();
+            s.nav.back();
+            assert_eq!(s.nav.selected(), index);
+        }
+    }
+
+    #[test]
+    fn duplicate_needs_confirmation_and_keeps_cancellation_available() {
+        use crate::{
+            files::{CopyStage, Listing},
+            tasks::Request,
+        };
+        let mut s = state(Page::Files, 0);
+        assert!(s.files.enter(1));
+        s.files.finish(Some(Listing::sample_documents()), None);
+        let menu = s.file_actions(Some(2)).unwrap();
+        assert!(menu.entries.contains(&Task::Duplicate));
+        let item = s.files.item(2).unwrap();
+        let duplicate = s.files.duplicate(item).unwrap();
+        s.work.request = Some(Request::Change(duplicate));
+        s.nav.push(Page::Confirm);
+        for (w, h) in [(1280, 800), (800, 1280)] {
+            s.work.busy = false;
+            let f = frame(&s, w, h);
+            check(&f, "duplicate confirmation");
+            assert!(f.target(CARD).unwrap().name.contains("Cancelar"));
+            assert!(
+                f.target(CARD + 1)
+                    .unwrap()
+                    .name
+                    .contains("Costa norte - copia.jpg")
+            );
+            s.work.busy = true;
+            s.work.copying = Some(CopyStage::Copying(64));
+            assert!(s.work.can_cancel_copy());
+            let f = frame(&s, w, h);
+            check(&f, "duplicate progress");
+            assert!(f.target(CARD).unwrap().name.contains("Cancelar copia"));
         }
     }
 
@@ -4521,6 +5152,67 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn native_tray_uses_the_right_icon_on_short_last_pages_and_hidden_only_lists() {
+        use crate::{
+            area::Listing,
+            tray_host::{Book, Owner, Unshown, artwork, packets},
+        };
+        let mut book = Book::default();
+        let mut add = packets().remove(0);
+        for id in 1u32..=64 {
+            let owner = Owner {
+                pid: id,
+                tid: 2,
+                hwnd: 4242 + id,
+                started: 100,
+            };
+            add[12..16].copy_from_slice(&owner.hwnd.to_le_bytes());
+            assert!(book.receive(owner, 1, &add, artwork));
+        }
+        let icons = book.notifications(|o| Some(format!("App {}.exe", o.pid)));
+        assert_eq!(icons.len(), 64);
+        let mut s = state(Page::Tray, 0);
+        s.own_tray = true;
+        s.rehearsal = true;
+        assert_eq!(
+            frame(&s, 1280, 800).target(CARD + 7).unwrap().name,
+            "Iconos de aplicaciones"
+        );
+        s.nav.push(Page::TrayIcons);
+        for (w, h) in [(1280, 800), (800, 1280)] {
+            for pad in [Pad::Ready, Pad::Missing] {
+                s.pad = pad;
+                s.area = Listing::Native(icons.clone(), Unshown::default());
+                for at in [0, 5, 6, 59, 60, 63] {
+                    s.nav.select(at);
+                    let f = frame(&s, w, h);
+                    check(&f, "native icons");
+                    assert!(f.target(EXTRA).is_some());
+                    for row in 0..s.nav.per_page() {
+                        let label = f.target(CARD + row).map(|t| t.name.as_str());
+                        assert_eq!(
+                            label,
+                            icons.get(s.nav.start() + row).map(|i| i.label.as_str())
+                        );
+                    }
+                }
+                s.area = Listing::Native(
+                    Vec::new(),
+                    Unshown {
+                        hidden: 5,
+                        pending: 0,
+                    },
+                );
+                s.nav.clamp(s.items());
+                let f = frame(&s, w, h);
+                check(&f, "only hidden registrations");
+                assert_eq!(s.items(), 1);
+                assert!(f.target(CARD).is_some() && f.target(CARD + 1).is_none());
+            }
+        }
+    }
+
+    #[test]
     fn settings_expose_muted_audio_even_when_the_level_is_zero() {
         let mut s = state(Page::Controls, 0);
         for (volume, label) in [
@@ -4626,6 +5318,121 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn file_tabs_and_paste_have_disjoint_targets_and_safe_destinations() {
+        use crate::files::{Listing, Operation};
+        for (w, h) in SCREENS {
+            for pad in [Pad::Ready, Pad::Missing] {
+                let mut s = state(Page::Files, 1);
+                s.rehearsal = true;
+                s.pad = pad;
+                let home = frame(&s, w, h);
+                check(&home, "file roots");
+                assert!(home.target(FILE_TAB).unwrap().name.contains("Otra carpeta"));
+                assert!(s.files.enter(0));
+                assert!(!s.can_switch_files());
+                s.files.finish(Some(Listing::sample_documents()), None);
+                s.work.transfer = Some(Operation::Copy(s.files.item(4).unwrap()));
+                let source = frame(&s, w, h);
+                assert!(source.target(PASTE_HERE).is_none());
+                let menu = s.file_actions(Some(4)).unwrap();
+                assert!(!menu.entries.contains(&Task::Reveal));
+                assert!(!menu.entries.contains(&Task::Paste));
+                assert!(
+                    !s.file_actions(None)
+                        .unwrap()
+                        .entries
+                        .contains(&Task::ShowFolder)
+                );
+                let at = s.file_tabs.switch(&mut s.files, 4).unwrap();
+                s.nav.select(at);
+                assert!(s.files.enter(1));
+                assert!(frame(&s, w, h).target(FILE_TAB).is_none());
+                s.files.finish(Some(Listing::sample_documents()), None);
+                let dest = frame(&s, w, h);
+                check(&dest, "both tabs and a transfer");
+                let tab = dest.target(FILE_TAB).unwrap();
+                assert!(tab.name.contains("Descargas"));
+                assert!(tab.area.x < source.target(FILE_TAB).unwrap().area.x);
+                let paste = dest.target(PASTE_HERE).unwrap();
+                assert!(paste.name.contains("Notas.txt") && paste.name.contains("Documentos"));
+                assert!(s.file_actions(None).unwrap().entries.contains(&Task::Paste));
+                s.files.filter("notas", 0);
+                assert!(s.paste_here().is_none());
+                assert!(frame(&s, w, h).target(PASTE_HERE).is_none());
+                s.files.filter("", 0);
+                s.files.list.partial = true;
+                assert!(s.paste_here().is_none());
+                s.work.busy = true;
+                assert!(!s.can_switch_files() && s.file_actions(None).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_running_copy_exposes_cancellation_and_the_reported_percent() {
+        use crate::files::{CopyStage, Listing, Operation};
+        let mut s = State::default();
+        s.nav.push(Page::Files);
+        s.files.enter(1);
+        s.files.finish(Some(Listing::sample_documents()), None);
+        let item = s.files.item(0).unwrap();
+        s.work.request = Some(crate::tasks::Request::Change(Operation::Copy(item)));
+        s.nav.push(Page::Confirm);
+        s.work.busy = true;
+        for (w, h) in SCREENS {
+            for phase in [
+                CopyStage::Preparing,
+                CopyStage::Copying(37),
+                CopyStage::Checking,
+                CopyStage::Cancelling,
+            ] {
+                s.work.copying = Some(phase);
+                let f = frame(&s, w, h);
+                check(&f, "copying");
+                assert!(f.target(CARD + 1).is_none());
+                assert_eq!(s.items(), usize::from(phase != CopyStage::Cancelling));
+                assert_eq!(f.target(CARD).is_some(), phase != CopyStage::Cancelling);
+                if phase == CopyStage::Copying(37) {
+                    let name = &f.target(CARD).unwrap().name;
+                    assert!(name.contains("37 %") && name.contains("Cancelar copia"));
+                }
+            }
+        }
+        s.work.copying = Some(CopyStage::Preparing);
+        s.work.request = Some(crate::tasks::Request::Rehearse);
+        assert!(!s.work.can_cancel_copy());
+    }
+
+    #[test]
+    fn document_keyboard_keeps_exactly_one_text_suffix() {
+        use crate::files::Operation;
+        let mut s = State::default();
+        s.nav.push(Page::Files);
+        s.nav.push(Page::Name);
+        s.work.begin_name(None);
+        s.work.text_file = true;
+        s.show_keyboard();
+        let screen = frame(&s, 1280, 800);
+        assert!(
+            screen
+                .target(crate::keyboard::TEXT)
+                .unwrap()
+                .name
+                .contains("Nombre del documento")
+        );
+        for (typed, expected) in [
+            ("Álbum", "Álbum.txt"),
+            ("Ideas.TXT", "Ideas.TXT"),
+            ("x.bat", "x.bat.txt"),
+        ] {
+            s.work.name = typed.into();
+            assert!(
+                matches!(s.work.named_operation(),Some(Operation::CreateText(s)) if s == expected)
+            );
+        }
+    }
+
+    #[test]
     fn file_order_and_accessible_names_survive_all_layouts() {
         for (w, h) in SCREENS {
             for pad in [Pad::Ready, Pad::Missing] {
@@ -4703,7 +5510,7 @@ pub(crate) mod tests {
                 .contains("Salir del panel")
         );
         s.rehearsal = true;
-        assert_eq!(s.items(), 9);
+        assert_eq!(s.items(), CONTROLS);
         for (w, h) in SCREENS {
             let frame = frame(&s, w, h);
             check(&frame, "rehearsal");
@@ -4712,9 +5519,15 @@ pub(crate) mod tests {
                     .target(CARD + 8)
                     .unwrap()
                     .name
-                    .contains("Salir del panel")
+                    .contains("Estado del escritorio")
             );
-            assert!(frame.target(CARD + 9).is_none());
+            assert!(
+                frame
+                    .target(CARD + 9)
+                    .unwrap()
+                    .name
+                    .contains("Salir del ensayo")
+            );
         }
     }
 

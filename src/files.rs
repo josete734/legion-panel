@@ -15,11 +15,11 @@ use std::{
 
 #[path = "file_ops.rs"]
 mod ops;
-pub use ops::{Item, Operation, valid_name};
+pub use ops::{Change, CopyProgress, CopyStage, Item, Operation, Preview, Undo, valid_name};
 
 const LIMIT: usize = 2048;
 const DEPTH: usize = 24;
-const ROOTS: [(Folder, &str, char); 6] = [
+pub(crate) const ROOTS: [(Folder, &str, char); 6] = [
     (Folder::Downloads, "Descargas", icons::DOWNLOAD),
     (Folder::Documents, "Documentos", icons::FILE_TEXT),
     (Folder::Desktop, "Escritorio", icons::MONITOR),
@@ -211,6 +211,79 @@ impl Sort {
     }
 }
 
+/// Only keep navigation data in the background. Discarding the listing
+/// avoids retaining two large folders and prevents acting on stale rows.
+#[derive(Debug)]
+struct Bookmark {
+    location: Location,
+    sort: Sort,
+    focus: Focus,
+}
+
+#[derive(Debug)]
+struct Focus {
+    name: Option<OsString>,
+    index: usize,
+    query: String,
+}
+
+#[derive(Default, Debug)]
+pub struct Tabs {
+    other: Option<Bookmark>,
+    second: bool,
+}
+
+impl Tabs {
+    /// Give each slot a distinct range of scenes even when depth, page,
+    /// sort and title match. Reversing the change also reverses the motion.
+    pub fn scene(&self, active: &Browser, start: usize) -> usize {
+        usize::from(self.second) * (DEPTH + 1) * 3 * (LIMIT + 1) + active.scene_index(start)
+    }
+
+    pub fn second(&self) -> bool {
+        self.second
+    }
+    pub fn other_title(&self) -> Option<String> {
+        self.other.as_ref().map(|b| {
+            b.location
+                .stack
+                .last()
+                .map_or_else(|| "Carpetas".into(), |(entry, _)| entry.label())
+        })
+    }
+
+    /// The caller starts a read when the restored tab is in a folder.
+    /// A loading tab must settle or go back before another tab can be used.
+    pub fn switch(&mut self, current: &mut Browser, index: usize) -> Option<usize> {
+        if current.loading {
+            return None;
+        }
+        let name = current.at(index).map(|entry| entry.name.clone());
+        let leaving = Bookmark {
+            location: std::mem::take(&mut current.location),
+            sort: current.sort,
+            focus: Focus {
+                name,
+                index,
+                query: std::mem::take(&mut current.query),
+            },
+        };
+        self.second = !self.second;
+        *current = Browser::default();
+        let Some(next) = self.other.replace(leaving) else {
+            return Some(0);
+        };
+        current.sort = next.sort;
+        current.location = next.location;
+        if current.home() {
+            return Some(next.focus.index.min(current.count().saturating_sub(1)));
+        }
+        current.pending();
+        current.restore = Some(next.focus);
+        Some(0)
+    }
+}
+
 #[derive(Debug)]
 pub struct Browser {
     pub location: Location,
@@ -220,6 +293,7 @@ pub struct Browser {
     pub query: String,
     results: Vec<usize>,
     sort: Sort,
+    restore: Option<Focus>,
 }
 
 impl Default for Browser {
@@ -238,6 +312,7 @@ impl Default for Browser {
             query: String::new(),
             results: vec![],
             sort: Sort::Name,
+            restore: None,
         }
     }
 }
@@ -420,6 +495,7 @@ impl Browser {
         self.results.clear();
         self.query.clear();
         self.list = Listing::default();
+        self.restore = None;
         self.loading = true;
         self.failed = false;
     }
@@ -445,6 +521,18 @@ impl Browser {
         // The worker already supplies ordinary listings in name order.
         if self.sort != Sort::Name && self.searchable() {
             self.sort.apply(&mut self.list.entries);
+        }
+        if let Some(focus) = self.restore.take() {
+            if self.searchable() {
+                self.query = focus.query;
+                self.rebuild_results();
+            }
+            return (0..self.count())
+                .find(|&at| {
+                    self.at(at)
+                        .is_some_and(|e| Some(&e.name) == focus.name.as_ref())
+                })
+                .unwrap_or_else(|| focus.index.min(self.count().saturating_sub(1)));
         }
         cursor.map_or(0, |(name, i)| {
             self.list
@@ -705,6 +793,13 @@ impl Listing {
             entries,
             partial: false,
         }
+    }
+    pub fn sample_photos() -> Self {
+        let mut photos = Self::sample_documents_with_photo("Acantilado.jpg");
+        photos.entries.truncate(3);
+        photos.entries[0].name = "Favoritas".into();
+        photos.entries[1].name = "Viajes".into();
+        photos
     }
     pub fn sample_drives() -> Self {
         drives(0b1100, &|| true, |letter| Some(Volume::sample(letter))).unwrap()
@@ -970,6 +1065,42 @@ mod tests {
             glyph: icons::FILE_TEXT,
         }
     }
+    #[test]
+    fn preview_neighbours_follow_the_filter_and_skip_other_kinds_without_wrapping() {
+        let mut b = Browser::default();
+        assert!(b.enter(0));
+        let mut entries = vec![
+            entry("Album.jpg", true),
+            entry("Costa.jpg", false),
+            entry("Amanecer.TXT", false),
+            entry("Costa sin datos.png", false),
+            entry("Cima.JPEG", false),
+            entry("Costa grande.jpg", false),
+            entry("Costa azul.png", false),
+            entry("Notas.md", false),
+        ];
+        entries[3].bytes = 0;
+        entries[5].bytes = 16_777_217;
+        b.finish(
+            Some(Listing {
+                entries,
+                partial: false,
+            }),
+            None,
+        );
+        assert_eq!(b.preview_neighbours(0), [None, None]);
+        assert_eq!(b.preview_neighbours(1), [None, Some(4)]);
+        assert_eq!(b.preview_neighbours(2), [None, Some(7)]);
+        assert_eq!(b.preview_neighbours(4), [Some(1), Some(6)]);
+        assert_eq!(b.preview_neighbours(6), [Some(4), None]);
+        assert_eq!(b.preview_neighbours(7), [Some(2), None]);
+        b.filter("costa", 1);
+        assert_eq!(b.preview_neighbours(0), [None, Some(3)]);
+        assert_eq!(b.preview_neighbours(3), [Some(0), None]);
+        assert_eq!(b.preview_neighbours(usize::MAX), [None, None]);
+        b.pending();
+        assert_eq!(b.preview_neighbours(0), [None, None]);
+    }
     fn sample() -> Listing {
         Listing {
             entries: vec![entry("A", true), entry("B", true), entry("demo.exe", false)],
@@ -1033,6 +1164,56 @@ mod tests {
         );
         assert!(!format!("{list:?}").contains("fake-"));
         assert!(drives(mask, &|| true, |_| None).unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn switching_locations_keeps_sort_filter_and_focus_but_never_a_stale_row() {
+        let (mut b, mut tabs) = (Browser::default(), Tabs::default());
+        assert!(b.enter(1));
+        assert_eq!(tabs.switch(&mut b, 0), None);
+        b.finish(Some(Listing::sample_documents()), None);
+        b.cycle_sort(0);
+        b.filter("notas", 0);
+        assert_eq!(b.at(0).unwrap().label(), "Notas.txt");
+        assert_eq!(tabs.switch(&mut b, 0), Some(0));
+        assert!(tabs.second() && b.home());
+        assert_eq!(tabs.other_title().as_deref(), Some("Documentos"));
+        assert_eq!(b.sort_label(), "Nombre");
+        assert!(b.enter(0));
+        b.finish(Some(Listing::default()), None);
+        assert_eq!(tabs.switch(&mut b, 0), Some(0));
+        assert!(b.loading && b.at(0).is_none() && b.item(0).is_none());
+        assert_eq!(b.title(), "Documentos");
+        assert_eq!(b.finish(Some(Listing::sample_documents()), None), 0);
+        assert_eq!((b.sort_label(), b.query.as_str()), ("Recientes", "notas"));
+        assert_eq!(b.at(0).unwrap().label(), "Notas.txt");
+        assert_eq!(tabs.other_title().as_deref(), Some("Descargas"));
+        tabs.switch(&mut b, 0).unwrap();
+        b.finish(None, None);
+        assert!(b.failed && b.item(0).is_none());
+        tabs.switch(&mut b, 0).unwrap();
+        b.up().unwrap();
+        assert!(b.home() && b.query.is_empty() && !b.loading);
+    }
+
+    #[test]
+    fn tab_cursor_tracks_reordered_entries_and_a_failed_read_can_be_left() {
+        let (mut b, mut tabs) = (Browser::default(), Tabs::default());
+        assert!(b.enter(2));
+        b.finish(Some(Listing::sample_documents()), None);
+        tabs.switch(&mut b, 4).unwrap();
+        assert_eq!(tabs.switch(&mut b, 3), Some(0));
+        let mut changed = Listing::sample_documents();
+        changed.entries.remove(0);
+        let at = b.finish(Some(changed), None);
+        assert_eq!(at, 3);
+        assert_eq!(b.at(at).unwrap().label(), "Notas.txt");
+        assert_eq!(tabs.switch(&mut b, at), Some(3));
+        assert!(b.drives());
+        b.finish(None, None);
+        assert_eq!(tabs.switch(&mut b, 0), Some(0));
+        b.finish(Some(Listing::default()), None);
+        assert_eq!(b.count(), 0);
     }
 
     #[test]

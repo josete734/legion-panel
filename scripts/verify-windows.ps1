@@ -104,7 +104,7 @@ function Get-PackageFile([string]$relative) {
 
 try {
     $required = @(
-        'legion-panel.exe', 'Practicar.exe', 'Escritorio.exe', 'LEEME.txt', 'licenses\dependencies.txt',
+        'legion-panel.exe', 'Practicar.exe', 'Escritorio.exe', 'Laboratorio.exe', 'LABORATORIO.md', 'LEEME.txt', 'licenses\dependencies.txt',
         'licenses\rust-library.html', 'licenses\llvm-mingw.txt',
         'scripts\verify-windows.ps1', 'scripts\create-shortcut.ps1'
     )
@@ -122,7 +122,7 @@ try {
         $seen[$relative] = $true
     }
     if ($seen.Count -ne $required.Count) { throw 'incomplete manifest' }
-    Write-Output "SHA-256 correcto en $($seen.Count) archivos del manifiesto, incluidos los tres ejecutables."
+    Write-Output "SHA-256 correcto en $($seen.Count) archivos del manifiesto, incluidos los cuatro ejecutables."
 } catch {
     Write-Warning 'Paquete incompleto, manifiesto invalido o SHA-256 incorrecto. No abras el ejecutable.'
     exit 1

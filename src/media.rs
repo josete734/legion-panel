@@ -255,10 +255,60 @@ fn dispatch<T>(
     (Instant::now() < limit && permitted() && Instant::now() < limit).then(send)
 }
 
-#[cfg(windows)]
-pub(crate) use system::apartment;
+/// WIC can succeed with an empty raster after reading just IHDR. Check
+/// framing before allocating a decoder. The codec still owns pixel validation.
+fn photo_framed(mut bytes: &[u8], png: bool) -> bool {
+    if !png {
+        // Only accept complete, single JPEG streams for this preview.
+        return bytes.starts_with(b"\xff\xd8\xff")
+            && bytes.ends_with(b"\xff\xd9")
+            && bytes.windows(2).any(|p| p == b"\xff\xda");
+    }
+    let Some(rest) = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n") else {
+        return false;
+    };
+    bytes = rest;
+    let mut image = false;
+    let mut ended_data = false;
+    for index in 0..4096 {
+        let Some(header) = bytes.get(..8) else {
+            return false;
+        };
+        let len = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+        let Some(rest) = len.checked_add(12).and_then(|n| bytes.get(n..)) else {
+            return false;
+        };
+        let kind = &header[4..];
+        if index == 0 && kind != b"IHDR" {
+            return false;
+        }
+        match kind {
+            b"IHDR" if index != 0 || len != 13 => return false,
+            b"IDAT" if ended_data => return false,
+            b"IDAT" => image |= len != 0,
+            b"IEND" => return image && len == 0 && rest.is_empty(),
+            _ => ended_data |= image,
+        }
+        bytes = rest;
+    }
+    false
+}
+
+/// Cap the source as well as the raster kept by the panel. Scaling never
+/// stretches a panorama or expands a small image in the decoder.
+fn scaled_photo(w: u32, h: u32) -> Option<(u32, u32)> {
+    if w == 0 || h == 0 || w > 8192 || h > 8192 || w * h > 40_000_000 {
+        return None;
+    }
+    let span = w.max(h).max(1024);
+    let scale = |v: u32| ((v * 1024 + span / 2) / span).max(1);
+    Some((scale(w), scale(h)))
+}
+
 #[cfg(windows)]
 pub use system::{Watch, send};
+#[cfg(windows)]
+pub(crate) use system::{apartment, decode_photo};
 
 #[cfg(windows)]
 mod system {
@@ -391,6 +441,117 @@ mod system {
 
     fn properties(session: &Session, limit: Instant) -> Option<Properties> {
         Some(finish!(session.TryGetMediaPropertiesAsync(), limit))
+    }
+
+    /// Local photos use an explicit system codec and bounded, in-memory input.
+    /// No shell thumbnail handlers or third-party preview plug-ins.
+    pub(crate) fn decode_photo(bytes: &[u8], png: bool) -> Option<(Arc<Image>, u32, u32)> {
+        use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
+        if bytes.len() as u64 > MAX_ENCODED || !photo_framed(bytes, png) {
+            return None;
+        }
+        let _apartment = apartment()?;
+        let limit = Instant::now() + TIMEOUT;
+        let stream = InMemoryRandomAccessStream::new().ok()?;
+        let writer = DataWriter::CreateDataWriter(&stream).ok()?;
+        writer.WriteBytes(bytes).ok()?;
+        if finish!(writer.StoreAsync(), limit) as usize != bytes.len() {
+            return None;
+        }
+        writer.DetachStream().ok()?;
+        stream.Seek(0).ok()?;
+        let codec = if png {
+            BitmapDecoder::PngDecoderId()
+        } else {
+            BitmapDecoder::JpegDecoderId()
+        }
+        .ok()?;
+        let decoder = finish!(BitmapDecoder::CreateWithIdAsync(codec, &stream), limit);
+        let (w, h) = (decoder.PixelWidth().ok()?, decoder.PixelHeight().ok()?);
+        let (sw, sh) = scaled_photo(w, h)?;
+        let (width, height) = (
+            decoder.OrientedPixelWidth().ok()?,
+            decoder.OrientedPixelHeight().ok()?,
+        );
+        if (width, height) != (w, h) && (width, height) != (h, w) {
+            return None;
+        }
+        let transform = BitmapTransform::new().ok()?;
+        transform.SetScaledWidth(sw).ok()?;
+        transform.SetScaledHeight(sh).ok()?;
+        transform
+            .SetInterpolationMode(BitmapInterpolationMode::Fant)
+            .ok()?;
+        let data = finish!(
+            decoder.GetPixelDataTransformedAsync(
+                BitmapPixelFormat::Bgra8,
+                BitmapAlphaMode::Premultiplied,
+                &transform,
+                ExifOrientationMode::RespectExifOrientation,
+                ColorManagementMode::ColorManageToSRgb,
+            ),
+            limit
+        );
+        let pixels = data.DetachPixelData().ok()?;
+        let (dw, dh) = if width == w { (sw, sh) } else { (sh, sw) };
+        if pixels.len() != (dw * dh * 4) as usize {
+            return None;
+        }
+        let image = Image {
+            w: dw as usize,
+            h: dh as usize,
+            px: pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&p| u32::from_le_bytes(p))
+                .collect(),
+        };
+        Some((Arc::new(image), width, height))
+    }
+
+    #[test]
+    fn jpeg_preview_rotates_the_raster_and_reports_display_dimensions() {
+        use windows::Graphics::Imaging::BitmapEncoder;
+        use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
+        fn sample() -> Option<Vec<u8>> {
+            let stream = InMemoryRandomAccessStream::new().ok()?;
+            let limit = Instant::now() + Duration::from_secs(3);
+            let codec = BitmapEncoder::JpegEncoderId().ok()?;
+            let encoder = finish!(BitmapEncoder::CreateAsync(codec, &stream), limit);
+            let pixels = [0x30, 0x70, 0x90, 0xff].repeat(40 * 20);
+            encoder
+                .SetPixelData(
+                    BitmapPixelFormat::Bgra8,
+                    BitmapAlphaMode::Ignore,
+                    40,
+                    20,
+                    96.,
+                    96.,
+                    &pixels,
+                )
+                .ok()?;
+            finish!(encoder.FlushAsync(), limit);
+            stream.Seek(0).ok()?;
+            let size = u32::try_from(stream.Size().ok()?).ok()?;
+            let reader = DataReader::CreateDataReader(&stream).ok()?;
+            if finish!(reader.LoadAsync(size), limit) != size {
+                return None;
+            }
+            let mut jpeg = vec![0; size as usize];
+            reader.ReadBytes(&mut jpeg).ok()?;
+            Some(jpeg)
+        }
+        let _mta = apartment().unwrap();
+        let mut jpeg = sample().unwrap();
+        let (image, w, h) = decode_photo(&jpeg, false).unwrap();
+        assert_eq!((image.w, image.h, w, h), (40, 20, 40, 20));
+        // A little-endian APP1 EXIF block containing orientation 6.
+        let exif = b"\xff\xe1\x00\x22Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        jpeg.splice(2..2, exif.iter().copied());
+        let (image, w, h) = decode_photo(&jpeg, false).unwrap();
+        assert_eq!((image.w, image.h, w, h), (20, 40, 20, 40));
+        assert!(decode_photo(&jpeg[..jpeg.len() - 2], false).is_none());
     }
 
     fn artwork(properties: &Properties, limit: Instant) -> Option<Cover> {
@@ -652,6 +813,31 @@ mod system {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_only_images_and_partial_streams_are_not_photos() {
+        let image = include_bytes!("../assets/legion-panel.png");
+        assert!(photo_framed(image, true));
+        for n in [0, 7, 33, 48, image.len() - 12, image.len() - 1] {
+            assert!(!photo_framed(&image[..n], true));
+        }
+        assert!(!photo_framed(image, false));
+        let mut bad = *image;
+        bad[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(!photo_framed(&bad, true));
+        assert!(!photo_framed(b"\xff\xd8\xff\xd9", false));
+        assert!(!photo_framed(b"\xff\xd8\xff\xda\x00", false));
+    }
+
+    #[test]
+    fn photo_scaling_limits_source_and_output_without_changing_proportions() {
+        assert_eq!(scaled_photo(0, 1), None);
+        assert_eq!(scaled_photo(9000, 1), None);
+        assert_eq!(scaled_photo(8192, 8192), None);
+        assert_eq!(scaled_photo(4096, 3072), Some((1024, 768)));
+        assert_eq!(scaled_photo(1, 8192), Some((1, 1024)));
+        assert_eq!(scaled_photo(12, 40), Some((12, 40)));
+    }
     use std::cell::Cell;
 
     const S: i64 = 10_000_000;

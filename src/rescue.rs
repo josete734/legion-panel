@@ -29,6 +29,73 @@ pub fn ensure(inspect: impl Fn() -> Desktop, restore: impl FnOnce() -> bool) -> 
 }
 
 #[cfg(any(test, windows))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Active,
+    Away,
+    Stop,
+}
+
+/// A replacement shell can lose its child while the user is locked out.
+/// Wait only while this very package is still the selected shell. The
+/// ordinary panel, diagnostic and rescue command always return immediately.
+#[cfg(any(test, windows))]
+fn wait_for_input(
+    mut probe: impl FnMut() -> Access,
+    selected: impl Fn() -> bool,
+    mut pause: impl FnMut(),
+) -> bool {
+    loop {
+        if !selected() {
+            return false;
+        }
+        match probe() {
+            Access::Active => return selected(),
+            Access::Stop => return false,
+            Access::Away => pause(),
+        }
+    }
+}
+
+#[test]
+fn only_the_configured_supervisor_may_defer_recovery_until_unlock() {
+    use std::cell::Cell;
+    let pauses = Cell::new(0);
+    let mut samples = [Access::Away, Access::Away, Access::Active].into_iter();
+    assert!(wait_for_input(
+        || samples.next().unwrap(),
+        || true,
+        || pauses.set(pauses.get() + 1)
+    ));
+    assert_eq!(pauses.get(), 2);
+    assert!(!wait_for_input(
+        || Access::Stop,
+        || true,
+        || panic!("shutdown must stop")
+    ));
+    assert!(!wait_for_input(
+        || panic!("no policy"),
+        || false,
+        || panic!("no policy")
+    ));
+    let active = Cell::new(true);
+    assert!(!wait_for_input(
+        || Access::Away,
+        || active.get(),
+        || active.set(false)
+    ));
+    active.set(true);
+    assert!(!wait_for_input(
+        || {
+            active.set(false);
+            Access::Active
+        },
+        || active.get(),
+        || panic!()
+    ));
+}
+
+#[cfg(any(test, windows))]
 fn sample_desktop(
     active: impl Fn() -> bool,
     probe: impl FnOnce() -> Result<(isize, u32), Desktop>,
@@ -208,6 +275,35 @@ pub mod windows {
         interactive() && receives_input()
     }
 
+    /// Never touches the lock screen. In a configured shell session, an
+    /// absent input desktop is a reason to postpone the single check, never
+    /// evidence of an absent Explorer. The caller still revalidates access.
+    pub fn supervisor_ready() -> bool {
+        if active_desktop() {
+            return true;
+        }
+        let Some(id) = session(std::process::id()) else {
+            return false;
+        };
+        use crate::shell_policy::{Policy, configuration};
+        wait_for_input(
+            || {
+                if unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 || IsUserAnAdmin() != 0 }
+                    || !desktop::allowed()
+                {
+                    return Access::Stop;
+                }
+                match query_unlocked(id) {
+                    None => Access::Stop,
+                    Some(true) if receives_input() => Access::Active,
+                    Some(_) => Access::Away,
+                }
+            },
+            || configuration() == Policy::Package,
+            || std::thread::sleep(Duration::from_secs(2)),
+        )
+    }
+
     pub fn recovery_permitted() -> bool {
         permitted() && receives_input()
     }
@@ -252,6 +348,110 @@ pub mod windows {
         assert!(Guardian::open_matching(std::process::id(), explorer).is_none());
     }
 
+    /// One manual-reset event for the lifetime of a supervised replacement.
+    /// Its only effect is to release our own tray. This is intentionally
+    /// independent of the UI's message pump and the availability of Explorer.
+    /// The guardian handle and the normal session checks remain mandatory.
+    pub struct TrayStop(HANDLE);
+
+    impl TrayStop {
+        fn name(supervisor: u32) -> Vec<u16> {
+            format!(r"Local\LegionPanel.TrayStop.v1.{supervisor}")
+                .encode_utf16()
+                .chain([0])
+                .collect()
+        }
+
+        pub fn create() -> Option<Self> {
+            use windows_sys::Win32::System::Threading::CreateEventW;
+            let name = Self::name(std::process::id());
+            // SAFETY: private non-inheritable handle, default security. Never
+            // accept a pre-existing event or reset a previous stop request.
+            let handle = unsafe { CreateEventW(null(), 1, 0, name.as_ptr()) };
+            if handle.is_null() {
+                return None;
+            }
+            let event = Self(handle);
+            (unsafe { GetLastError() } != ERROR_ALREADY_EXISTS).then_some(event)
+        }
+
+        pub(crate) fn listen(parent: u32) -> Option<Self> {
+            use windows_sys::Win32::System::Threading::OpenEventW;
+            let name = Self::name(parent);
+            // SAFETY: a worker has wait rights only, never permission to reset.
+            let handle = unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) };
+            if handle.is_null() {
+                return None;
+            }
+            let event = Self(handle);
+            event.running().then_some(event)
+        }
+
+        pub(crate) fn running(&self) -> bool {
+            unsafe { WaitForSingleObject(self.0, 0) == WAIT_TIMEOUT }
+        }
+
+        fn request(&self) -> bool {
+            use windows_sys::Win32::System::Threading::SetEvent;
+            unsafe { SetEvent(self.0) != 0 }
+        }
+
+        // Release our own receiver even when the main window never processes
+        // WM_CLOSE. Do not send any message to an HWND of the shell. A stuck
+        // or foreign tray still prevents recovery in the independent probe.
+        pub fn release(&self, child: &std::process::Child) {
+            use std::os::windows::io::AsRawHandle;
+            if !self.request() {
+                return;
+            }
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                let mut pid = 0;
+                unsafe {
+                    let window = FindWindowW(w!("Shell_TrayWnd"), null());
+                    if window.is_null()
+                        || GetWindowThreadProcessId(window, &mut pid) == 0
+                        || pid != child.id()
+                        || WaitForSingleObject(child.as_raw_handle(), 25) != WAIT_TIMEOUT
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    impl Drop for TrayStop {
+        fn drop(&mut self) {
+            // SAFETY: this wrapper owns one handle returned by Create/OpenEvent.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) static TRAY_STOP_FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(test)]
+    #[test]
+    fn tray_shutdown_is_one_way_and_blocks_late_receivers() {
+        let _lock = TRAY_STOP_FIXTURE.lock().unwrap();
+        let pid = std::process::id();
+        let event = TrayStop::create().unwrap();
+        assert!(TrayStop::create().is_none());
+        let observer = TrayStop::listen(pid).unwrap();
+        assert!(observer.running());
+        assert!(!observer.request());
+        assert!(event.request());
+        assert!(!observer.running());
+        assert!(TrayStop::listen(pid).is_none());
+        drop(event);
+        assert!(TrayStop::create().is_none());
+        drop(observer);
+        assert!(TrayStop::create().is_some());
+    }
+
     /// Keep a handle instead of polling a numeric PID that can be reused.
     pub struct Guardian(HANDLE);
     impl Guardian {
@@ -292,6 +492,11 @@ pub mod windows {
                 }
                 Some(owner)
             }
+        }
+
+        pub fn pid(&self) -> u32 {
+            // SAFETY: this process handle stays open for this guardian's lifetime.
+            unsafe { windows_sys::Win32::System::Threading::GetProcessId(self.0) }
         }
 
         pub fn alive(&self) -> bool {
@@ -386,6 +591,19 @@ pub mod windows {
             .with_file_name("legion-panel.exe");
         let pid = owner(hwnd)?;
         (verified(hwnd, &expected, id) && owner(hwnd) == Some(pid)).then_some(pid)
+    }
+
+    /// Classification for read-only diagnostics. Never call this when
+    /// deciding whether it is safe to start another shell.
+    pub fn owns_tray(pid: u32) -> bool {
+        let (shell, tray) = windows();
+        shell.is_null()
+            && !tray.is_null()
+            && panel_owner(tray as isize) == Some(pid)
+            && windows() == (shell, tray)
+            && unsafe {
+                FindWindowExW(std::ptr::null_mut(), tray, w!("Shell_TrayWnd"), null()).is_null()
+            }
     }
 
     #[cfg(test)]

@@ -350,6 +350,7 @@ impl Pen<'_> {
         };
         let placeholder = match b.field {
             Field::Name if s.work.rename.is_some() => "Nuevo nombre",
+            Field::Name if s.work.text_file => "Nombre del documento",
             Field::Name => "Nombre de la carpeta",
             Field::Files => "Buscar en esta carpeta",
             _ => "Buscar aplicaciones",

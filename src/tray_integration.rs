@@ -1,0 +1,338 @@
+//! Native integration on a private non-input desktop in session zero.
+//! The client is a second copy of this test binary. No screen, keyboard,
+//! process injection, appbar, logon change or interactive desktop access.
+use super::*;
+use std::{cell::Cell, process::Command};
+use windows_sys::{
+    Win32::{
+        Foundation::{ERROR_ALREADY_EXISTS, GetLastError, SetLastError},
+        System::{
+            Com::CoCreateGuid, RemoteDesktop::ProcessIdToSessionId, StationsAndDesktops::*,
+            Threading::GetCurrentThreadId,
+        },
+        UI::Shell::{
+            NIF_ICON, NIF_STATE, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIS_HIDDEN, NOTIFYICONDATAW,
+            Shell_NotifyIconW,
+        },
+    },
+    core::GUID,
+};
+
+const ACCESS: u32 =
+    DESKTOP_CREATEWINDOW | DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_ENUMERATE;
+const CHILD: &str = "LEGION_TEST_INACTIVE_DESKTOP";
+thread_local! {
+    static PID: Cell<u32> = const { Cell::new(0) };
+    static SEEN: RefCell<Vec<Vec<Notification>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn service() -> bool {
+    let mut id = u32::MAX;
+    unsafe { ProcessIdToSessionId(std::process::id(), &mut id) != 0 && id == 0 }
+}
+
+struct Temporary {
+    previous: HDESK,
+    desktop: HDESK,
+}
+impl Temporary {
+    fn enter(name: &str, create: bool) -> Self {
+        assert!(service());
+        assert!(
+            name.strip_prefix("LegionTest")
+                .is_some_and(|id| id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()))
+        );
+        let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
+        unsafe {
+            let previous = GetThreadDesktop(GetCurrentThreadId());
+            assert!(!previous.is_null());
+            SetLastError(0);
+            let desktop = if create {
+                let fresh = CreateDesktopW(wide.as_ptr(), null(), null(), 0, ACCESS, null());
+                assert_ne!(GetLastError(), ERROR_ALREADY_EXISTS);
+                fresh
+            } else {
+                OpenDesktopW(wide.as_ptr(), 0, 0, ACCESS)
+            };
+            assert!(!desktop.is_null(), "private desktop {}", GetLastError());
+            assert_ne!(
+                SetThreadDesktop(desktop),
+                0,
+                "private thread {}",
+                GetLastError()
+            );
+            let mut active = 1i32;
+            let mut bytes = 0;
+            assert_ne!(
+                GetUserObjectInformationW(desktop, UOI_IO, (&raw mut active).cast(), 4, &mut bytes),
+                0
+            );
+            assert_eq!((bytes, active), (4, 0));
+            assert!(GetShellWindow().is_null());
+            Self { previous, desktop }
+        }
+    }
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        unsafe {
+            let restored = SetThreadDesktop(self.previous);
+            let closed = CloseDesktop(self.desktop);
+            if !thread::panicking() {
+                assert!(restored != 0 && closed != 0);
+            }
+        }
+    }
+}
+
+fn window(class: PCWSTR, parent: HWND) -> HWND {
+    unsafe {
+        let hwnd = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            class,
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            parent,
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        );
+        assert!(!hwnd.is_null());
+        assert_eq!(IsWindowVisible(hwnd), 0);
+        hwnd
+    }
+}
+
+unsafe extern "system" fn test_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+    if msg != WM_COPYDATA {
+        return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+    }
+    let sender = |from: HWND| {
+        let mut pid = 0;
+        let tid = unsafe { GetWindowThreadProcessId(from, &mut pid) };
+        if pid == 0 || tid == 0 || pid != PID.get() || !member(from) {
+            return None;
+        }
+        Some(Owner {
+            pid,
+            tid,
+            hwnd: from as u32,
+            started: desktop::process_start(pid)?,
+        })
+    };
+    INBOX.with(|slot| {
+        let Ok(current) = slot.try_borrow() else {
+            return 0;
+        };
+        let Some(book) = current.as_ref() else {
+            return 0;
+        };
+        if !unsafe { receive(wp as HWND, lp, book, sender) } {
+            return 0;
+        }
+        if let Ok(entries) = book.try_lock() {
+            let snapshot = entries.notifications(|_| Some("Demo.exe".into()));
+            SEEN.with(|log| log.borrow_mut().push(snapshot));
+        }
+        1
+    })
+}
+
+#[test]
+#[ignore = "uses an inactive service desktop and a second process, only on the test PC"]
+fn native_notification_lifetime() {
+    if let Ok(name) = std::env::var(CHILD) {
+        let _desktop = Temporary::enter(&name, false);
+        let hwnd = window(w!("STATIC"), null_mut());
+        let mut data = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 7,
+            uFlags: NIF_ICON,
+            ..Default::default()
+        };
+        unsafe {
+            assert!(!FindWindowW(CLASS, null()).is_null());
+            data.hIcon = LoadIconW(null_mut(), IDI_INFORMATION);
+            assert_ne!(
+                Shell_NotifyIconW(NIM_ADD, &data),
+                0,
+                "add {}",
+                GetLastError()
+            );
+            data.uFlags = NIF_STATE;
+            data.dwState = NIS_HIDDEN;
+            data.dwStateMask = NIS_HIDDEN;
+            assert_ne!(Shell_NotifyIconW(NIM_MODIFY, &data), 0);
+            data.dwState = 0;
+            data.uFlags = NIF_STATE | NIF_ICON;
+            data.hIcon = LoadIconW(null_mut(), IDI_WARNING);
+            assert_ne!(Shell_NotifyIconW(NIM_MODIFY, &data), 0);
+            assert_ne!(Shell_NotifyIconW(NIM_DELETE, &data), 0);
+            data.uFlags = NIF_ICON;
+            assert_ne!(Shell_NotifyIconW(NIM_ADD, &data), 0);
+            assert_ne!(Shell_NotifyIconW(NIM_DELETE, &data), 0);
+            // Toolkits that have no visible surface often register a
+            // message-only HWND, which is absent from EnumWindows.
+            let messages = window(w!("STATIC"), HWND_MESSAGE);
+            assert!(member(messages));
+            data.hWnd = messages;
+            data.uID = 12;
+            data.uFlags = NIF_ICON;
+            data.hIcon = LoadIconW(null_mut(), IDI_INFORMATION);
+            assert_ne!(Shell_NotifyIconW(NIM_ADD, &data), 0);
+            assert_ne!(Shell_NotifyIconW(NIM_DELETE, &data), 0);
+            assert_ne!(DestroyWindow(messages), 0);
+            assert!(!member(messages));
+            assert_ne!(DestroyWindow(hwnd), 0);
+        }
+        return;
+    }
+    assert!(service(), "Run only on the non-interactive test connection");
+    let name = test_name();
+    let _desktop = Temporary::enter(&name, true);
+    let module = unsafe { GetModuleHandleW(null()) };
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(test_proc),
+        hInstance: module,
+        lpszClassName: CLASS,
+        ..Default::default()
+    };
+    assert!(unsafe { FindWindowW(CLASS, null()).is_null() });
+    assert_ne!(unsafe { RegisterClassW(&class) }, 0);
+    let hwnd = window(CLASS, null_mut());
+    let book = Arc::new(Mutex::new(Book::default()));
+    INBOX.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&book)));
+    // A same-thread message with invalid pointers must be ignored.
+    assert_eq!(unsafe { test_proc(hwnd, WM_COPYDATA, 1, 1) }, 0);
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "native_area::integration::native_notification_lifetime",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env(CHILD, &name)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    PID.set(child.id());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(result) = child.try_wait().unwrap() {
+            break result;
+        }
+        assert!(Instant::now() < deadline, "private client did not finish");
+        unsafe {
+            let mut msg = MSG::default();
+            if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                DispatchMessageW(&msg);
+            }
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    INBOX.with(|slot| slot.borrow_mut().take());
+    assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);
+    assert_ne!(unsafe { UnregisterClassW(CLASS, module) }, 0);
+    assert!(status.success(), "private client status {status}");
+    SEEN.with(|log| {
+        let seen = log.borrow();
+        assert_eq!(
+            seen.iter().map(Vec::len).collect::<Vec<_>>(),
+            [1, 0, 1, 0, 1, 0, 1, 0]
+        );
+        assert_ne!(seen[0][0].art, seen[2][0].art);
+        assert_ne!(seen[2][0], seen[4][0]);
+        assert!(!book.lock().unwrap().contains(&seen[0][0]));
+    });
+}
+
+fn test_name() -> String {
+    let mut guid = GUID::default();
+    assert_eq!(unsafe { CoCreateGuid(&mut guid) }, 0);
+    format!(
+        "LegionTest{:08x}{:04x}{:04x}{:016x}",
+        guid.data1,
+        guid.data2,
+        guid.data3,
+        u64::from_be_bytes(guid.data4)
+    )
+}
+
+#[test]
+#[ignore = "only on an inactive service desktop with a second process"]
+fn release_while_ui_is_stalled() {
+    const PARENT: &str = "LEGION_TEST_TRAY_GUARDIAN";
+    assert!(service());
+    if let Ok(name) = std::env::var(CHILD) {
+        let pid = std::env::var(PARENT).unwrap().parse().unwrap();
+        let _desktop = Temporary::enter(&name, false);
+        let ui = window(w!("STATIC"), null_mut());
+        // This thread owns a window but never processes any messages. Only
+        // the independent receiver will respond to the supervisor's request.
+        let worker = thread::spawn(move || {
+            let _desktop = Temporary::enter(&name, false);
+            let stop = TrayStop::listen(pid).unwrap();
+            let module = unsafe { GetModuleHandleW(null()) };
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(DefWindowProcW),
+                hInstance: module,
+                lpszClassName: CLASS,
+                ..Default::default()
+            };
+            assert_ne!(unsafe { RegisterClassW(&class) }, 0);
+            let tray = window(CLASS, null_mut());
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while stop.running() {
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_ne!(unsafe { DestroyWindow(tray) }, 0);
+            assert_ne!(unsafe { UnregisterClassW(CLASS, module) }, 0);
+        });
+        worker.join().unwrap();
+        assert_ne!(unsafe { IsWindow(ui) }, 0);
+        thread::sleep(Duration::from_millis(500));
+        assert_ne!(unsafe { DestroyWindow(ui) }, 0);
+        return;
+    }
+    let _lock = rescue::TRAY_STOP_FIXTURE.lock().unwrap();
+    let name = test_name();
+    let _desktop = Temporary::enter(&name, true);
+    let supervisor = TrayStop::create().unwrap();
+    assert!(unsafe { FindWindowW(CLASS, null()).is_null() });
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "native_area::integration::release_while_ui_is_stalled",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env(CHILD, &name)
+        .env(PARENT, std::process::id().to_string())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        let mut pid = 0;
+        let tray = unsafe { FindWindowW(CLASS, null()) };
+        if !tray.is_null() && unsafe { GetWindowThreadProcessId(tray, &mut pid) } != 0 {
+            assert_eq!(pid, child.id());
+            break;
+        }
+        assert!(Instant::now() < deadline && child.try_wait().unwrap().is_none());
+        thread::sleep(Duration::from_millis(20));
+    }
+    supervisor.release(&child);
+    assert!(unsafe { FindWindowW(CLASS, null()).is_null() });
+    assert!(child.try_wait().unwrap().is_none());
+    assert!(child.wait().unwrap().success());
+}

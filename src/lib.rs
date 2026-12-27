@@ -17,12 +17,19 @@ pub mod layout;
 pub mod library;
 pub mod media;
 pub mod mixer;
+#[cfg(windows)]
+pub mod native_area;
 pub mod network;
 pub mod panel;
 pub mod practice;
 pub mod rescue;
 pub mod running;
+pub mod shell_policy;
 pub mod stage;
 pub mod tasks;
 pub mod tray;
+pub mod tray_host;
+#[cfg(any(test, windows))]
+pub mod tray_image;
+pub mod tray_wire;
 pub mod ui;

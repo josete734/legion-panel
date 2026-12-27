@@ -45,6 +45,7 @@ const AGAIN: usize = 1 << 15;
 const HOTKEY: i32 = 648;
 const KEYBOARD_KEY: i32 = 649;
 const HOME_KEY: i32 = 650;
+const FILES_KEY: i32 = 651;
 const INPUT_TIMER: usize = 11;
 const VERIFY_TIMER: usize = 12;
 const TITLE: *const u16 = w!("Legion Panel");
@@ -190,11 +191,11 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
     if let Some(icon) = &mut icon {
         icon.sync(available_session());
     }
-    let mut home = if guardian.is_some() {
+    let mut home = if let Some(owner) = guardian {
         let Some(mut home) = home::Home::create() else {
             return false;
         };
-        shell.open_desktop();
+        shell.open_desktop(owner);
         if available_session() {
             home.refresh_pins(shell.home_state());
         }
@@ -322,6 +323,16 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
             Some(true)
                 if msg.hwnd == hwnd
                     && msg.message == WM_HOTKEY
+                    && msg.wParam == FILES_KEY as usize =>
+            {
+                if home.is_some() && available_session() && !shell.visible() {
+                    dock.before_capture();
+                    shell.open_at(Some(legion_panel::panel::Page::Files));
+                }
+            }
+            Some(true)
+                if msg.hwnd == hwnd
+                    && msg.message == WM_HOTKEY
                     && msg.wParam == HOME_KEY as usize =>
             {
                 if let Some(home) = &mut home
@@ -442,6 +453,12 @@ fn handle(shell: &mut Shell, hwnd: HWND, msg: &MSG) {
             if !down(VK_MENU) && !down(VK_LWIN) && !down(VK_RWIN) {
                 use legion_panel::keyboard::EditKey;
                 let control = down(VK_CONTROL);
+                if control && v == VK_TAB && l & (1 << 30) != 0 {
+                    return;
+                }
+                if l & (1 << 30) == 0 && shell.file_key(v, control, down(VK_SHIFT)) {
+                    return;
+                }
                 if control && v == VK_F && !down(VK_SHIFT) {
                     if l & (1 << 30) == 0 {
                         shell.find();
@@ -608,6 +625,13 @@ pub fn run<const PRACTICE: bool>(guardian: Option<&Guardian>) -> bool {
                     VK_F8 as u32,
                 ) != 0;
             let registered = WTSRegisterSessionNotification(hwnd, 0) != 0;
+            let files_key = guardian.is_some()
+                && RegisterHotKey(
+                    hwnd,
+                    FILES_KEY,
+                    MOD_NOREPEAT | MOD_CONTROL | MOD_SHIFT,
+                    VK_F7 as u32,
+                ) != 0;
             let home_key = guardian.is_some()
                 && RegisterHotKey(
                     hwnd,
@@ -636,6 +660,9 @@ pub fn run<const PRACTICE: bool>(guardian: Option<&Guardian>) -> bool {
             }
             if keyboard_key {
                 UnregisterHotKey(hwnd, KEYBOARD_KEY);
+            }
+            if files_key {
+                UnregisterHotKey(hwnd, FILES_KEY);
             }
             if home_key {
                 UnregisterHotKey(hwnd, HOME_KEY);

@@ -1,10 +1,10 @@
-# Bandeja sin Explorer · 0.13.1
+# Bandeja sin Explorer · 0.14.0
 
 Esta herramienta portátil comprueba si otra aplicación puede enviar iconos a una bandeja propia en Windows 11 x64. La bandeja de prueba vive en un escritorio Win32 temporal sin Explorer. El escritorio habitual sigue visible con Explorer en marcha. No se configura el inicio de sesión, no se instala nada y no se necesita Hyper-V.
 
 ![Dos iconos recibidos por la bandeja de prueba en Windows 11, tras actualizar el primero y mostrar el segundo](https://raw.githubusercontent.com/josete734/legion-panel/v0.13.1/assets/tray-windows.png)
 
-Vista generada con `Bandeja.exe ver --vista` en la Legion Go con Windows 11, compilación 26300. Los dos iconos proceden de un emisor de prueba independiente. El receptor aceptó siete operaciones, rechazó cero y recibió confirmación de una selección. Explorer siguió respondiendo en el escritorio habitual.
+Imagen histórica de la versión 0.13.1 generada con `Bandeja.exe ver --vista` en la Legion Go con Windows 11, compilación 26300. Los dos iconos proceden de un emisor de prueba independiente. El receptor aceptó siete operaciones, rechazó cero y recibió confirmación de una selección. Explorer siguió respondiendo en el escritorio habitual.
 
 ## Prueba visual
 
@@ -53,3 +53,13 @@ Windows limita los [mensajes de ventanas al mismo escritorio](https://learn.micr
 El receptor y el emisor usan [EnumDesktopWindows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdesktopwindows) para comprobar que la otra ventana está en el mismo escritorio temporal. Verifican también el proceso y el hilo. La prueba se interrumpe si no pueden confirmar el aislamiento.
 
 El transporte interno de la bandeja puede variar entre compilaciones de Windows. La prueba se limita al formato observado en la compilación 26300. Los iconos monocromos que invierten el fondo se aproximan sobre negro. Se omiten avisos emergentes, el menú contextual y la ubicación del icono. La prueba no acredita el arranque de una cuenta sin Explorer ni la recuperación de un escritorio tras un fallo.
+
+## Receptor integrado en el escritorio de la 0.14.0
+
+El panel normal y el ensayo con Explorer conservan la bandeja de Windows. El receptor del escritorio alternativo solo se inicia si la configuración de la cuenta señala exactamente al supervisor del paquete, en Windows 11 Pro x64, en una sesión local disponible, con supervisor activo y sin las dos ventanas del shell de Windows. No basta con cerrar Explorer. El [diagnóstico](https://github.com/josete734/legion-panel/blob/v0.14.0/LABORATORIO.md) no realiza esa configuración.
+
+El receptor tiene su propio hilo y avisa mediante [TaskbarCreated](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar) cuando adquiere la bandeja vacía. Admite hasta 64 registros, incluidos emisores con una [ventana solo de mensajes](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#message-only-windows). Conserva en memoria el dibujo del icono y su identidad. Ignora el texto, la ruta y los mensajes de activación que propone cada cliente. Windows no garantiza que el identificador de ventana que aparece en el paquete autentique al emisor.
+
+Al pulsar un icono se vuelve a comprobar que existe, que sigue visible y que coinciden la ventana, el proceso y su tiempo de creación. Se puede volver a una ventana abierta de la aplicación o elegir entre varias. Una aplicación que vive únicamente en la bandeja, un menú contextual o una notificación emergente aún requieren compatibilidad adicional.
+
+Una prueba nativa de la 0.14.0 ejercita este mismo receptor de mensajes en otro escritorio temporal, dentro de la sesión no interactiva de pruebas. Un segundo proceso usa la API pública de Windows para añadir, ocultar, mostrar con otra imagen, quitar, volver a añadir y quitar un icono. Comprueba que el nuevo registro no hereda la selección anterior y añade y retira otro icono desde una ventana solo de mensajes. En total, ocho operaciones de Windows. Otra prueba mantiene la interfaz bloqueada y confirma que la señal independiente del supervisor libera la bandeja antes de que salga el proceso. Este caso está separado del ensayo visual de siete operaciones de `Bandeja.exe` y del arranque real de una cuenta sin Explorer.

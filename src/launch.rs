@@ -32,7 +32,14 @@ enum Target {
     Program(PathBuf, Option<String>),
     /// An entry in Start, with an optional local exe for artwork only.
     Start(String, Option<String>),
+    /// A declared Store app with no shortcut parameters or executable path.
+    Packaged {
+        id: String,
+        direct: bool,
+    },
     Folder(Folder),
+    /// The desktop handles this in-process. The old path is only for artwork.
+    Files(PathBuf),
     Xbox,
     Settings(&'static str),
 }
@@ -55,17 +62,21 @@ impl App {
     /// Built-in folder actions can be handled directly by the desktop,
     /// without relying on Windows to dispatch a path to Explorer.
     pub fn file_root(&self) -> Option<usize> {
-        match self.target {
-            Target::Folder(Folder::Downloads) => Some(0),
-            Target::Folder(Folder::Documents) => Some(1),
-            _ => None,
-        }
+        let Target::Folder(folder) = self.target else {
+            return None;
+        };
+        crate::files::ROOTS
+            .iter()
+            .position(|&(id, ..)| id == folder)
+    }
+    pub fn opens_browser(&self) -> bool {
+        matches!(self.target, Target::Files(_)) || self.file_root().is_some()
     }
     /// Where Windows keeps its icon: a path or an item of the applications folder.
     pub fn source(&self) -> Option<String> {
         match &self.target {
-            Target::Program(path, _) => path.to_str().map(String::from),
-            Target::Start(id, _) => Some(format!("{APPS}{id}")),
+            Target::Program(path, _) | Target::Files(path) => path.to_str().map(String::from),
+            Target::Start(id, _) | Target::Packaged { id, .. } => Some(format!("{APPS}{id}")),
             Target::Folder(id) => os::folder(*id)?.to_str().map(String::from),
             Target::Xbox => Some(format!("{APPS}{XBOX_APP_ID}")),
             Target::Settings(_) => None,
@@ -86,12 +97,13 @@ impl App {
     }
     /// Stands in for the icon until Windows gives it, or if it has none.
     pub fn glyph(&self) -> char {
+        if let Some(root) = self.file_root() {
+            return crate::files::ROOTS[root].2;
+        }
         match &*self.id {
             "t3" => icons::CODE_XML,
             "edge" => icons::GLOBE,
             "explorer" => icons::FOLDER,
-            "downloads" => icons::DOWNLOAD,
-            "documents" => icons::FILE_TEXT,
             "display" => icons::MONITOR,
             "audio" => icons::VOLUME_2,
             "wifi" => icons::WIFI,
@@ -100,6 +112,24 @@ impl App {
             "keyboard" => icons::KEYBOARD,
             _ if self.game => icons::GAMEPAD_2,
             _ => icons::APP_WINDOW,
+        }
+    }
+}
+
+/// Preserve saved IDs, pin positions and the icon. In desktop mode the
+/// shortcut must never activate a running Explorer window or start a process.
+pub fn for_desktop(catalog: &mut [App]) {
+    for app in catalog {
+        if let Target::Packaged { direct, .. } = &mut app.target {
+            *direct = true;
+        }
+        if matches!(app.id, Cow::Borrowed("explorer"))
+            && let Target::Program(path, _) = &app.target
+        {
+            app.target = Target::Files(path.clone());
+            app.exe.clear();
+            app.name = "Archivos".into();
+            app.keywords = "explorador explorer carpetas windows";
         }
     }
 }
@@ -170,6 +200,28 @@ fn local_icon_path(path: &str) -> bool {
         && path.to_ascii_lowercase().ends_with(".exe")
 }
 
+/// Intentionally conservative. Other IDs keep their original Start behavior.
+/// This check does not grant launch authority: the ID also has to come from
+/// Windows' installed app catalog, never user text, favorites or a URI.
+fn package_id(id: &str) -> bool {
+    let Some((family, app)) = id.split_once('!') else {
+        return false;
+    };
+    let Some((name, publisher)) = family.rsplit_once('_') else {
+        return false;
+    };
+    let component = |s: &str| {
+        s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+    };
+    (3..=50).contains(&name.len())
+        && component(name)
+        && publisher.len() == 13
+        && publisher.bytes().all(|c| c.is_ascii_alphanumeric())
+        && (1..=64).contains(&app.len())
+        && component(app)
+}
+
 /// The known ones come first. If one is also in Start, it is opened from there.
 fn merge(apps: &mut Vec<App>, mut installed: Vec<Installed>) {
     installed.retain(Installed::useful);
@@ -211,7 +263,14 @@ fn merge(apps: &mut Vec<App>, mut installed: Vec<Installed>) {
             game,
             id: Cow::Owned(new.id.clone()),
             keywords: "",
-            target: Target::Start(new.id, local_icon_path(&path).then_some(path)),
+            target: if single && path.is_empty() && package_id(&new.id) {
+                Target::Packaged {
+                    id: new.id,
+                    direct: false,
+                }
+            } else {
+                Target::Start(new.id, local_icon_path(&path).then_some(path))
+            },
         });
     }
 }
@@ -505,6 +564,30 @@ fn discover(
     }
     for (id, name, keywords, target) in [
         (
+            "folder.desktop",
+            "Escritorio",
+            "desktop archivos",
+            Target::Folder(Folder::Desktop),
+        ),
+        (
+            "folder.pictures",
+            "Imágenes",
+            "pictures fotos archivos",
+            Target::Folder(Folder::Pictures),
+        ),
+        (
+            "folder.videos",
+            "Vídeos",
+            "videos archivos",
+            Target::Folder(Folder::Videos),
+        ),
+        (
+            "folder.music",
+            "Música",
+            "music canciones archivos",
+            Target::Folder(Folder::Music),
+        ),
+        (
             "display",
             "Pantalla",
             "ajustes brillo resolución",
@@ -565,12 +648,24 @@ fn dispatch(
 
 pub fn launch(app: &App, permit: impl Fn() -> bool) -> bool {
     match &app.target {
+        Target::Files(_) => false,
         Target::Program(path, entry) => {
             let start = |id: &String| dispatch(command(id).as_ref(), &permit, os::open);
             entry.as_ref().is_some_and(start)
                 || available(path) && dispatch(path.as_os_str(), &permit, os::open)
         }
-        Target::Start(id, _) => dispatch(command(id).as_ref(), permit, os::open),
+        Target::Packaged { id, direct: true } => {
+            if !permit() {
+                return false;
+            }
+            // Only fall back when we never reached the activation call. A
+            // failed or delayed reply must not cause a second launch.
+            os::activate(id, &permit)
+                .unwrap_or_else(|| dispatch(command(id).as_ref(), permit, os::open))
+        }
+        Target::Start(id, _) | Target::Packaged { id, direct: false } => {
+            dispatch(command(id).as_ref(), permit, os::open)
+        }
         Target::Folder(id) => os::folder(*id)
             .is_some_and(|path| path.is_dir() && dispatch(path.as_os_str(), permit, os::open)),
         Target::Settings(section) => open_settings(section, permit),
@@ -841,6 +936,9 @@ mod os {
     pub fn folder(_: super::Folder) -> Option<std::path::PathBuf> {
         None
     }
+    pub fn activate(_: &str, _: &dyn Fn() -> bool) -> Option<bool> {
+        None
+    }
     pub fn open(_: &std::ffi::OsStr) -> bool {
         false
     }
@@ -918,6 +1016,37 @@ mod os {
         }
         let end = buffer.iter().position(|&c| c == 0)?;
         String::from_utf16(&buffer[..end]).ok()
+    }
+
+    pub fn activate(id: &str, permit: &dyn Fn() -> bool) -> Option<bool> {
+        use windows::Win32::{
+            System::Com::{CLSCTX_LOCAL_SERVER, CoAllowSetForegroundWindow, CoCreateInstance},
+            UI::Shell::{
+                AO_NOERRORUI, ApplicationActivationManager, IApplicationActivationManager,
+            },
+        };
+        let wide: Vec<u16> = id.encode_utf16().chain([0]).collect();
+        // SAFETY: the foreground panel owns its COM apartment. The local
+        // server retains activation arguments if the panel exits for a game.
+        let activation: IApplicationActivationManager =
+            unsafe { CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER) }
+                .ok()?;
+        if !permit() {
+            return Some(false);
+        }
+        // Keep focus permission scoped to the system activation manager.
+        let _ = unsafe { CoAllowSetForegroundWindow(&activation, None) };
+        Some(
+            permit()
+                && unsafe {
+                    activation.ActivateApplication(
+                        PCWSTR(wide.as_ptr()),
+                        PCWSTR::null(),
+                        AO_NOERRORUI,
+                    )
+                }
+                .is_ok(),
+        )
     }
 
     pub fn open(target: &OsStr) -> bool {
@@ -1020,6 +1149,44 @@ mod tests {
             path: path.map(String::from),
             options: Some("--touch".into()),
         }
+    }
+
+    #[test]
+    fn only_unambiguous_installed_packages_use_desktop_activation() {
+        let id = "Demo.Photo_8wekyb3d8bbwe!Photo.App";
+        assert!(package_id(id));
+        for other in [
+            "x!A",
+            "not-a-package!A",
+            "Photo_8wekyb3d8bbwe!",
+            "Photo_8wekyb3d8bbwe!App!2",
+            "Photo_8wekyb3d8bbwe!App /c",
+            "Photo_8wekyb3d8bbwe!App\0",
+        ] {
+            assert!(!package_id(other));
+        }
+        let mut package = entry("Photo", id, None);
+        package.options = None;
+        let with_command = entry("Shortcut", id, None);
+        let mut with_exe = entry("Local", id, Some(r"C:\Demo\Photo.exe"));
+        with_exe.options = None;
+        let mut apps = Vec::new();
+        merge(&mut apps, vec![package, with_command, with_exe]);
+        assert_eq!(apps.len(), 3);
+        assert!(matches!(
+            apps[1].target,
+            Target::Packaged { direct: false, .. }
+        ));
+        let original = apps[1].icon_sources();
+        for_desktop(&mut apps);
+        assert!(matches!(apps[0].target, Target::Start(..)));
+        assert!(matches!(
+            apps[1].target,
+            Target::Packaged { direct: true, .. }
+        ));
+        assert!(matches!(apps[2].target, Target::Start(..)));
+        assert_eq!(apps[1].icon_sources(), original);
+        assert!(!launch(&apps[1], || false));
     }
 
     #[test]
@@ -1174,7 +1341,10 @@ mod tests {
         assert_eq!(filtered(&apps, "te ")[0], place(&apps, "Telegram"));
         let all = filtered(&apps, "");
         assert_eq!(all.len(), apps.len());
-        let settings = known().len() - 8;
+        let settings = known()
+            .iter()
+            .filter(|a| matches!(a.target, Target::Settings(_)))
+            .count();
         let end = all[all.len() - settings..].iter();
         assert!(
             end.map(|&i| &apps[i].target)
@@ -1193,8 +1363,35 @@ mod tests {
                     .map(|index| (app.name.as_str(), b.at(index).unwrap().label()))
             })
             .collect();
-        assert_eq!(shortcuts.len(), 2);
+        assert_eq!(shortcuts.len(), crate::files::ROOTS.len());
         assert!(shortcuts.iter().all(|(name, label)| *name == label));
+    }
+    #[test]
+    fn desktop_shortcuts_are_local_and_preserve_pins_after_refresh() {
+        let mut apps = known();
+        let original = apps.clone();
+        let i = place(&apps, "Explorador");
+        assert!(!apps[i].opens_browser());
+        for_desktop(&mut apps);
+        let once = apps.clone();
+        for_desktop(&mut apps);
+        assert_eq!(apps, once);
+        assert_eq!(apps[i].source(), original[i].source());
+        assert_eq!(apps[i].name, "Archivos");
+        assert!(apps[i].exe.is_empty());
+        assert_eq!(filtered(&apps, "Explorador")[0], i);
+        assert!(!launch(&apps[i], || panic!("internal shortcut escaped")));
+        assert_eq!(apps.iter().filter(|a| a.opens_browser()).count(), 7);
+        for (now, before) in apps.iter().zip(&original) {
+            assert_eq!(now.id, before.id);
+            if now.id != "explorer" {
+                assert_eq!(now, before);
+            }
+        }
+        let mut imported = original[i].clone();
+        imported.id = Cow::Owned("explorer".into());
+        for_desktop(std::slice::from_mut(&mut imported));
+        assert!(!imported.opens_browser());
     }
     #[test]
     fn order_and_target_types() {

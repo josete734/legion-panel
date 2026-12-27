@@ -13,6 +13,46 @@ pub struct Window {
     pub exe: String,
 }
 
+/// Split along the long edge of the usable monitor. Recompute the work area
+/// when applying an action so a rotation cannot silently change its meaning.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Half {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Half {
+    pub fn choices([l, t, r, b]: [i32; 4]) -> Option<[Self; 2]> {
+        let w = r.checked_sub(l)?;
+        let h = b.checked_sub(t)?;
+        if w >= h && w >= 640 && h >= 240 {
+            Some([Self::Left, Self::Right])
+        } else if h > w && h >= 480 && w >= 320 {
+            Some([Self::Top, Self::Bottom])
+        } else {
+            None
+        }
+    }
+
+    /// Convert a Win32 RECT into x, y, width and height. The second pane
+    /// keeps the extra pixel on odd-sized screens, including negative origins.
+    pub fn bounds(self, area: [i32; 4]) -> Option<[i32; 4]> {
+        if !Self::choices(area)?.contains(&self) {
+            return None;
+        }
+        let [l, t, r, b] = area;
+        let (w, h) = (r - l, b - t);
+        Some(match self {
+            Self::Left => [l, t, w / 2, h],
+            Self::Right => [l + w / 2, t, w - w / 2, h],
+            Self::Top => [l, t, w, h / 2],
+            Self::Bottom => [l, t + h / 2, w, h - h / 2],
+        })
+    }
+}
+
 fn permitted_image(image: &str) -> bool {
     let name = image.rsplit(['/', '\\']).next().unwrap_or_default();
     !name.is_empty()
@@ -97,7 +137,8 @@ fn exclusions_clear(
 pub(crate) use native::session_executable;
 #[cfg(windows)]
 pub use native::{
-    activate, allowed, foreground, foreground_target, is_foreground, list, running, valid,
+    activate, allowed, foreground, foreground_target, is_foreground, list, process_start, running,
+    valid,
 };
 
 #[cfg(windows)]
@@ -207,6 +248,30 @@ mod native {
         // An unknown session or a service desktop is never a candidate.
         (unsafe { ProcessIdToSessionId(pid, &mut id) } != 0 && id != 0 && id != u32::MAX)
             .then_some(id)
+    }
+
+    /// Distinguish a registration from a later process reusing its PID.
+    pub fn process_start(pid: u32) -> Option<u64> {
+        use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetProcessTimes};
+        // SAFETY: the process handle is query-only and closed on every path.
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return None;
+            }
+            let mut created = FILETIME::default();
+            let ok = GetProcessTimes(
+                process,
+                &mut created,
+                &mut FILETIME::default(),
+                &mut FILETIME::default(),
+                &mut FILETIME::default(),
+            );
+            CloseHandle(process);
+            let started =
+                (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+            (ok != 0 && started != 0).then_some(started)
+        }
     }
 
     /// Audio sessions can outlive an app or belong to a service. Restrict
@@ -445,6 +510,27 @@ mod native {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn halves_stay_inside_work_area_and_reject_a_changed_orientation() {
+        use super::Half::*;
+        let wide = [-1921, -70, 0, 980];
+        assert_eq!(Left.bounds(wide), Some([-1921, -70, 960, 1050]));
+        assert_eq!(Right.bounds(wide), Some([-961, -70, 961, 1050]));
+        assert_eq!(Top.bounds(wide), None);
+        let tall = [49, 1, 849, 1282];
+        assert_eq!(Top.bounds(tall), Some([49, 1, 800, 640]));
+        assert_eq!(Bottom.bounds(tall), Some([49, 641, 800, 641]));
+        assert_eq!(Right.bounds(tall), None);
+        for bad in [
+            [0; 4],
+            [500, 60, 2, 400],
+            [0, 0, 320, 240],
+            [i32::MIN, 0, i32::MAX, 800],
+        ] {
+            assert!(super::Half::choices(bad).is_none());
+        }
+    }
+
     use super::*;
 
     fn browser(hwnd: isize) -> Window {

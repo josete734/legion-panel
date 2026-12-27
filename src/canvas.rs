@@ -525,6 +525,61 @@ pub fn fit(face: Face, size: f32, s: &str, max: f32) -> String {
     format!("{}…", s[..end].trim_end())
 }
 
+/// Greedy paragraph layout, unlike balanced captions. Preserve explicit
+/// line breaks, bound work by the visible rows, and split long unbroken words.
+pub(crate) fn excerpt_lines(size: f32, text: &str, width: f32, rows: usize) -> Vec<String> {
+    let face = Face::Medium;
+    let font = font(face).as_scaled(scale(face, size));
+    let mut out = Vec::new();
+    let mut remaining = text;
+    while !remaining.is_empty() && out.len() < rows {
+        let mut x = 0.;
+        let mut prev = None;
+        let mut space = None;
+        let mut count = remaining.len();
+        for (i, c) in remaining.char_indices() {
+            if c == '\n' {
+                count = i + 1;
+                break;
+            }
+            let id = font.glyph_id(c);
+            if id.0 != 0 {
+                x += prev.map_or(0., |p| font.kern(p, id)) + font.h_advance(id);
+                prev = Some(id);
+            }
+            if c == ' ' && i > 0 {
+                space = Some(i + 1);
+            }
+            if x > width {
+                count = space.unwrap_or(if i == 0 { c.len_utf8() } else { i });
+                break;
+            }
+        }
+        let (part, rest) = remaining.split_at(count);
+        remaining = rest;
+        let mut line = part.trim_end().to_owned();
+        if out.len() + 1 == rows && !rest.trim().is_empty() {
+            line.push('…');
+        }
+        out.push(fit(face, size, &line, width));
+    }
+    out
+}
+
+#[test]
+fn notes_use_the_width_keep_breaks_and_bound_unbroken_words() {
+    let width = measure(Face::Medium, 22., "Salida hacia el faro") + 1.;
+    let text = "Salida hacia el faro antes de las ocho.\n\nMañana";
+    let lines = excerpt_lines(22., text, width, 10);
+    assert_eq!(lines[0], "Salida hacia el faro");
+    assert_eq!(&lines[lines.len() - 2..], ["", "Mañana"]);
+    let lines = excerpt_lines(22., &"é".repeat(4096), width, 3);
+    assert_eq!(lines.len(), 3);
+    assert!(lines[2].ends_with('…'));
+    assert!(lines.iter().all(|l| measure(Face::Medium, 22., l) <= width));
+    assert_eq!(excerpt_lines(22., "éé", 0., 1).len(), 1);
+}
+
 /// Breaks text into at most `lines` of similar length. The last one is cut to
 /// fit. A no-break space holds two words together.
 pub fn wrap(face: Face, size: f32, s: &str, max: f32, lines: usize) -> Vec<String> {

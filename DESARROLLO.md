@@ -4,17 +4,17 @@
 
 La interfaz está escrita en Rust. El mismo código calcula el diseño, dibuja cada pantalla y determina sus zonas táctiles en la aplicación, la demo y las pruebas. Windows se encarga de las ventanas, el audio, las miniaturas en vivo y los controles nativos.
 
-## Estado de 0.13.1
+## Estado de 0.14.0
 
 | Comprobación | Resultado antes de publicar |
 |---|---|
-| Rust 1.100.1 en Apple Silicon | 320 pruebas superadas, incluidas las dos mediciones de dibujo |
+| Rust 1.100.1 en Apple Silicon | 354 pruebas superadas, incluidas las dos mediciones de dibujo |
 | Recorridos de integración | 17 en macOS y 18 en Windows, incluidos en los totales |
 | Formato y Clippy | Correctos para el anfitrión y el destino Windows x64, con advertencias tratadas como errores |
-| Windows 11 x64 en Legion Go | 382 pruebas superadas en los 8 ejecutables de prueba. Se incluyeron las mediciones y las consultas de solo lectura al equipo |
-| ZIP principal | 9 archivos verificados con el manifiesto, incluidos 3 ejecutables |
+| Windows 11 x64 en Legion Go | 424 pruebas superadas en los 8 ejecutables de prueba. Se incluyeron las mediciones y las consultas de solo lectura al equipo |
+| ZIP principal | 11 archivos verificados con el manifiesto, incluidos 4 ejecutables |
 | ZIP de bandeja | 5 archivos verificados con el manifiesto, incluido 1 ejecutable |
-| Demostración de la 0.13.1 | 5.454 fotogramas de vídeo H.264 a 1920 × 1200 y 60 fps, sin pista de audio |
+| Demostración de la 0.14.0 | 5.645 fotogramas de vídeo H.264 a 1920 × 1200 y 60 fps, sin pista de audio |
 
 Las pruebas del Mac cubren navegación, almacenamiento y representación de la interfaz, además de lógica de audio, entrada, dictado y recuperación con datos controlados. El vídeo simula las respuestas del sistema. Ni la compilación ni la simulación confirman la latencia táctil, el reconocimiento de voz o la recuperación real en Windows.
 
@@ -29,7 +29,7 @@ En macOS con Apple Silicon se utilizan Rust estable con rustup, rustfmt, Clippy,
 En las siguientes ejecuciones basta con `./scripts/windows.sh`. El script compila para `x86_64-pc-windows-gnullvm` con `target-cpu=x86-64-v3`. Los programas se ejecutan sin elevar permisos. El empaquetado excluye las rutas de compilación del usuario y fija las marcas de tiempo de los ZIP.
 
 - [windows.sh](scripts/windows.sh) comprueba formato, pruebas y Clippy. Compila las pruebas para Windows sin ejecutarlas y genera los cinco binarios de producción.
-- [package.py](scripts/package.py) comprueba la arquitectura PE, el subsistema, las versiones, los iconos en diez tamaños, las API importadas y los manifiestos. Genera dos distribuciones en `dist`. Cada una tiene su suma SHA-256 externa y una lista de comprobación interna. `Laboratorio.exe` queda fuera de ambas.
+- [package.py](scripts/package.py) comprueba la arquitectura PE, el subsistema, las versiones, los iconos en diez tamaños, las API importadas y los manifiestos. Genera dos distribuciones en `dist`. Cada una tiene su suma SHA-256 externa y una lista de comprobación interna. La distribución principal incluye [Laboratorio.exe](LABORATORIO.md), que permite comprobar la integridad de sus once archivos con la [función de hash de Windows](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcrypthash).
 - [verify-windows.ps1](scripts/verify-windows.ps1) comprueba la distribución principal una vez extraída. Es opcional y no modifica la política de ejecución. [create-shortcut.ps1](scripts/create-shortcut.ps1) solo se utiliza si se desea crear o retirar un acceso directo.
 
 Para ejecutar las pruebas portátiles, incluidas las dos mediciones de dibujo, usa el primer comando. El segundo mide la composición a 2560 × 1600 con optimizaciones. Los tiempos dependen del equipo.
@@ -59,10 +59,12 @@ La galería incluye el teclado sin mando, la posición vertical, el alto contras
 | Entrada | [input.rs](src/input.rs) convierte cuatro ranuras XInput en acciones. Exige reposo al conectar, cancela combinaciones y confirma al soltar A o B. [practice.rs](src/practice.rs) permite comprobar el mando y las zonas de toque. |
 | Interfaz | [layout.rs](src/layout.rs) calcula la geometría. [ui.rs](src/ui.rs) genera caras, zonas de interacción y nombres accesibles. [stage.rs](src/stage.rs) anima por tiempo y repinta las regiones que cambian. [view.rs](src/platform/view.rs) muestra la composición y las miniaturas de Windows. |
 | Inicio y barra | [home.rs](src/home.rs) dibuja los temas y favoritos. [dock.rs](src/dock.rs) adapta la barra al espacio y a los seis accesos opcionales. [El adaptador de Windows](src/platform/dock.rs) negocia una [AppBar](https://learn.microsoft.com/en-us/windows/win32/shell/application-desktop-toolbars) y vuelve al modo flotante si la reserva no se refleja en el área de trabajo. |
-| Biblioteca | [library.rs](src/library.rs) guarda el orden, la vista y las aplicaciones ocultas por identidad. [launch.rs](src/launch.rs) resuelve las entradas de Inicio. [icons.rs](src/platform/icons.rs) intenta obtener la imagen de Windows y usa un símbolo si no está disponible. |
-| Archivos | [files.rs](src/files.rs) consulta solo la carpeta elegida y omite rutas de red, puntos de reanálisis y entradas ocultas o de sistema. [file_ops.rs](src/file_ops.rs) vuelve a comprobar el destino y rechaza sobrescrituras. El límite es de 2.048 elementos y 24 niveles. Una copia interrumpida puede dejar una carpeta de copia incompleta. |
+| Biblioteca | [library.rs](src/library.rs) guarda el orden, la vista y las aplicaciones ocultas por identidad. [launch.rs](src/launch.rs) resuelve las entradas de Inicio. En el escritorio supervisado abre las seis carpetas conocidas dentro de Archivos y puede [activar una aplicación empaquetada](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-iapplicationactivationmanager-activateapplication) por su identificador sin pasar argumentos. [icons.rs](src/platform/icons.rs) intenta obtener la imagen de Windows y usa un símbolo si no está disponible. |
+| Archivos | [files.rs](src/files.rs) consulta solo la carpeta elegida y omite rutas de red, puntos de reanálisis y entradas ocultas o de sistema. [file_ops.rs](src/file_ops.rs) vuelve a comprobar el destino y rechaza sobrescrituras. El límite es de 2.048 elementos y 24 niveles. La pestaña inactiva conserva su ubicación, filtro, orden y selección. Al volver, el panel consulta de nuevo la carpeta. |
+| Copias y deshacer | [file_ops.rs](src/file_ops.rs) cuenta los bytes copiados y limita el indicador al 99 % hasta completar la operación. Duplicar valida el nombre de la copia sin sustituir el original. Una interrupción puede dejar una carpeta de copia incompleta. Para deshacer, se comprueban las identidades de las dos carpetas y del elemento, y que el nombre inicial siga libre. |
+| Vista previa | Los textos se leen como UTF-8 y se limitan a 4 KiB. [media.rs](src/media.rs) comprueba la estructura básica de PNG y JPEG y solicita al decodificador de Windows una imagen orientada de hasta 1.024 píxeles por lado. El máximo de entrada es de 16 MiB, 40 megapíxeles y 8.192 píxeles por lado. |
 | Sonido | [mixer.rs](src/mixer.rs) lee las sesiones de la salida multimedia. Comprueba el dispositivo, el proceso y el [identificador de instancia de audio](https://learn.microsoft.com/en-us/windows/win32/api/audiopolicy/nf-audiopolicy-iaudiosessioncontrol2-getsessioninstanceidentifier) antes de aplicar cambios. La lista se actualiza a petición para que una fila no cambie de aplicación bajo el dedo. |
-| Bandeja | [area.rs](src/area.rs) usa los controles accesibles que ofrece Explorer. [Bandeja.exe](BANDEJA.md) prueba por separado la recepción de iconos en un escritorio Win32 temporal, sin cambiar al usuario de escritorio. |
+| Bandeja | [area.rs](src/area.rs) usa los controles accesibles que ofrece Explorer. [native_area.rs](src/native_area.rs) contiene el receptor del escritorio alternativo. Ambos comprueban la identidad de la aplicación antes de actuar. [Bandeja.exe](BANDEJA.md) prueba por separado la recepción de iconos en un escritorio Win32 temporal, sin cambiar al usuario de escritorio. |
 
 ### Teclado y dictado
 
@@ -75,6 +77,29 @@ El [estado del teclado](src/keyboard.rs) y las [teclas visibles](src/keyboard_ui
 - El teclado no lee ni escribe en el portapapeles. La aplicación no guarda el audio ni un historial del dictado. La aplicación de destino sí recibe el texto que confirmes. Las preferencias se guardan en `%LOCALAPPDATA%\LegionPanel`, en `appearance.txt`, `favorites.txt` y `library.txt`.
 
 ## Pruebas en la Legion Go
+
+### 0.14.0 · Sin pantalla
+
+Se utilizaron Windows 11 Pro x64, compilación 26300, con la consola bloqueada, y una conexión de pruebas en la sesión 0. Explorer se mantuvo activo. Se trabajó con archivos creados para las pruebas.
+
+- En una copia de un árbol de carpetas se interrumpió la transferencia al llegar a la mitad y se comprobó el origen. Para deshacer se probaron cambios del archivo, sustitución de la carpeta de origen y colisión de nombres.
+- El decodificador de Windows aceptaba la cabecera de un PNG incompleto. La comprobación previa ahora rechaza esa muestra. Se verificaron también un PNG completo y la rotación EXIF de una foto JPEG.
+- Dos procesos intercambiaron iconos en un escritorio privado sin entrada mediante [Shell_NotifyIconW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw). La [prueba del receptor](src/tray_integration.rs) comprobó ocho operaciones de Windows, incluidos cambios de visibilidad, de dibujo y de identidad y un alta y una baja desde una ventana de mensajes.
+- El supervisor detectó la pérdida de la ventana de Inicio aun con el panel respondiendo. La señal de salida también retiró el receptor de iconos antes de que terminase el proceso con la interfaz bloqueada. Las pruebas de espera, salida y pérdida de procesos utilizaron ventanas ocultas de prueba. No cambiaron el inicio de sesión.
+- Se contrastaron los dos ZIP con sus sumas y los archivos con ambos manifiestos. Windows bloqueó la ejecución de `verify-windows.ps1`. Sin cambiar esa política, `Laboratorio.exe verificar` aceptó el paquete original y rechazó un archivo modificado, un archivo ausente, una entrada repetida y un manifiesto vacío. La comprobación de equipo identificó Explorer. Las seis medidas interactivas y `Escritorio.exe --comprobar` devolvieron 10 en la sesión 0. El supervisor sin argumentos y `Bandeja.exe comprobar` también rechazaron esa sesión. El panel, su entrada de ensayo y Práctica terminaron sin abrir una interfaz. El verificador rechazó `--guardar` en los dos modos de solo lectura.
+
+Con el perfil de lanzamiento se midió el dibujo de Inicio en memoria. Cada orientación se inició con la caché de Inicio vacía y se midieron 100 cambios de selección.
+
+| Orientación | Primer dibujo | Mediana al cambiar la selección | Percentil 95 |
+|---|---:|---:|---:|
+| Horizontal, 2560 × 1600 | 32,70 ms | 2,16 ms | 2,37 ms |
+| Vertical, 1600 × 2560 | 36,12 ms | 2,93 ms | 4,24 ms |
+
+La prueba de [transiciones](src/stage.rs) recorrió siete pasos a 2560 × 1600. Se conservó el tiempo mínimo de cada fotograma en cinco pasadas. El promedio de dibujo por transición estuvo entre 0,2 y 1,9 ms por fotograma. Esta medida excluye la construcción de la vista, la presentación en pantalla y la latencia táctil.
+
+Falta probar en pantalla esta versión, incluida la activación directa de aplicaciones, la distribución de ventanas, el teclado y el uso de dos carpetas. El recorrido de una sesión iniciada sin Explorer sigue pendiente.
+
+### Recorridos interactivos anteriores · 0.13.0 y 0.13.1
 
 Se probó una Legion Go 8APU1 con Windows 11, compilación 26300, y Explorer activo. Las pruebas interactivas utilizaron clics y teclas remotos. Las de archivos usaron un árbol temporal y las de audio, dos sesiones silenciosas de una misma aplicación de prueba. Las mediciones de dibujo se ejecutaron por separado. La primera pasada se hizo con la 0.13.0. Las correcciones se verificaron en las candidatas de la 0.13.1.
 
@@ -101,11 +126,13 @@ Usa una sesión local desbloqueada, con Explorer y las protecciones de Windows a
 4. **Voz.** Comprueba permisos denegados, falta de motor, silencio y cancelación. Prueba también el botón de teclado de Windows. Ningún fallo debe dejar un micrófono activo ni pulsar Intro.
 5. **Sonido.** Con dos aplicaciones reproduciendo, cambia el volumen de una y silencia la otra. Verifica los niveles en Windows. Cambia la salida y actualiza la lista. Ninguna acción pendiente debería aplicarse a una sesión nueva.
 6. **Barra.** Activa y desactiva los accesos, comprueba los iconos reales, maximiza una ventana y verifica el espacio útil al reservar, plegar y salir. Repite al bloquear y desbloquear la sesión.
-7. **Escritorio.** Verifica la salida normal y la de emergencia con Explorer activo. Evalúa el diagnóstico antes y después y comprueba también Inicio y el Explorador de archivos.
+7. **Archivos.** Abre dos carpetas de prueba, recorre varias fotos con LT y RT, duplica y renombra una. Intenta deshacer el cambio con el nombre anterior ocupado. Después mueve un documento a la otra pestaña, comprueba los datos del destino y deshaz el traslado. En una copia grande comprueba que la cancelación deja el origen intacto.
+8. **Ventanas.** Con dos aplicaciones normales, coloca una en cada mitad del monitor. Prueba las dos orientaciones. Las aplicaciones a pantalla completa, los juegos detectados y las ventanas de tamaño fijo deben quedar fuera de esta prueba.
+9. **Escritorio.** Comprueba la salida normal y la de emergencia con Explorer activo. Aplica el [protocolo del laboratorio](LABORATORIO.md) antes, durante y después. Verifica también Inicio y el Explorador de archivos.
 
 ## Recuperación
 
-El [supervisor](src/recovery.rs) registra Ctrl + Mayús + F11 antes de iniciar el ensayo. Vigila al panel y, si un cierre solicitado no progresa, intenta minimizar sus ventanas. El [diagnóstico](src/rescue.rs) comprueba la identidad y la respuesta del escritorio y la barra. Si ambos faltan, el modo de rescate puede solicitar un único inicio de Explorer. El programa no configura el inicio de sesión.
+El [supervisor](src/recovery.rs) registra Ctrl + Mayús + F11 antes de iniciar el ensayo. Exige que respondan tanto el panel como Inicio. Si el cierre solicitado no progresa, intenta minimizar sus ventanas. Para un escritorio alternativo, una [señal independiente](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw) puede retirar el receptor propio aunque la interfaz se quede bloqueada. El [diagnóstico](src/rescue.rs) comprueba la identidad y la respuesta del escritorio y la barra. Si ambos faltan, el modo de rescate puede solicitar un único inicio de Explorer. El programa no configura el inicio de sesión.
 
 Esta comprobación es de solo lectura y devuelve un código de salida.
 
@@ -125,7 +152,7 @@ Esta comprobación es de solo lectura y devuelve un código de salida.
 
 Si el escritorio no responde, intenta primero **Ctrl + Mayús + F11**. Como vía independiente, abre el Administrador de tareas con **Ctrl + Alt + Supr** y usa «Ejecutar nueva tarea» para abrir `explorer.exe` sin elevar permisos. Si Explorer se está recuperando, espera a que vuelva la barra.
 
-**La sustitución del escritorio de la cuenta sigue fuera de la versión publicada.** Antes de plantearla faltan pruebas en un entorno Windows separado con una cuenta de rescate independiente. Deben cubrir ausencia del ejecutable, caída, bloqueo, pérdida del supervisor, salida de emergencia y reversión del inicio de sesión tras reiniciar. Un código 0 por sí solo no demuestra que Inicio y Archivos funcionen. La [prueba de bandeja](BANDEJA.md) no cubre ese recorrido.
+**La sustitución del escritorio de la cuenta sigue fuera de la versión publicada.** Antes de plantearla faltan pruebas en un entorno Windows separado con una cuenta de rescate independiente. Deben cubrir ausencia del ejecutable, caída, bloqueo, pérdida del supervisor, salida de emergencia y reversión del inicio de sesión tras reiniciar. Un código 0 por sí solo no demuestra que Inicio y Archivos funcionen. La [prueba de bandeja](BANDEJA.md) no cubre ese recorrido. El [protocolo del laboratorio](LABORATORIO.md) separa las pruebas con Explorer de las de inicio alternativo y reversión.
 
 ## Referencias y avisos
 

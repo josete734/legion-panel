@@ -1,7 +1,8 @@
 //! In-memory, single-threaded notification area. Native windows, borrowed
 //! icon handles and untrusted text never cross into the display model.
 use crate::{
-    canvas::Image,
+    canvas::{Image, Shape},
+    icons,
     tray_wire::{self, Operation, Packet},
 };
 
@@ -13,6 +14,7 @@ pub struct Owner {
     pub pid: u32,
     pub tid: u32,
     pub hwnd: u32,
+    pub started: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -21,7 +23,9 @@ enum Key {
     Guid([u8; 16]),
 }
 
+#[derive(Clone)]
 struct Slot {
+    generation: u64,
     owner: Owner,
     key: Key,
     id: u32,
@@ -42,9 +46,10 @@ pub struct Unshown {
     pub pending: usize,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Book {
     items: Vec<Slot>,
+    generation: u64,
 }
 
 impl Book {
@@ -74,6 +79,39 @@ impl Book {
         self.items.iter().filter(|i| !i.hidden && i.art.is_some())
     }
 
+    /// Public registrations contain untrusted artwork and no executable
+    /// action. Never forward a client-provided message or render its tooltip.
+    pub fn receive(
+        &mut self,
+        owner: Owner,
+        channel: usize,
+        bytes: &[u8],
+        raster: impl FnOnce(u32) -> Option<Image>,
+    ) -> bool {
+        tray_wire::public_icon(channel, bytes).is_ok_and(|p| self.apply(owner, p, false, raster))
+    }
+
+    pub fn notifications(&self, name: impl Fn(Owner) -> Option<String>) -> Vec<Notification> {
+        self.visible()
+            .filter_map(|s| {
+                let exe = name(s.owner)?;
+                let label = display_name(&exe)?;
+                Some(Notification {
+                    generation: s.generation,
+                    owner: s.owner,
+                    exe,
+                    label,
+                    art: s.art.clone()?,
+                })
+            })
+            .collect()
+    }
+
+    pub fn contains(&self, selected: &Notification) -> bool {
+        self.visible()
+            .any(|slot| slot.generation == selected.generation && slot.owner == selected.owner)
+    }
+
     fn apply(
         &mut self,
         owner: Owner,
@@ -81,7 +119,7 @@ impl Book {
         fixture: bool,
         raster: impl FnOnce(u32) -> Option<Image>,
     ) -> bool {
-        if owner.hwnd != p.hwnd || owner.pid == 0 || owner.tid == 0 {
+        if owner.hwnd != p.hwnd || owner.pid == 0 || owner.tid == 0 || owner.started == 0 {
             return false;
         }
         let key = p.guid.map_or(Key::Window(p.hwnd, p.id), Key::Guid);
@@ -126,7 +164,12 @@ impl Book {
         let item = match at {
             Some(i) => &mut self.items[i],
             None => {
+                let Some(next) = self.generation.checked_add(1) else {
+                    return false;
+                };
+                self.generation = next;
                 self.items.push(Slot {
+                    generation: next,
                     owner,
                     key,
                     id: p.id,
@@ -161,6 +204,104 @@ impl Book {
         }
         true
     }
+}
+
+/// A short-lived registration. A replacement with the same window and
+/// numeric icon ID must never inherit an already displayed action.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Notification {
+    generation: u64,
+    owner: Owner,
+    exe: String,
+    pub label: String,
+    pub art: Image,
+}
+
+impl std::fmt::Debug for Notification {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Notification").finish_non_exhaustive()
+    }
+}
+
+fn display_name(exe: &str) -> Option<String> {
+    let (name, extension) = exe.rsplit_once('.')?;
+    if !extension.eq_ignore_ascii_case("exe") || name.trim().is_empty()
+        || name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200b}'..='\u{200f}')) {
+        return None;
+    }
+    Some(name.trim().chars().take(64).collect())
+}
+
+impl Notification {
+    pub fn owner(&self) -> Owner {
+        self.owner
+    }
+    pub fn matches(&self, window: &crate::desktop::Window) -> bool {
+        window.pid == self.owner.pid && window.exe.eq_ignore_ascii_case(&self.exe)
+    }
+    pub fn from_executable(&self, exe: &str) -> bool {
+        self.exe.eq_ignore_ascii_case(exe)
+    }
+}
+
+// Reproduce the seven messages offline. No native calls or actual handles.
+// Layout is written independently from the decoder so offsets are testable.
+#[doc(hidden)]
+pub fn packets() -> Vec<Vec<u8>> {
+    let mut list = Vec::new();
+    for (op, id, flags, icon, text) in [
+        (0, 7, 7, 1, "Notas"),
+        (4, 7, 0, 0, ""),
+        (0, 8, 46, 2, "Reloj"),
+        (1, 8, 44, 0, "Temporizador"),
+        (1, 7, 6, 3, "Notas nuevas"),
+        (2, 8, 32, 0, ""),
+        (2, 7, 0, 0, ""),
+    ] {
+        let mut bytes = vec![0; 1484];
+        let mut put = |at: usize, n: u32| bytes[at..at + 4].copy_from_slice(&n.to_le_bytes());
+        put(0, 0x34753423);
+        put(4, op);
+        put(8, 956);
+        put(12, 4242);
+        put(16, id);
+        put(20, flags);
+        put(24, 0x8000 + 37);
+        put(28, icon);
+        if id == 8 {
+            put(944, 0x899bd09a);
+            put(288, u32::from(op == 0));
+            put(292, 1);
+        }
+        if op == 4 {
+            put(808, 4);
+        }
+        for (pair, ch) in bytes[32..288]
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(text.encode_utf16())
+        {
+            pair.copy_from_slice(&ch.to_le_bytes());
+        }
+        list.push(bytes);
+    }
+    list
+}
+
+#[doc(hidden)]
+pub fn artwork(index: u32) -> Option<Image> {
+    let (glyph, color) = match index {
+        1 => (icons::APP_WINDOW, 0xff70_b6ff),
+        2 => (icons::CLOCK, 0xff94_eaca),
+        3 => (icons::FOLDER, 0xfffe_c269),
+        _ => return None,
+    };
+    let mut image = Image::new(48, 48, 0);
+    let mut c = image.canvas();
+    c.fill(Shape::new(0., 0., 48., 48., 13.), color);
+    c.icon(glyph, 28., 24., 24., 0xff14_2031);
+    Some(image)
 }
 
 #[derive(Default)]
@@ -206,7 +347,12 @@ impl Receiver {
         fixture: bool,
         raster: impl FnOnce(u32) -> Option<Image>,
     ) -> Reply {
-        let reply = tray_wire::parse(channel, bytes).ok().and_then(|packet| {
+        let registration = if fixture {
+            tray_wire::parse(channel, bytes)
+        } else {
+            tray_wire::public_icon(channel, bytes)
+        };
+        let reply = registration.ok().and_then(|packet| {
             let op = packet.op;
             if !self.book.apply(owner, packet, fixture, raster) {
                 return None;
@@ -288,15 +434,56 @@ impl Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{artwork, packets};
+
     const APP: Owner = Owner {
         pid: 12,
         tid: 34,
         hwnd: 4242,
+        started: 1,
     };
 
     fn packet(i: usize) -> Packet {
         tray_wire::parse(1, &packets()[i]).unwrap()
+    }
+
+    #[test]
+    fn public_icon_uses_its_owner_and_an_old_click_never_targets_a_re_registration() {
+        let mut book = Book::default();
+        let data = packets();
+        let name = |_| Some("Example.exe".into());
+        assert!(book.receive(APP, 1, &data[0], artwork));
+        assert!(book.receive(APP, 1, &data[2], artwork));
+        let snapshot = book.notifications(name);
+        assert_eq!(snapshot.len(), 1);
+        let icon = &snapshot[0];
+        assert_eq!(icon.label, "Example");
+        assert!(!format!("{icon:?}").contains("Example"));
+        assert_eq!(icon.art, artwork(1).unwrap());
+        assert!(book.contains(icon));
+        assert!(book.receive(APP, 1, &data[4], artwork));
+        assert_eq!(book.notifications(name)[0].art, artwork(3).unwrap());
+        let mut window = crate::desktop::Window {
+            hwnd: 15,
+            pid: APP.pid,
+            title: String::new(),
+            exe: "EXAMPLE.exe".into(),
+        };
+        assert!(icon.matches(&window));
+        window.pid += 1;
+        assert!(!icon.matches(&window));
+        assert!(book.receive(APP, 1, &data[6], artwork));
+        assert!(book.receive(APP, 1, &data[0], artwork));
+        assert!(!book.contains(icon));
+        assert!(book.contains(&book.notifications(name)[0]));
+        for bad in [
+            "bad.dll",
+            "file.exe\n",
+            r"C:\untrusted.exe",
+            "a\u{202e}txt.exe",
+            ".exe",
+        ] {
+            assert!(book.notifications(|_| Some(bad.into())).is_empty());
+        }
     }
 
     #[test]
@@ -370,6 +557,7 @@ mod tests {
             Owner { pid: 88, ..APP },
             Owner { tid: 90, ..APP },
             Owner { hwnd: 8, ..APP },
+            Owner { started: 2, ..APP },
         ] {
             for i in [3, 4, 5, 6] {
                 assert!(!book.apply(other, packet(i), false, artwork));

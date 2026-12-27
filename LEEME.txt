@@ -1,10 +1,10 @@
-LEGION PANEL 0.13.1   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
+LEGION PANEL 0.14.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
 
 ANTES DE EMPEZAR
 
 Cierra Cometa, incluso si está en modo demo. Comprueba el ZIP según
 «Entrega y retirada» y extráelo en una carpeta local nueva. Si falta un
-archivo o falla la verificación, no continúes. Ninguno de los tres
+archivo o falla la verificación, no continúes. Ninguno de los cuatro
 programas está firmado. No requieren administrador ni instalación.
 Si Windows bloquea un archivo, revisa su procedencia y la suma del ZIP.
 Mantén activas las protecciones de Windows.
@@ -77,10 +77,18 @@ biblioteca se conservan. Explorer y el inicio de sesión siguen como estaban.
   Muévete con la cruceta, Tab o las flechas. A o Intro abre la selección.
   Desde el escritorio, B o Esc vuelve a dejar las otras ventanas delante.
   Ctrl + Mayús + F10 abre y oculta el panel.
-• Sal con «Salir del ensayo», Ajustes → Salir del panel o Ctrl + Mayús + F11. Este
+• Durante el ensayo, Ctrl + Mayús + F7 abre Archivos con el panel
+  oculto si el atajo está libre. «Explorador» se convierte en «Archivos».
+  Las seis carpetas de la biblioteca se abren en el panel. Las apps de
+  Microsoft Store compatibles usan el identificador de Windows.
+• En Ajustes → Estado del escritorio pulsa Actualizar o F5. Comprueba
+  qué se abrirá al iniciar sesión, si responden Explorer y el supervisor
+  y de quién es la bandeja. «Ensayo con Explorer» es el estado normal.
+  La lectura no cambia ajustes ni prueba la recuperación.
+• Sal con «Salir del ensayo» en Inicio o Ajustes, o Ctrl + Mayús + F11. Este
   atajo pertenece a un proceso independiente que solo dura el ensayo.
   Si el atajo ya está ocupado, el ensayo no empieza.
-• Si el panel deja de responder, el supervisor le pide que cierre.
+• Si el panel o Inicio dejan de responder, el supervisor pide el cierre.
   Si no sale, intenta minimizar sus ventanas visibles, incluida la barra.
   Cuando faltan tanto el escritorio como la barra de Windows, intenta
   abrir Explorer una vez. Si el supervisor termina, el panel también
@@ -98,6 +106,9 @@ biblioteca se conservan. Explorer y el inicio de sesión siguen como estaban.
   12 que faltan ambos y 13 que no se ha podido confirmar el escritorio.
   El diagnóstico no prueba que Inicio funcione. Para intentar recuperar
   el escritorio puedes ejecutar Escritorio.exe --recuperar.
+• Laboratorio.exe permite comparar dos lecturas del escritorio. Consulta
+  LABORATORIO.md para las medidas «equipo», «base», «ensayo» y «bandeja».
+  El programa solo observa. No instala nada ni modifica las directivas.
 • No configures el panel como único escritorio de la cuenta. Aún falta
   comprobar el rescate tras iniciar sesión en un entorno aislado.
 
@@ -141,13 +152,16 @@ normal empieza apagada si no la habías activado.
 
 BANDEJA DEL SISTEMA
 
-La prueba «Bandeja sin Explorer» de la versión 0.13.1 se distribuye
+La prueba «Bandeja sin Explorer» de la versión 0.14.0 se distribuye
 por separado en Legion-Bandeja. No hace falta instalarla para usar
 el panel. El receptor de prueba nunca se inicia desde el panel.
 
 En Inicio o Ajustes pulsa X o F2. También puedes tocar la batería.
 Si abres la bandeja desde Inicio durante el ensayo, B o la flecha
 vuelven a Inicio. Desde Ventanas, F2 abre las acciones de la ventana.
+En las ventanas normales que admiten cambio de tamaño puedes elegir
+una mitad del área de trabajo. En vertical aparecen las opciones de
+arriba y abajo. Restaura antes las ventanas minimizadas o maximizadas.
 
 • Arriba se muestran la red local, Bluetooth, batería y salida de audio.
   Toca un elemento para abrir su configuración en Windows. El estado
@@ -177,8 +191,12 @@ vuelven a Inicio. Desde Ventanas, F2 abre las acciones de la ventana.
   si se ha abierto. El panel no vuelve a pulsar por ti.
 • «Iconos ocultos», si aparece, abre el desplegable propio de Windows.
   Para otros iconos y menús usa la bandeja de Windows con Win + B.
-  Sin Explorer se mantienen los controles del panel. Los iconos de
-  aplicaciones que dependen de la bandeja de Windows dejan de estar ahí.
+• En una sesión de prueba configurada expresamente con este paquete
+  como escritorio, el receptor propio requiere que falten el escritorio
+  y la barra de Explorer. Solo entonces acepta iconos compatibles.
+  Actualiza para verlos. Al elegir uno se buscan ventanas abiertas de
+  la misma aplicación. Los menús, las notificaciones emergentes y las
+  aplicaciones que solo tienen icono siguen necesitando soporte adicional.
 • En modo normal busca «Legion Panel» en la bandeja de Windows o en su
   desplegable. Un clic abre la bandeja del panel. Con el botón derecho
   puedes abrir el panel, ir a la bandeja o salir. No se añade este acceso
@@ -187,9 +205,13 @@ vuelven a Inicio. Desde Ventanas, F2 abre las acciones de la ventana.
 ARCHIVOS
 
 En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
-«Archivos». El acceso «Explorador» abre directamente el de Windows.
+«Archivos». En el panel normal, «Explorador» abre el de Windows.
 
 • Elige Descargas, Documentos, Escritorio, Imágenes, Vídeos o Música.
+  Toca «Otra carpeta» para abrir una segunda ubicación. Usa las pestañas,
+  izquierda o derecha con la lista activa o Ctrl + Tab. Al volver se lee
+  la carpeta de nuevo y se intenta recuperar el filtro, el orden y la
+  selección. Salir de Archivos u ocultar el panel cierra las pestañas.
 • En esa misma pantalla toca «Unidades y tarjetas SD» o pulsa X o F2.
   El panel consulta las unidades locales cuando lo pides. Desde esa
   vista puedes navegar, abrir documentos y copiar archivos o carpetas a
@@ -206,19 +228,43 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   al ordenar, también durante una búsqueda con el teclado cerrado.
 • «Abrir» pide confirmación y usa la aplicación predeterminada. Se
   admiten TXT, PDF, imágenes y algunos formatos de audio y vídeo.
-  Para otros tipos usa «Localizar en el Explorador».
-• Al elegir «Cambiar nombre», el teclado selecciona el nombre actual.
+  «Localizar en el Explorador» solo aparece en el panel normal.
+• Para consultar un elemento sin abrirlo usa Espacio o Ctrl + I fuera
+  del teclado de búsqueda, o elige Vista previa o Información en Acciones.
+  Los TXT y MD muestran hasta diez líneas de los primeros 4 KiB en UTF-8.
+  PNG y JPEG admiten hasta 16 MiB, 8.192 píxeles por lado y 40 megapíxeles.
+  Con las flechas de la cabecera, izquierda y derecha, LT y RT o un gesto
+  de página puedes pasar de una foto a otra o de un texto a otro sin
+  salir de la vista previa. Se respeta el orden y el filtro de la carpeta.
+  Al volver queda seleccionado el último archivo que has visto.
+  Los otros elementos muestran la información disponible en la lista.
+  Los datos pueden haber cambiado. Vuelve a la lista y pulsa F5.
+• Ctrl + N crea un documento .txt vacío. Ctrl + Mayús + N crea una carpeta.
+  Ambas opciones están también en Acciones. Confirma el nombre en pantalla.
+• «Cambiar nombre» o F2 selecciona el nombre de un elemento editable.
   Escribe para sustituirlo o toca el texto para ir al final. Se conserva
   la extensión del archivo. Antes de crear una carpeta o cambiar el nombre
   comprueba el resultado en la confirmación. Cancelar es la primera opción.
-• Para copiar o mover un archivo o carpeta, elige la acción, entra en
-  la carpeta de destino y pulsa «Pegar aquí» en Acciones. Si está vacía,
+• «Duplicar» o Ctrl + Mayús + D crea una copia en la misma carpeta.
+  Se mantiene la extensión y se propone un nombre libre. Si alguien lo
+  usa después, la operación se detiene. La opción requiere una lista
+  completa y sin transferencias pendientes. También sirve con carpetas.
+• Para copiar o mover un archivo o carpeta, elige la acción o pulsa
+  Ctrl + C o Ctrl + X. Cambia a la otra pestaña o navega al destino.
+  Pulsa «Pegar aquí» o Ctrl + V en una carpeta completa y sin filtro. Si está vacía,
   puedes tocar «Pegar aquí» directamente o pulsar A. Comprueba las líneas
   «Origen» y «Destino» antes de confirmar. Espera al aviso de finalización.
   No se usa el portapapeles de Windows. No se sobrescribe
   ningún elemento. Solo se puede mover dentro de la misma unidad.
   Mantén el panel abierto hasta que termine. Las copias tienen un límite
-  de dos minutos. Si se interrumpen, comprueba el destino.
+  de dos minutos. El porcentaje indica bytes copiados. «Cancelar copia»,
+  Esc o B solicitan la interrupción. Espera al resultado y revisa el destino.
+• Para deshacer el último traslado o cambio de nombre usa Ctrl + Z o
+  «Deshacer último cambio» en la carpeta de destino. Confirma la operación.
+  No se sustituye ningún archivo si el nombre original está ocupado.
+  El recibo solo dura mientras permanezcas en Archivos y no realices otro
+  cambio. Crear o copiar archivos no tiene deshacer. En el teclado de
+  búsqueda, Ctrl + Z se refiere al texto que se acaba de borrar.
 • «Copiar a…» admite carpetas vacías y árboles de hasta 2.048 elementos
   en total y 24 niveles contando el destino. Si hay elementos ocultos,
   del sistema, enlaces o nombres no admitidos, se rechaza la copia.
@@ -377,17 +423,26 @@ con el dron. El modo demo de Cometa también queda excluido.
 
 ENTREGA Y RETIRADA
 
-Los scripts son opcionales. En PowerShell, desde la carpeta extraída,
-si tu política de ejecución lo permite, puedes usar
+Antes de extraer el ZIP, abre PowerShell en la carpeta de la descarga.
+
+    Get-FileHash .\Legion-Panel-0.14.0-win-x64.zip -Algorithm SHA256
+
+Compara el resultado con el .zip.sha256 externo. Si coincide, extrae el
+paquete completo. Desde la nueva carpeta local puedes comprobar los
+once archivos de SHA256SUMS.txt sin ejecutar scripts ni elevar permisos.
+
+    .\Laboratorio.exe verificar
+
+Si falta un archivo o si alguno ha cambiado, la comprobación falla.
+Las sumas no autentican al autor. Los scripts siguientes son opcionales
+y solo se usan si la política de ejecución ya lo permite.
 
     .\scripts\verify-windows.ps1
     .\scripts\create-shortcut.ps1 -Add
     .\scripts\create-shortcut.ps1 -Remove
 
-El primero exige las nueve entradas en SHA256SUMS.txt y comprueba los
-archivos. También muestra datos locales del equipo. No autentica al autor.
-Si tu equipo no permite scripts, puedes usar Get-FileHash con el ZIP
-original y cotejarlo con el archivo .zip.sha256 externo antes de extraerlo.
+El primero exige las once entradas en SHA256SUMS.txt y comprueba los
+archivos. También muestra datos locales del equipo.
 El acceso directo del panel es manual, sin inicio automático. Para retirar
 el panel, sal, vuelve al perfil original, quita el acceso si lo creaste y
 retira la carpeta extraída. Los favoritos y las preferencias están en
@@ -395,9 +450,10 @@ retira la carpeta extraída. Los favoritos y las preferencias están en
 el panel cerrado cambia el nombre de library.txt. Se conserva favorites.txt.
 
 Compilado desde macOS para el procesador de la Legion Go (x86-64-v3).
-Pruebas remotas en Legion Go con Windows 11 y Explorer activo.
-La 0.13.1 corrige la copia de carpetas. Se han verificado el teclado,
-el dictado hasta la revisión, el mezclador y la salida del ensayo.
+La 0.14.0 incorpora dos pestañas, vista previa, duplicados, progreso de
+copia, deshacer y un diagnóstico del escritorio. La bandeja propia se prueba
+en un escritorio aislado. Consulta DESARROLLO.md en el repositorio
+para distinguir las pruebas automáticas de las interactivas.
 Quedan por comprobar el tacto y los mandos físicos, la precisión del
 dictado y la recuperación tras iniciar sesión sin Explorer.
 Guía del modelo 8APU1 de Lenovo

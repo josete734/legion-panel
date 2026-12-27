@@ -1,20 +1,17 @@
-//! A standalone test executable. No entry point in the desktop supervisor or
-//! the normal panel creates a tray host.
+//! Standalone exercise of the same icon decoder on an inactive desktop.
+use legion_panel::tray_host::{Owner, Receiver, Reply, Report, Unshown, artwork, packets};
 use legion_panel::{
     canvas::{self, Face, Image, Shape},
     icons,
     ui::DARK,
 };
+#[cfg(windows)]
+use legion_panel::{tray_host, tray_image, tray_wire};
 use std::{io::Write, process::ExitCode};
-use tray_host::{Owner, Receiver, Reply, Report, Unshown};
-mod tray_host;
-#[cfg(any(windows, test))]
-mod tray_image;
 #[cfg(windows)]
 mod tray_native;
 #[cfg(windows)]
 mod tray_sender;
-mod tray_wire;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
@@ -40,69 +37,12 @@ fn options(args: &[String]) -> Option<(Mode, bool)> {
     }
 }
 
-// Reproduce the seven messages offline. No native calls or actual handles.
-// Layout is written independently from the decoder so offsets are testable.
-fn packets() -> Vec<Vec<u8>> {
-    let mut list = Vec::new();
-    for (op, id, flags, icon, text) in [
-        (0, 7, 7, 1, "Notas"),
-        (4, 7, 0, 0, ""),
-        (0, 8, 46, 2, "Reloj"),
-        (1, 8, 44, 0, "Temporizador"),
-        (1, 7, 6, 3, "Notas nuevas"),
-        (2, 8, 32, 0, ""),
-        (2, 7, 0, 0, ""),
-    ] {
-        let mut bytes = vec![0; 1484];
-        let mut put = |at: usize, n: u32| bytes[at..at + 4].copy_from_slice(&n.to_le_bytes());
-        put(0, 0x34753423);
-        put(4, op);
-        put(8, 956);
-        put(12, 4242);
-        put(16, id);
-        put(20, flags);
-        put(24, 0x8000 + 37);
-        put(28, icon);
-        if id == 8 {
-            put(944, 0x899bd09a);
-            put(288, u32::from(op == 0));
-            put(292, 1);
-        }
-        if op == 4 {
-            put(808, 4);
-        }
-        for (pair, ch) in bytes[32..288]
-            .as_chunks_mut::<2>()
-            .0
-            .iter_mut()
-            .zip(text.encode_utf16())
-        {
-            pair.copy_from_slice(&ch.to_le_bytes());
-        }
-        list.push(bytes);
-    }
-    list
-}
-
-fn artwork(index: u32) -> Option<Image> {
-    let (glyph, color) = match index {
-        1 => (icons::APP_WINDOW, 0xff70_b6ff),
-        2 => (icons::CLOCK, 0xff94_eaca),
-        3 => (icons::FOLDER, 0xfffe_c269),
-        _ => return None,
-    };
-    let mut image = Image::new(48, 48, 0);
-    let mut c = image.canvas();
-    c.fill(Shape::new(0., 0., 48., 48., 13.), color);
-    c.icon(glyph, 28., 24., 24., 0xff14_2031);
-    Some(image)
-}
-
 fn replay(mut observe: impl FnMut(&Receiver)) -> Option<Report> {
     let owner = Owner {
         pid: 12,
         tid: 34,
         hwnd: 4242,
+        started: 1,
     };
     let mut trial = Receiver::default();
     for (n, packet) in packets().iter().enumerate() {

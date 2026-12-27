@@ -11,7 +11,7 @@ use legion_panel::{
     area, audio, brightness,
     canvas::legible,
     desktop::{self, Window},
-    files::{Browser, Listing, Operation},
+    files::{Browser, Change, CopyProgress, CopyStage, Listing, Operation, Preview},
     input::{Action, Input},
     keyboard::{self as kb, Cap},
     launch::{self, App, FavoriteEditor},
@@ -31,6 +31,29 @@ use std::{
     },
     time::Duration,
 };
+
+/// Use the window's monitor, including any reserved taskbar. No positioning
+/// for fixed-size, minimized, maximized or borderless fullscreen windows.
+fn tile_area(hwnd: HWND) -> Option<[i32; 4]> {
+    // SAFETY: all handles are queried synchronously and may go stale.
+    unsafe {
+        if GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME == 0
+            || IsZoomed(hwnd) != 0
+            || IsIconic(hwnd) != 0
+        {
+            return None;
+        }
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL), &mut info) == 0 {
+            return None;
+        }
+        let r = info.rcWork;
+        Some([r.left, r.top, r.right, r.bottom])
+    }
+}
 
 /// How long something has to be held on the pad to say so.
 const HELD: u64 = 700;
@@ -138,6 +161,9 @@ pub(super) struct Shell {
     adjustments: mixer::Queue,
     next_details: u64,
     area: Option<Job<area::Listing>>,
+    tray_host: Option<legion_panel::native_area::Host>,
+    supervisor: Option<u32>,
+    status: Option<Job<legion_panel::shell_policy::Report>>,
     icon_action: Option<Job<bool>>,
     verify: Option<Window>,
     input: Input,
@@ -161,7 +187,9 @@ pub(super) struct Shell {
     dimming: i32,
     light_read: bool,
     folder: Option<Job<Option<Listing>>>,
-    change: Option<Job<Result<String, &'static str>>>,
+    preview: Option<Job<Preview>>,
+    progress: Option<Arc<CopyProgress>>,
+    change: Option<Job<Result<Change, &'static str>>>,
     confirm_after: u64,
     cursor: Option<(String, usize)>,
     opened: u64,
@@ -221,6 +249,9 @@ impl Shell {
             adjustments: mixer::Queue::default(),
             next_details: 0,
             area: None,
+            tray_host: None,
+            supervisor: None,
+            status: None,
             icon_action: None,
             verify: None,
             input: Input::default(),
@@ -237,6 +268,8 @@ impl Shell {
             dimming: 0,
             light_read: false,
             folder: None,
+            preview: None,
+            progress: None,
             change: None,
             confirm_after: 0,
             cursor: None,
@@ -367,6 +400,12 @@ impl Shell {
             read => read.ok(),
         };
         self.apps = None;
+        let read = read.map(|mut apps| {
+            if self.s.rehearsal {
+                launch::for_desktop(&mut apps);
+            }
+            apps
+        });
         let Some(catalog) = read.filter(|new| *new != self.s.catalog) else {
             return false;
         };
@@ -780,8 +819,17 @@ impl Shell {
     pub fn open(&mut self) {
         self.open_at(None);
     }
-    pub fn open_desktop(&mut self) {
+    pub fn open_desktop(&mut self, guardian: &legion_panel::rescue::windows::Guardian) {
         self.s.rehearsal = true;
+        self.supervisor = Some(guardian.pid());
+        self.tray_host = legion_panel::native_area::Host::start(guardian, self.hwnd as isize);
+        self.s.own_tray = self.tray_host.is_some();
+        launch::for_desktop(&mut self.s.catalog);
+        self.s.filtered = self
+            .s
+            .library
+            .items(&self.s.catalog, &self.s.favorites, "", false);
+        self.sources = sources(&self.s.catalog);
         self.s.prefs.dock = true;
         self.s.prefs.reserved = unsafe { !GetShellWindow().is_null() };
         // The desktop is the first page. Populate the dock without opening
@@ -926,8 +974,11 @@ impl Shell {
             self.closed = now();
         }
         self.cancel_jobs();
+        self.status = None;
         self.music = None;
         self.folder = None;
+        self.preview = None;
+        self.progress = None;
         if let Some(job) = self.change.take() {
             job.cancel.store(true, Ordering::Release);
             // Give CopyFileEx a chance to remove its incomplete destination
@@ -939,6 +990,7 @@ impl Shell {
         self.s.work = Tasks::default();
         self.cursor = None;
         self.s.files = Browser::default();
+        self.s.file_tabs = Default::default();
         self.visible = false;
         unsafe {
             KillTimer(self.hwnd, INPUT_TIMER);
@@ -1092,23 +1144,28 @@ impl Shell {
         let completed = change.is_some();
         if let Some(result) = change {
             self.change = None;
+            self.progress = None;
             self.s.work.busy = false;
             let (transfer, saved) = match self.s.work.request.as_ref() {
                 Some(Request::Change(Operation::Copy(_))) => (true, "Copia completada."),
+                Some(Request::Change(Operation::Duplicate(..))) => (false, "Duplicado creado."),
                 Some(Request::Change(Operation::Move(_))) => (true, "Elemento movido."),
                 Some(Request::Change(Operation::Rename(..))) => (false, "Nombre cambiado."),
+                Some(Request::Change(Operation::Undo(_))) => (false, "Cambio deshecho."),
+                Some(Request::Change(Operation::CreateText(_))) => (false, "Documento creado."),
                 Some(Request::Change(Operation::CreateFolder(_))) => (false, "Carpeta creada."),
                 _ => (false, "Cambios guardados."),
             };
-            let timeout = match self.s.work.request.as_ref() {
-                Some(Request::Change(Operation::Copy(item))) if item.is_dir() => {
+            let timeout = match self.s.work.request.as_ref().and_then(Request::copy_source) {
+                Some(item) if item.is_dir() => {
                     "Comprueba si quedó una «Copia incompleta» en el destino."
                 }
                 _ => "Comprueba el destino antes de volver a intentarlo.",
             };
             self.leave_actions();
             match result {
-                Some(Ok(name)) => {
+                Some(Ok(Change { name, undo })) => {
+                    self.s.work.undo = undo;
                     if transfer {
                         self.s.work.transfer = None;
                     }
@@ -1128,7 +1185,35 @@ impl Shell {
             .as_ref()
             .filter(|_| self.s.nav.page() == Page::Files)
             .and_then(Job::poll);
-        let any = completed || listing.is_some() || light.is_some() || player.is_some();
+        let preview = self.preview.as_ref().and_then(Job::poll);
+        let status = self.status.as_ref().and_then(Job::poll);
+        if let Some(result) = status {
+            self.status = None;
+            if self.s.nav.page() == Page::DesktopStatus {
+                self.s.report = result.unwrap_or(legion_panel::shell_policy::Report::Unavailable);
+            }
+        }
+        let mut advanced = false;
+        if let Some(progress) = &self.progress
+            && self.s.work.copying != Some(CopyStage::Cancelling)
+        {
+            let at = Some(progress.current());
+            advanced = self.s.work.copying != at;
+            self.s.work.copying = at;
+        }
+        let any = completed
+            || advanced
+            || status.is_some()
+            || preview.is_some()
+            || listing.is_some()
+            || light.is_some()
+            || player.is_some();
+        if let Some(result) = preview {
+            self.preview = None;
+            if self.s.nav.page() == Page::Preview {
+                self.s.work.preview = result.unwrap_or(Preview::Unavailable);
+            }
+        }
         if let Some(result) = listing {
             self.folder = None;
             let at = self.s.files.finish(result.flatten(), self.cursor.take());
@@ -1174,6 +1259,7 @@ impl Shell {
         }
         match self.s.nav.page() {
             Page::Mixer => self.read_mixer(),
+            Page::DesktopStatus => self.read_status(),
             Page::Windows => {
                 self.refresh_windows();
                 self.s.nav.select(0);
@@ -1191,11 +1277,14 @@ impl Shell {
         self.folder = None;
         self.cursor = None;
         self.s.files = Browser::default();
+        self.s.file_tabs = Default::default();
         self.s.nav.push(Page::Files);
     }
     fn read_folder(&mut self, restore: Option<(String, usize)>) {
         self.s.nav.select(0);
-        self.s.files.pending();
+        if !self.s.files.loading {
+            self.s.files.pending();
+        }
         self.cursor = restore;
         let location = self.s.files.location.clone();
         self.folder = Job::start(self.hwnd, self.session, move |permit| location.read(permit));
@@ -1203,6 +1292,27 @@ impl Shell {
             self.s.files.finish(None, None);
         }
     }
+    fn switch_files(&mut self) {
+        if !self.s.can_switch_files() {
+            return;
+        }
+        let Some(at) = self
+            .s
+            .file_tabs
+            .switch(&mut self.s.files, self.s.nav.selected())
+        else {
+            return;
+        };
+        self.folder = None;
+        self.cursor = None;
+        self.s.notice.clear();
+        self.s.nav.select(at);
+        if !self.s.files.home() {
+            self.read_folder(None);
+        }
+        self.rearm_pad();
+    }
+
     fn parent_folder(&mut self) {
         self.folder = None;
         if let Some(cursor) = self.s.files.up() {
@@ -1216,6 +1326,9 @@ impl Shell {
         }
     }
     fn explore(&mut self, index: Option<usize>) {
+        if self.s.rehearsal {
+            return;
+        }
         let Some(target) = self.s.files.selection(index) else {
             return;
         };
@@ -1235,12 +1348,32 @@ impl Shell {
         self.rearm_pad();
     }
     fn file_menu(&mut self, index: Option<usize>) {
-        if let Some(menu) = Menu::files(&self.s.files, index, self.s.work.transfer.is_some()) {
+        if let Some(menu) = self.s.file_actions(index) {
             if let Some(i) = index {
                 self.s.nav.select(i)
             }
             self.open_menu(menu);
         }
+    }
+    fn step_preview(&mut self, forward: bool) {
+        if self.preview.is_some() || self.view.moving() {
+            return;
+        }
+        let Some(next) = self.s.preview_neighbours()[usize::from(forward)] else {
+            return;
+        };
+        // Recreate the same snapshot and navigation stack as opening the
+        // item directly. Back now lands on the last explicitly viewed item.
+        self.leave_actions();
+        let Some(menu) = self.s.file_actions(Some(next)) else {
+            return;
+        };
+        let Some(action) = menu.entries.iter().position(|&e| e == Task::Inspect) else {
+            return;
+        };
+        self.s.nav.select(next);
+        self.open_menu(menu);
+        self.task(action);
     }
     fn window_menu(&mut self, i: usize) {
         let Some(w) = self.s.windows.get(i).cloned() else {
@@ -1254,27 +1387,27 @@ impl Shell {
         // SAFETY: query only. The handle is validated again on execution.
         let (maximized, minimized) = unsafe { (IsZoomed(hwnd) != 0, IsIconic(hwnd) != 0) };
         let game = self.game_window(&w);
-        self.open_menu(Menu::window(
-            w,
-            self.s.window_name(i).into(),
-            maximized,
-            minimized,
-            game,
-        ));
+        self.open_menu(
+            Menu::window(w, self.s.window_name(i).into(), maximized, minimized, game)
+                .with_halves(tile_area(hwnd)),
+        );
     }
     fn leave_actions(&mut self) {
+        self.preview = None;
         self.typing(false);
         while self.s.nav.nested()
             && matches!(
                 self.s.nav.page(),
-                Page::Actions | Page::Name | Page::Confirm
+                Page::Actions | Page::Name | Page::Confirm | Page::Preview
             )
         {
             self.s.nav.back();
         }
         let transfer = self.s.work.transfer.take();
+        let undo = self.s.work.undo.take();
         self.s.work = Tasks {
             transfer,
+            undo,
             ..Tasks::default()
         };
         self.rearm_pad();
@@ -1296,9 +1429,10 @@ impl Shell {
         };
         let target = menu.target.clone();
         match (cmd, target) {
-            (Task::Minimize | Task::Maximize | Task::Restore, Subject::Window(w)) => {
-                self.manage_window(cmd, &w)
-            }
+            (
+                Task::Minimize | Task::Maximize | Task::Restore | Task::Place(_),
+                Subject::Window(w),
+            ) => self.manage_window(cmd, &w),
             (Task::Activate, Subject::Window(w)) => {
                 self.leave_actions();
                 self.choose_window(w)
@@ -1317,19 +1451,49 @@ impl Shell {
                 self.leave_actions();
                 self.read_folder(None);
             }
+            (Task::Inspect | Task::Info, Subject::Entry(item, _)) => {
+                self.s.work.preview = if item.previewable() {
+                    self.preview =
+                        Job::start_for(self.hwnd, self.session, 4000, move |permitted| {
+                            item.preview(permitted)
+                        });
+                    if self.preview.is_some() {
+                        Preview::Loading
+                    } else {
+                        Preview::Unavailable
+                    }
+                } else {
+                    Preview::Info
+                };
+                self.s.nav.push(Page::Preview);
+                self.rearm_pad();
+            }
             (Task::ShowFolder, Subject::Directory) => self.explore(None),
             (Task::Open, Subject::Entry(item, _)) if item.can_open() => {
                 self.prepare(Request::Open(item))
             }
             (Task::Reveal, Subject::Entry(_, at)) => self.explore(Some(at)),
-            (Task::NewFolder, _) | (Task::Rename, Subject::Entry(..)) => {
+            (Task::Undo, Subject::Directory | Subject::Entry(..)) => {
+                if let Some(ticket) = self.s.work.undo.clone() {
+                    self.prepare(Request::Change(Operation::Undo(ticket)));
+                }
+            }
+            (Task::NewFolder | Task::NewText, _) | (Task::Rename, Subject::Entry(..)) => {
                 let rename = match &menu.target {
                     Subject::Entry(item, _) if cmd == Task::Rename => Some(item.clone()),
                     _ => None,
                 };
                 self.s.work.begin_name(rename);
+                self.s.work.text_file = cmd == Task::NewText;
                 self.s.nav.push(Page::Name);
                 self.typing(true);
+            }
+            (Task::Duplicate, Subject::Entry(item, _)) => {
+                if let Some(op) = self.s.files.duplicate(item) {
+                    self.prepare(Request::Change(op));
+                } else {
+                    self.tell("No hay un nombre libre para la copia. Revisa la carpeta.");
+                }
             }
             (Task::Copy | Task::Move, Subject::Entry(item, _)) => {
                 self.leave_actions();
@@ -1338,7 +1502,7 @@ impl Shell {
                 } else {
                     Operation::Move(item)
                 });
-                self.tell("Entra en la carpeta de destino y elige «Pegar aquí».");
+                self.tell("Elige el destino en la otra pestaña y pulsa «Pegar aquí».");
             }
             (Task::CancelTransfer, _) => {
                 self.s.work.transfer = None;
@@ -1362,6 +1526,25 @@ impl Shell {
         // application to handle close/save itself, never terminate a process.
         let sent = unsafe {
             match cmd {
+                Task::Place(side) if !self.game_window(w) => {
+                    let Some([x, y, width, height]) =
+                        tile_area(hwnd).and_then(|area| side.bounds(area))
+                    else {
+                        return self.stale();
+                    };
+                    if !self.may_write() || !desktop::valid(w) {
+                        return self.stale();
+                    }
+                    SetWindowPos(
+                        hwnd,
+                        null_mut(),
+                        x,
+                        y,
+                        width,
+                        height,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_NOOWNERZORDER,
+                    )
+                }
                 Task::Close => PostMessageW(hwnd, WM_CLOSE, 0, 0),
                 Task::Minimize => ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE),
                 Task::Maximize => ShowWindowAsync(hwnd, SW_MAXIMIZE),
@@ -1401,15 +1584,24 @@ impl Shell {
             Request::Close(w) => self.manage_window(Task::Close, &w),
             Request::Change(operation) => {
                 let location = self.s.files.location.clone();
-                let limit = if matches!(operation, Operation::Copy(_)) {
+                let limit = if operation.copy_source().is_some() {
                     Deadline::COPY_MS
                 } else {
                     Deadline::TIMEOUT_MS
                 };
+                let progress = Arc::new(CopyProgress::default());
+                let worker = Arc::clone(&progress);
                 self.change = Job::start_for(self.hwnd, self.session, limit, move |permit| {
-                    location.apply(operation, permit)
+                    location.change_with_progress(operation, permit, &worker)
                 });
                 self.s.work.busy = self.change.is_some();
+                if self.s.work.busy && limit == Deadline::COPY_MS {
+                    self.progress = Some(progress);
+                    self.s.work.copying = Some(CopyStage::Preparing);
+                    self.s.nav.select(0);
+                    self.confirm_after = now() + 350;
+                    self.rearm_pad();
+                }
                 if !self.s.work.busy {
                     self.tell("No se pudo iniciar la operación.")
                 }
@@ -1635,12 +1827,11 @@ impl Shell {
         let Some(app) = self.s.catalog.get(index) else {
             return;
         };
-        if self.s.rehearsal
-            && let Some(root) = app.file_root()
-        {
+        if self.s.rehearsal && app.opens_browser() {
+            let root = app.file_root();
             self.typing(false);
             self.files();
-            if self.s.files.enter(root) {
+            if root.is_some_and(|r| self.s.files.enter(r)) {
                 self.read_folder(None);
             }
             return;
@@ -1807,7 +1998,15 @@ impl Shell {
             return;
         }
         self.s.nav.select(0);
-        self.area = Job::start(self.hwnd, self.session, area::read);
+        let reader = self.tray_host.as_ref().and_then(|host| host.reader());
+        self.s.own_tray = reader.is_some();
+        self.area = Job::start(self.hwnd, self.session, move |permitted| {
+            if let Some(reader) = reader {
+                reader.read(permitted)
+            } else {
+                area::read(permitted)
+            }
+        });
         self.s.area = if self.area.is_some() {
             area::Listing::Loading
         } else {
@@ -1820,6 +2019,43 @@ impl Shell {
             return;
         }
         match &self.s.area {
+            area::Listing::Native(icons, _) => {
+                if icons.is_empty() {
+                    return self.read_area();
+                }
+                let Some(icon) = icons.get(i).cloned() else {
+                    return;
+                };
+                self.refresh_windows();
+                let windows: Vec<_> = self
+                    .s
+                    .windows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, w)| icon.matches(w) && desktop::valid(w))
+                    .map(|(i, _)| i)
+                    .collect();
+                if !self.may_write()
+                    || !self
+                        .tray_host
+                        .as_ref()
+                        .and_then(|host| host.reader())
+                        .is_some_and(|reader| reader.current(&icon))
+                {
+                    self.tell("El icono ha cambiado. Actualiza la lista.");
+                    return;
+                }
+                // The user explicitly chooses a visible app window. Do not
+                // post a message supplied by another process or launch a path.
+                match windows.as_slice() {
+                    [] => self.tell("La aplicación no tiene una ventana abierta."),
+                    [at] => self.choose_window(self.s.windows[*at].clone()),
+                    _ => {
+                        self.s.matches = windows;
+                        self.s.nav.push(Page::Matches);
+                    }
+                }
+            }
             area::Listing::Ready(icons) if icons.is_empty() => self.setting("taskbar"),
             area::Listing::Ready(icons) => {
                 let Some(entry) = icons.get(i).cloned() else {
@@ -1904,6 +2140,23 @@ impl Shell {
         }
     }
 
+    fn read_status(&mut self) {
+        use legion_panel::shell_policy::{Report, report};
+        if self.status.is_some() || !self.active() || self.s.nav.page() != Page::DesktopStatus {
+            return;
+        }
+        self.status = self.supervisor.and_then(|pid| {
+            Job::start_for(self.hwnd, self.session, 4000, move |permitted| {
+                report(pid, permitted)
+            })
+        });
+        self.s.report = if self.status.is_some() {
+            Report::Reading
+        } else {
+            Report::Unavailable
+        };
+    }
+
     fn control(&mut self, i: usize) {
         match i {
             2 => self.sound(None),
@@ -1913,7 +2166,11 @@ impl Shell {
             6 => self.setting("sound"),
             7 => self.s.nav.push(Page::Options),
             8 if !self.s.rehearsal => self.prepare(Request::Rehearse),
-            8 | 9 => self.exit = true,
+            8 => {
+                self.s.nav.push(Page::DesktopStatus);
+                self.read_status();
+            }
+            9 => self.exit = true,
             _ => self.slider_hint(),
         }
     }
@@ -1947,7 +2204,7 @@ impl Shell {
             }
             2 => prefs.previews = !prefs.previews,
             3 if self.s.rehearsal => {
-                self.tell("Para quitar la barra, usa «Salir del panel» en Ajustes.");
+                self.tell("Para quitar la barra, usa «Salir del ensayo» en Ajustes.");
                 return;
             }
             3 => prefs.dock = !prefs.dock,
@@ -1998,7 +2255,7 @@ impl Shell {
                 if self.s.files.enter(i) {
                     self.read_folder(None);
                 } else {
-                    self.tell("Para seguir, abre la carpeta en el Explorador.");
+                    self.tell("Se alcanzó el límite de carpetas. Vuelve al nivel anterior.");
                 }
             }
             Page::Files => {
@@ -2009,6 +2266,7 @@ impl Shell {
                 }
             }
             Page::Actions => self.task(i),
+            Page::Preview => self.leave_actions(),
             Page::Confirm => self.confirm_task(i),
             Page::Name => {
                 if let Some(op) = self.s.work.named_operation() {
@@ -2058,6 +2316,7 @@ impl Shell {
                 _ => self.setting("sound"),
             },
             Page::Controls => self.control(i),
+            Page::DesktopStatus => self.read_status(),
             Page::Tray => self.tray_control(i),
             Page::Mixer => self.change_channel(i, mixer::Change::Toggle),
             Page::TrayIcons => self.choose_icon(i),
@@ -2111,6 +2370,7 @@ impl Shell {
             }
             Page::TrayIcons => self.read_area(),
             Page::Mixer => self.read_mixer(),
+            Page::DesktopStatus => self.read_status(),
             Page::Dock => {
                 self.s.prefs.modules = Default::default();
                 self.tell("Accesos de la barra restablecidos.");
@@ -2154,8 +2414,29 @@ impl Shell {
             _ => {}
         }
     }
+    fn cancel_copy(&mut self) {
+        if !self.s.work.can_cancel_copy()
+            || self.s.nav.page() != Page::Confirm
+            || now() < self.confirm_after
+            || !self.active()
+            || self.view.moving()
+        {
+            return;
+        }
+        if let Some(job) = &self.change {
+            job.cancel.store(true, Ordering::Release);
+            // Keep the receiver until the worker reports the real outcome.
+            self.s.work.copying = Some(CopyStage::Cancelling);
+            self.rearm_pad();
+            self.render();
+        }
+    }
+
     fn act(&mut self, a: Action) {
         if self.s.work.busy {
+            if matches!(a, Action::Back | Action::Confirm) {
+                self.cancel_copy();
+            }
             return;
         }
         if !self.permitted() || !self.active() {
@@ -2168,11 +2449,21 @@ impl Shell {
         }
         let page = self.s.nav.page();
         match a {
+            Action::PrevPage | Action::NextPage | Action::Left | Action::Right
+                if page == Page::Preview =>
+            {
+                self.step_preview(matches!(a, Action::NextPage | Action::Right));
+            }
             Action::Back if page == Page::Name && self.s.typing => self.typing(false),
-            Action::Back if matches!(page, Page::Confirm | Page::Name | Page::Actions) => {
+            Action::Back
+                if matches!(
+                    page,
+                    Page::Confirm | Page::Name | Page::Actions | Page::Preview
+                ) =>
+            {
                 self.leave_actions()
             }
-            Action::Help if matches!(page, Page::Confirm | Page::Actions) => return,
+            Action::Help if matches!(page, Page::Confirm | Page::Actions | Page::Preview) => return,
             Action::Help if matches!(page, Page::Edit | Page::Visibility) => {
                 self.promote(self.s.nav.selected())
             }
@@ -2182,6 +2473,11 @@ impl Shell {
                 self.filter_files("")
             }
             Action::Back if page == Page::Files => self.parent_folder(),
+            Action::Left | Action::Right if page == Page::Files && !self.s.typing => {
+                if self.s.file_tabs.second() != (a == Action::Right) {
+                    self.switch_files();
+                }
+            }
             Action::Back if page == Page::Edit => self.end_edit(false),
             Action::Back if page == Page::Visibility => self.end_organization(false),
             Action::Back if page == Page::Replace => self.cancel_replacement(),
@@ -2274,6 +2570,70 @@ impl Shell {
         }
         self.render();
     }
+    /// Reuse the same commands as the menu and the same confirmation screen.
+    /// No filesystem action consumes text or paths from the system clipboard.
+    pub fn file_key(&mut self, v: u16, control: bool, shift: bool) -> bool {
+        if !self.s.can_switch_files() || !self.active() || self.view.moving() {
+            return false;
+        }
+        let at = Some(self.s.nav.selected());
+        let (command, selection) = match (control, shift, v) {
+            (true, _, VK_TAB) => {
+                if !self.permitted() {
+                    return true;
+                }
+                self.switch_files();
+                self.render();
+                return true;
+            }
+            (true, false, VK_C) => (Task::Copy, at),
+            (true, true, VK_D) => (Task::Duplicate, at),
+            (true, false, VK_X) => (Task::Move, at),
+            (true, false, VK_V) => (Task::Paste, None),
+            (true, true, VK_N) => (Task::NewFolder, None),
+            (true, false, VK_N) => (Task::NewText, None),
+            (true, false, VK_Z) => (Task::Undo, None),
+            (true, false, VK_I) | (false, false, VK_SPACE) => {
+                let Some(item) = self.s.files.item(self.s.nav.selected()) else {
+                    return false;
+                };
+                (
+                    if item.previewable() {
+                        Task::Inspect
+                    } else {
+                        Task::Info
+                    },
+                    at,
+                )
+            }
+            (false, false, VK_F2)
+                if self.s.files.item(self.s.nav.selected()).is_some()
+                    && !self.s.files.read_only() =>
+            {
+                (Task::Rename, at)
+            }
+            _ => return false,
+        };
+        if !self.permitted() {
+            return true;
+        }
+        let Some(menu) = self.s.file_actions(selection) else {
+            return true;
+        };
+        if command == Task::Paste && self.s.paste_here().is_none() {
+            self.tell(if self.s.work.transfer.is_none() {
+                "Copia o mueve un elemento dentro de Archivos."
+            } else {
+                "Elige otro destino para pegar en Archivos."
+            });
+        } else if let Some(i) = menu.entries.iter().position(|&entry| entry == command) {
+            self.open_menu(menu);
+            self.task(i);
+        }
+        self.render();
+        true
+    }
+
     pub fn tab_focus(&mut self, reverse: bool) {
         self.rearm_pad();
         self.view.tab(reverse)
@@ -2293,6 +2653,9 @@ impl Shell {
     pub fn page_by_touch(&mut self, a: Action) {
         if self.s.board.is_some() {
             return;
+        }
+        if self.s.nav.page() == Page::Preview {
+            return self.keyboard(a);
         }
         let start = self.s.nav.start();
         let size = self.s.nav.per_page();
@@ -2343,6 +2706,9 @@ impl Shell {
     /// makes sense: elsewhere it would land on whatever the first one opened.
     fn press(&mut self, id: usize, again: bool) {
         if self.s.work.busy {
+            if !again && matches!(id, BACK | ACCEPT | CARD | HEADER_BACK) {
+                self.cancel_copy();
+            }
             return;
         }
         if !self.permitted() || !self.active() {
@@ -2390,14 +2756,14 @@ impl Shell {
             MORE.. if matches!(self.s.nav.page(), Page::Edit | Page::Visibility) => false,
             PREV | NEXT | PREV_PAGE | NEXT_PAGE | LESS.. => true,
             // Skipping songs and changing the volume, but not pausing or muting.
-            CARD..LESS => {
+            CARD..PASTE_HERE => {
                 let item = start + id - CARD + MUSIC - count.min(MUSIC);
                 self.s.nav.page() == Page::Music && matches!(item, 1 | 2 | 4 | 5)
             }
             _ => false,
         };
         let time = now();
-        let echo = action.or_else(|| (CARD..LESS).contains(&id).then_some(Action::Confirm));
+        let echo = action.or_else(|| (CARD..PASTE_HERE).contains(&id).then_some(Action::Confirm));
         if again && !repeats
             || echo.is_some_and(|key| self.guard.is_echo(key, time))
             || !self
@@ -2443,7 +2809,13 @@ impl Shell {
             TAB..SORT => self.s.nav.tab(id - TAB),
             FIND => self.typing(true),
             FILES => self.files(),
-            CARD..LESS => self.choose(start + id - CARD),
+            FILE_TAB => self.switch_files(),
+            PASTE_HERE => {
+                if let Some(op) = self.s.paste_here() {
+                    self.prepare(Request::Change(op.clone()));
+                }
+            }
+            CARD..PASTE_HERE => self.choose(start + id - CARD),
             MORE.. if matches!(self.s.nav.page(), Page::Edit | Page::Visibility) => {
                 self.promote(start + id - MORE)
             }
@@ -2603,6 +2975,15 @@ impl Shell {
                 }
             }
         }
+        if self.s.nav.page() != Page::DesktopStatus {
+            self.status = None;
+            self.s.report = legion_panel::shell_policy::Report::Reading;
+        } else if self.status.is_none()
+            && self.s.report == legion_panel::shell_policy::Report::Reading
+        {
+            // Help may interrupt a sample. Take two fresh readings on return.
+            self.read_status();
+        }
         if self.s.nav.page() != Page::Mixer {
             self.clear_mixer();
         }
@@ -2616,13 +2997,18 @@ impl Shell {
             self.next_details = 0;
             self.s.tray = tray::Details::default();
         }
+        if self.s.nav.page() != Page::Preview {
+            self.preview = None;
+            self.s.work.preview = Preview::Info;
+        }
         if !matches!(
             self.s.nav.page(),
-            Page::Files | Page::Help | Page::Actions | Page::Confirm | Page::Name
+            Page::Files | Page::Help | Page::Actions | Page::Confirm | Page::Name | Page::Preview
         ) {
             self.s.work = Tasks::default();
             self.folder = None;
             self.cursor = None;
+            self.s.file_tabs = Default::default();
             if !self.s.files.home() {
                 self.s.files = Browser::default();
             }

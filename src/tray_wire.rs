@@ -72,6 +72,16 @@ pub enum ParseError {
 /// Parse the full WM_COPYDATA payload during delivery. Never retain or decode
 /// balloon contents or the executable path following the packed structure.
 pub fn parse(dw_data: usize, bytes: &[u8]) -> Result<Packet, ParseError> {
+    decode(dw_data, bytes, true)
+}
+
+/// A public registration needs only identity, image, visibility and version.
+/// Skip the text buffer entirely, including malformed or confidential text.
+pub(crate) fn public_icon(dw_data: usize, bytes: &[u8]) -> Result<Packet, ParseError> {
+    decode(dw_data, bytes, false)
+}
+
+fn decode(dw_data: usize, bytes: &[u8], fixture: bool) -> Result<Packet, ParseError> {
     if dw_data != 1 {
         return Err(ParseError::WrongChannel);
     }
@@ -125,7 +135,7 @@ pub fn parse(dw_data: usize, bytes: &[u8]) -> Result<Packet, ParseError> {
     // Applications may reuse the same structure for control operations.
     let updates = matches!(op, Operation::Add | Operation::Modify);
     let has = |flag| updates && flags & flag != 0;
-    let tip = if has(NIF_TIP) {
+    let tip = if fixture && has(NIF_TIP) {
         let (units, _) = bytes[32..288].as_chunks::<2>();
         let end = units
             .iter()
@@ -145,7 +155,7 @@ pub fn parse(dw_data: usize, bytes: &[u8]) -> Result<Packet, ParseError> {
         id: word(16),
         flags,
         guid,
-        callback: has(NIF_MESSAGE).then(|| word(24)),
+        callback: (fixture && has(NIF_MESSAGE)).then(|| word(24)),
         icon: has(NIF_ICON).then(|| word(28)),
         tip,
         hidden: (has(NIF_STATE) && word(292) & NIS_HIDDEN != 0)
@@ -208,6 +218,20 @@ mod tests {
         bytes[812..944].fill(0xff);
         bytes[960..].fill(0xff);
         assert_eq!(parse(1, &bytes), Ok(expected));
+    }
+
+    #[test]
+    fn non_fixture_packets_never_decode_text_or_callback_messages() {
+        let mut bytes = sample(0, NIF_TIP | NIF_MESSAGE | NIF_ICON);
+        bytes[32..288].fill(0xff);
+        put(&mut bytes, 24, 0x8001);
+        put(&mut bytes, 28, 77);
+        assert!(parse(1, &bytes).is_err());
+        let registration = public_icon(1, &bytes).unwrap();
+        assert_eq!(
+            (registration.tip, registration.callback, registration.icon),
+            (None, None, Some(77))
+        );
     }
 
     #[test]

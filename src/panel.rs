@@ -22,8 +22,10 @@ pub enum Page {
     Game,
     Options,
     Dock,
+    DesktopStatus,
     Files,
     Actions,
+    Preview,
     Name,
     Confirm,
 }
@@ -53,8 +55,10 @@ impl Page {
             Self::Game => "Antes de jugar",
             Self::Options => "Preferencias",
             Self::Dock => "Barra de escritorio",
+            Self::DesktopStatus => "Estado del escritorio",
             Self::Files => "Archivos",
             Self::Actions => "Acciones",
+            Self::Preview => "Vista previa",
             Self::Name => "Nombre",
             Self::Confirm => "Confirmar",
         }
@@ -66,6 +70,7 @@ impl Page {
             Self::Apps
             | Self::Files
             | Self::Actions
+            | Self::Preview
             | Self::Name
             | Self::Confirm
             | Self::Library
@@ -80,6 +85,7 @@ impl Page {
             Self::Controls
             | Self::Options
             | Self::Dock
+            | Self::DesktopStatus
             | Self::Tray
             | Self::TrayIcons
             | Self::Mixer => 3,
@@ -114,7 +120,6 @@ impl Page {
             Self::Music if count == MUSIC => vec![1, 2, 4],
             Self::Music => rows_of(4, count),
             Self::Controls if count == CONTROLS => vec![1, 1, 5, 1, 1, 1],
-            Self::Controls if count == CONTROLS - 1 => vec![1, 1, 5, 1, 1],
             Self::Tray if count == TRAY => vec![2, 2, 1, 1, 1, 1, 1],
             _ => vec![1; count],
         }

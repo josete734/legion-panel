@@ -76,13 +76,27 @@ def executable(exe: Path, version: str) -> bytes:
                  "OleGetClipboard", "OleSetClipboard"}
     if imports & clipboard:
         raise SystemExit(f"Unexpected clipboard API in {exe.name}")
+    # None of the portable programs can install a shell, remove Explorer or
+    # change the logon policy. Fail packaging on accidental capability creep.
+    system_writes = {"RegCreateKeyExW", "RegCreateKeyExA", "RegSetValueExW", "RegSetValueExA",
+                     "RegSetKeyValueW", "RegDeleteValueW", "RegDeleteKeyW", "ExitWindowsEx",
+                     "InitiateSystemShutdownExW", "SetWindowsHookExW", "SetWindowsHookExA",
+                     "WriteProcessMemory", "ReadProcessMemory", "SwitchDesktop"}
+    if system_writes & imports:
+        raise SystemExit(f"Unexpected system APIs in {exe.name}: {sorted(system_writes & imports)}")
+    if identity == "legion-panel.exe":
+        host = {"InSendMessageEx", "DrawIconEx", "RegisterWindowMessageW", "RegGetValueW", "OpenEventW",
+                "SendMessageTimeoutW", "GetShellWindow", "PostMessageW"}
+        if not host <= imports:
+            raise SystemExit(f"Missing desktop or tray checks in {exe.name}: {sorted(host - imports)}")
     live_apis = {"SendInput", "GetGUIThreadInfo", "ShellExecuteW", "SHOpenFolderAndSelectItems", "UpdateLayeredWindow",
                  "SHAppBarMessage", "CopyFileExW", "Shell_NotifyIconW", "GetIfTable2", "FreeMibTable"}
     input_apis = {"XInputGetState"}
     rescue_apis = {"RegisterHotKey", "GetShellWindow"}
     if "WTSQuerySessionInformationW" not in imports or "WTSFreeMemory" not in imports:
         raise SystemExit(f"Missing session state check in {exe.name}")
-    if identity == "escritorio.exe" and not {"EnumWindows", "ShowWindowAsync", "QueryFullProcessImageNameW"} <= imports:
+    if identity == "escritorio.exe" and not {"EnumWindows", "ShowWindowAsync", "QueryFullProcessImageNameW",
+                                              "CreateEventW", "SetEvent"} <= imports:
         raise SystemExit("Missing desktop ownership or recovery checks")
     if identity in {"escritorio.exe", "legion-panel.exe"} and not {"GetThreadDesktop", "GetUserObjectInformationW"} <= imports:
         raise SystemExit(f"Missing input desktop check in {exe.name}")
@@ -100,7 +114,7 @@ def executable(exe: Path, version: str) -> bytes:
     if identity == "laboratorio.exe":
         forbidden = {"SendInput", "ExitWindowsEx", "PostMessageW", "ShowWindowAsync",
                      "RegSetValueExW", "RegDeleteValueW", "RegCreateKeyExW", "CreateProcessW"}
-        probes = {"RegGetValueW", "IsWindowVisible", "QueryFullProcessImageNameW",
+        probes = {"BCryptHash", "RegGetValueW", "IsWindowVisible", "QueryFullProcessImageNameW",
                   "MonitorFromWindow", "DwmGetWindowAttribute", "SendMessageTimeoutW", "SafeArrayGetElement"}
         if forbidden & imports or not probes <= imports:
             raise SystemExit("Unexpected capabilities in the lab probe")
@@ -122,6 +136,8 @@ def package(exe: Path) -> None:
         "legion-panel.exe": executable(exe, version),
         "Practicar.exe": executable(exe.with_name("practicar.exe"), version),
         "Escritorio.exe": executable(exe.with_name("escritorio.exe"), version),
+        "Laboratorio.exe": executable(exe.with_name("laboratorio.exe"), version),
+        "LABORATORIO.md": (ROOT / "LABORATORIO.md").read_bytes(),
         "LEEME.txt": guide,
         "licenses/dependencies.txt": licenses(),
     }
@@ -134,9 +150,6 @@ def package(exe: Path) -> None:
         raise SystemExit("Package using the LLVM-MinGW toolchain from scripts/windows.sh")
     llvm = Path(compiler).parent.parent
     files["licenses/llvm-mingw.txt"] = (llvm / "LICENSE.TXT").read_bytes()
-    # Keep the older passive probe covered by the import checks. The
-    # independent tray trial does not use or distribute the VM tools.
-    executable(exe.with_name("laboratorio.exe"), version)
     tray = {
         "Bandeja.exe": executable(exe.with_name("bandeja.exe"), version),
         "BANDEJA.md": (ROOT / "BANDEJA.md").read_bytes(),

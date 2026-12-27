@@ -10,7 +10,10 @@ mod platform;
 fn main() {
     use legion_panel::rescue::{
         self, Outcome,
-        windows::{FAILURE, Guardian, LAUNCHER, inspect, interactive, permitted, restore},
+        windows::{
+            FAILURE, Guardian, LAUNCHER, inspect, interactive, permitted, recovery_permitted,
+            restore, supervisor_ready,
+        },
     };
     let mut args = std::env::args_os().skip(1);
     let mode = args.next();
@@ -29,7 +32,10 @@ fn main() {
             return;
         }
         platform::run::<false>(Some(&owner));
-        if !owner.alive() && permitted() && rescue::ensure(inspect, restore) == Outcome::Unverified
+        if !owner.alive()
+            && supervisor_ready()
+            && recovery_permitted()
+            && rescue::ensure(inspect, restore) == Outcome::Unverified
         {
             platform::warn(FAILURE);
         }

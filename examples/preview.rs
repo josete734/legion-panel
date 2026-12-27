@@ -480,6 +480,70 @@ mod mac {
         screen
     }
 
+    /// A small original seascape for the demo's sample JPEG. No access to
+    /// the device's photos or any external image assets.
+    fn sample_preview() -> legion_panel::files::Preview {
+        use legion_panel::canvas::mix;
+        let mut coast = Image::new(960, 600, 0);
+        let blend = |a, b, t: f32| mix(a, b, (256. * t.clamp(0., 1.)) as u32);
+        let mut seed = 375_u32;
+        let mut grain = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / 16777216. - 0.5
+        };
+        // Layered headlands and a low sun. The water mirrors the sky in
+        // narrow bands that grow farther apart toward the foreground.
+        for row in 0..600 {
+            let y = row as f32 / 600.;
+            let depth = (y - 0.55).max(0.);
+            let shift = grain() * (0.036 + depth * 0.58);
+            for col in 0..960 {
+                let x = col as f32 / 960.;
+                let ridge = |t: f32| {
+                    0.021 * (28. * t).sin()
+                        + 0.009 * (98. * t).cos()
+                        + 0.005 * (167. * t).sin()
+                        + 0.002 * (531. * t).cos()
+                };
+                let dx = x - 0.65;
+                let sky = blend(0xff214967, 0xfff79779, (y / 0.55).powf(1.25));
+                let dist = (dx * 1.6).hypot(y - 0.418);
+                let mut color = blend(sky, 0xffffce89, (1. - dist * 1.7).max(0.).powi(3));
+                color = blend(color, 0xfffff1c0, (0.073 - dist) * 600.);
+                if depth > 0. {
+                    let wave = (depth.sqrt() * 540. + (x * 52. + y * 100.).sin()).sin();
+                    let light = ((dx + shift).abs() / (0.014 + depth * 0.16)).min(1.);
+                    let sea = blend(
+                        0xffe29b7a,
+                        0xff0f3454,
+                        (depth * 2.45).powf(0.55) - wave * 0.055,
+                    );
+                    color = blend(sea, 0xffffdf93, (1. - light) * (1. + wave * 0.6 - depth));
+                }
+                for (offset, start, end, peak, water, tone) in [
+                    (0.72, 1., 0.42, 0.38, 0.57, 0xff946b7e),
+                    (0.35, 0., 0.56, 0.34, 0.60, 0xff534e70),
+                    (0.22, 1., 0.71, 0.44, 0.64, 0xff443e5b),
+                    (0.14, 0., 0.39, 0.38, 0.72, 0xff243451),
+                    (0.47, 1., 0.81, 0.56, 0.82, 0xff172c46),
+                    (0.18, 0., 0.51, 0.59, 1.13, 0xff0a1d34),
+                ] {
+                    let t = (x - start) / (end - start);
+                    let top = peak + (water - peak) * t.powi(2) + ridge(x + offset);
+                    if t < 1. && y > top && y < water - 0.04 * t + 0.1 * ridge(x) {
+                        color = blend(tone, 0xfffa9871, (0.024 - (y - top)) * 4.);
+                    }
+                }
+                coast.px[row * 960 + col] = blend(color, 0xfff8dabe, 0.023 + grain() * 0.04);
+            }
+        }
+        legion_panel::files::Preview::Photo {
+            image: Arc::new(coast),
+            width: 3840,
+            height: 2400,
+        }
+    }
+
     pub fn gallery(to: &Path, from: Option<&Path>) {
         use legion_panel::{
             dock::Status,
@@ -545,6 +609,19 @@ mod mac {
         s.nav.push(Page::Dock);
         s.nav.select(2);
         show("bar-settings", &s);
+        s.nav.tab(3);
+        s.rehearsal = true;
+        s.nav.select(8);
+        show("supervised", &s);
+        s.nav.push(Page::DesktopStatus);
+        s.report = legion_panel::shell_policy::Report::Observed {
+            policy: legion_panel::shell_policy::Policy::Default,
+            explorer: legion_panel::rescue::Desktop::Ready,
+            supervised: true,
+            own_tray: false,
+        };
+        show("desktop-status", &s);
+        s.rehearsal = false;
         s.nav.tab(1);
         s.search("");
         show("library", &s);
@@ -567,6 +644,7 @@ mod mac {
         s.write(false);
         s.nav.tab(1);
         s.nav.push(Page::Files);
+        show("roots", &s);
         s.files.enter(1);
         s.files
             .finish(Some(legion_panel::files::Listing::sample_documents()), None);
@@ -577,8 +655,42 @@ mod mac {
                 files::{Listing, Operation},
                 tasks::Request,
             };
-            // Both scenes operate only on the captured sample listing.
+            // These scenes operate only on the captured sample listing.
+            for (slot, name) in [(2, "preview"), (3, "info"), (4, "excerpt")] {
+                s.work.menu = s.file_actions(Some(slot));
+                s.work.preview = match slot {
+                    2 => sample_preview(),
+                    4 => legion_panel::files::Preview::Text("Sábado, 21 de diciembre\n\nCamino del faro. Salir temprano para ver el amanecer desde la bahía.\n\nLlevar agua, una chaqueta y la cámara.".into()),
+                    _ => legion_panel::files::Preview::Info,
+                };
+                s.nav.push(Page::Preview);
+                show(name, &s);
+                save(&format!("{name}-portrait"), &panel_still(&s, (800, 1280)));
+                s.nav.back();
+                s.work = Default::default();
+            }
             let file = s.files.item(2).unwrap();
+            s.work.request = Some(Request::Change(s.files.duplicate(file.clone()).unwrap()));
+            s.nav.push(Page::Confirm);
+            show("duplicate", &s);
+            s.nav.back();
+            s.work = Default::default();
+            let mut photos = Listing::sample_photos();
+            photos
+                .entries
+                .push(Listing::sample_documents().entries[2].clone());
+            photos
+                .entries
+                .push(Listing::sample_documents_with_photo("Dunas.png").entries[2].clone());
+            s.files.finish(Some(photos), None);
+            s.work.menu = s.file_actions(Some(3));
+            s.work.preview = sample_preview();
+            s.nav.push(Page::Preview);
+            show("browse", &s);
+            save("browse-portrait", &panel_still(&s, (800, 1280)));
+            s.nav.back();
+            s.work = Default::default();
+            s.files.finish(Some(Listing::sample_documents()), None);
             s.work.begin_name(Some(file.clone()));
             s.nav.push(Page::Name);
             s.show_keyboard();
@@ -586,16 +698,28 @@ mod mac {
             s.write(false);
             s.nav.back();
             s.work = Default::default();
-            assert!(s.files.enter(0));
-            s.files.finish(Some(Listing::default()), None);
+            let transfer_file = file.clone();
             s.work.transfer = Some(Operation::Move(file));
+            s.file_tabs.switch(&mut s.files, 2).unwrap();
+            assert!(s.files.enter(3));
+            s.files.finish(Some(Listing::sample_photos()), None);
+            show("folders", &s);
+            s.palette = Some(high);
+            show("folders-contrast", &s);
+            s.palette = None;
+            save("folders-portrait", &panel_still(&s, (800, 1280)));
+            s.files.finish(Some(Listing::default()), None);
             show("paste", &s);
             s.work.request = Some(Request::Change(s.paste_in_empty_folder().unwrap().clone()));
             s.nav.push(Page::Confirm);
             show("transfer", &s);
+            s.work.request = Some(Request::Change(Operation::Copy(transfer_file)));
+            s.work.busy = true;
+            s.work.copying = Some(legion_panel::files::CopyStage::Copying(64));
+            show("copying", &s);
             s.nav.back();
             s.work = Default::default();
-            s.files.up();
+            s.file_tabs.switch(&mut s.files, 0).unwrap();
             s.files.finish(Some(Listing::sample_documents()), None);
         }
         s.show_keyboard();
@@ -682,10 +806,10 @@ mod mac {
         use legion_panel::{
             files::{Listing, Operation},
             keyboard::{self as kb, Cap},
-            tasks::{Command, Menu, Request},
+            tasks::{Command, Request},
         };
         let open = |s: &mut State, row: Option<usize>, command: Command| {
-            let menu = Menu::files(&s.files, row, s.work.transfer.is_some()).unwrap();
+            let menu = s.file_actions(row).unwrap();
             let at = menu.entries.iter().position(|&c| c == command).unwrap();
             s.work.menu = Some(menu);
             s.nav.push(Page::Actions);
@@ -701,6 +825,15 @@ mod mac {
             .unwrap();
         s.nav.select(photo);
         hold(s, 42, Some(ui::MORE + photo - s.nav.start()));
+        let inspect = open(s, Some(photo), Command::Inspect);
+        hold(s, 38, Some(inspect));
+        s.work.preview = sample_preview();
+        s.nav.push(Page::Preview);
+        hold(s, 80, Some(ui::CARD));
+        s.nav.back();
+        s.nav.back();
+        s.work = Default::default();
+        hold(s, 28, Some(ui::MORE + photo - s.nav.start()));
         let rename = open(s, Some(photo), Command::Rename);
         hold(s, 52, Some(rename));
         s.work.begin_name(s.files.item(photo));
@@ -752,11 +885,14 @@ mod mac {
         let moved = s.files.list.entries[photo].clone();
         s.work.menu = None;
         s.work.transfer = Some(Operation::Move(file));
-        s.notice = "Entra en la carpeta de destino y elige «Pegar aquí».".into();
-        s.nav.select(0);
-        hold(s, 70, Some(ui::CARD));
+        s.notice = "Elige el destino en la otra pestaña y pulsa «Pegar aquí».".into();
+        hold(s, 63, Some(ui::FILE_TAB));
         s.notice.clear();
-        assert!(s.files.enter(0));
+        s.file_tabs.switch(&mut s.files, photo).unwrap();
+        s.nav.select(3);
+        hold(s, 52, Some(ui::CARD + 3));
+        assert!(s.files.enter(3));
+        s.nav.select(0);
         s.files.finish(Some(Listing::default()), None);
         hold(s, 79, Some(ui::CARD));
         s.work.request = Some(Request::Change(s.paste_in_empty_folder().unwrap().clone()));

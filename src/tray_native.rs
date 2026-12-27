@@ -156,6 +156,7 @@ fn owner(hwnd: HWND, expected: &str) -> Option<Owner> {
         pid,
         tid,
         hwnd: hwnd as u32,
+        started: legion_panel::desktop::process_start(pid)?,
     })
 }
 

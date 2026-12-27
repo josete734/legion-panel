@@ -1,41 +1,65 @@
-# Ensayo de recuperación de Legion Panel
+# Comprobar el escritorio en Windows 11 Pro x64
 
-Usa este paquete solo en el **invitado desechable de Hyper-V** con Windows 11 Pro x64, una cuenta de ensayo y una segunda cuenta de rescate con Explorer. Comprueba antes que la segunda cuenta tiene acceso independiente y que puedes volver a un [punto de control](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/checkpoints). Deja el anfitrión con su escritorio habitual. Mantén Cometa cerrada durante todas las pruebas.
+`Laboratorio.exe` lee el estado del equipo y de la sesión. Va junto a `Escritorio.exe` y `legion-panel.exe` en el ZIP principal. Funciona en un equipo físico, sin Hyper-V. No ejecuta el panel, no cambia el inicio de sesión y no instala servicios. El resultado nunca autoriza automáticamente una sustitución.
 
-## Preparación
+## Comprobación habitual con Explorer
 
-1. Comprueba los SHA-256 externos de los dos ZIP de la misma versión. Extráelos por separado en rutas locales cortas. Comprueba los ficheros de cada manifiesto y ejecuta la verificación del paquete del panel. Si algo falla, detén el ensayo.
-2. En la copia del invitado, coloca solo `Laboratorio.exe` junto a `Escritorio.exe` y `legion-panel.exe`. Usa una carpeta nueva en el disco del invitado, sin sincronización ni unidades compartidas. Los ejecutables carecen de firma. Mantén activas las protecciones de Windows.
-3. En cada fase, abre una consola sin elevar permisos dentro de la sesión de ensayo. Si falta Explorer, usa el Administrador de tareas para abrir PowerShell. Deja la consola en una ventana normal. Cierra el menú del panel, muestra la barra y espera a que se estabilicen las ventanas. Ejecuta solo la medida que corresponda.
+1. Cierra Cometa, incluso en modo de demostración. Verifica la suma del ZIP y extrae el paquete completo en una carpeta local nueva. Los programas no están firmados. Mantén activas las protecciones de Windows.
+2. En PowerShell, desde la carpeta extraída, comprueba el manifiesto. Continúa con la medida de equipo solo si la primera comprobación devuelve 0.
 
-| Momento | Medida en PowerShell | Señales que deben coincidir en las dos muestras |
+```powershell
+.\Laboratorio.exe verificar
+$LASTEXITCODE
+```
+
+**Verificar** compara el SHA-256 de los once archivos previstos con `SHA256SUMS.txt`. Falla si hay entradas repetidas, desconocidas o ausentes en el manifiesto o si cambia un archivo. Omite otros archivos de la carpeta, como tus informes. No acredita la procedencia del ZIP. Funciona incluso si el equipo bloquea los scripts de PowerShell.
+
+```powershell
+.\Laboratorio.exe equipo
+$LASTEXITCODE
+```
+
+La medida **equipo** solo lee la arquitectura, la edición, la compilación y la configuración de la cuenta que la ejecuta. Puedes usar `verificar` y `equipo` por SSH con la pantalla bloqueada. Devuelve 0 si identifica Windows 11 Pro x64 y la configuración predeterminada de Explorer. No observa el escritorio interactivo, no acepta `--guardar` y no comprueba el acceso de emergencia.
+
+3. Para el resto de medidas usa una sesión local desbloqueada sin elevar permisos. Deja una ventana normal de PowerShell abierta, sin maximizar. Comprueba cada fila solo en el momento indicado.
+
+| Momento | Medida | Qué debe observar |
 |---|---|---|
-| Antes del ensayo | `.\Laboratorio.exe base` | Explorer responde, sin ventanas del panel ni sustitución configurada. |
-| Opcional, con el escritorio normal antes del ensayo o después de la reversión | `.\Laboratorio.exe bandeja` | Igual que la base y al menos un botón compatible de la bandeja. La lista debe permanecer estable. |
-| Tras iniciar sesión con la interfaz de prueba | `.\Laboratorio.exe panel` | La directiva señala a este supervisor. Faltan las dos ventanas de Explorer. El panel responde con Inicio y barra visibles y un supervisor identificado. |
-| Tras salir o recuperar el control | `.\Laboratorio.exe vuelta` | Explorer responde, sin ventanas del panel. La cuenta conserva la directiva de prueba para su siguiente inicio. |
-| Tras retirar la directiva e iniciar sesión de nuevo | `.\Laboratorio.exe reversion` | Estado normal como en la primera medida. Repetir tras reiniciar la máquina virtual. |
+| Antes de abrir el panel | `.\Laboratorio.exe base` | Explorer responde, sin ventanas del panel ni sustitución configurada. |
+| Antes de abrir el panel, con los desplegables cerrados | `.\Laboratorio.exe bandeja` | Lo anterior y al menos un botón compatible estable. |
+| Abre `Escritorio.exe`. Cierra el menú superpuesto y mantén visibles Inicio y la barra | `.\Laboratorio.exe ensayo` | Explorer sigue respondiendo. El panel, Inicio y la barra pertenecen al mismo proceso supervisado. |
+| Tras elegir «Salir del ensayo» | `.\Laboratorio.exe base` | Explorer responde y ya no hay ventanas del panel. |
+| Repite el ensayo y sal con Ctrl + Mayús + F11 | `.\Laboratorio.exe base` | El mismo resultado. Prueba también Inicio y una carpeta de Windows. |
 
-Añade `--guardar` al final para crear un informe junto a la herramienta, con nombre exclusivo. Guarda fase, fecha numérica UTC, versiones y estados. Omite nombres de usuario, rutas, identificadores, títulos y valores literales del registro. El informe es texto local editable. Sin la opción de guardado, solo aparece el resultado en consola.
+Durante el ensayo, **Ajustes → Estado del escritorio** muestra dos lecturas del panel. Pulsa Actualizar para repetirlas. Esta vista comprueba si el proceso supervisor sigue vivo. Para comprobar la propia salida de emergencia hay que utilizar el atajo.
 
-### Compatibilidad de la bandeja
+En la medida de bandeja se comparan la identidad, el nombre y el orden de los botones en memoria. Solo se imprimen recuentos. Un resultado sin botones de aplicaciones demuestra acceso a controles de Windows. Para probar una aplicación hace falta activarla por separado. La prueba de recepción independiente se explica en [Bandeja](https://github.com/josete734/legion-panel/blob/v0.14.0/BANDEJA.md).
 
-Para la medida opcional, sal del panel, deja visible la barra principal de Windows y cierra sus desplegables. La herramienta lee dos veces los botones que admite el panel. Compara identidad, nombre y orden en memoria. Solo informa de cuántos corresponden a aplicaciones, al desplegable, a ajustes rápidos y a notificaciones. No pulsa los botones ni guarda sus nombres. Un cambio de etiqueta puede producir una discrepancia incluso con el mismo recuento.
+## Cómo interpretar las medidas
 
-Un resultado favorable con cero botones de aplicaciones demuestra solo el acceso a controles del sistema. Con el panel abierto aparte, comprueba que la lista corresponde a lo visible y que una aplicación de prueba acepta la orden. Repite con la aplicación cerrada entre la lectura y la selección. La segunda pulsación debe rechazarse. Las otras cuatro medidas son independientes de esta prueba.
+Salvo `verificar` y `equipo`, se toman dos muestras con un segundo de separación. Añade `--guardar` para crear un informe de texto junto a la herramienta sin sobrescribir otro archivo. Contiene fase, fecha numérica UTC, versión, compilación y estados. Omite nombres de cuenta, rutas, identificadores, títulos de ventanas y contenido del registro. Es un informe local editable.
 
-## Interpretación
+| Código | Resultado |
+|---|---|
+| 0 | Coincide con la fase solicitada |
+| 1 | Paquete sin verificar, configuración distinta, señal ausente o muestras diferentes |
+| 10 | Sesión no disponible, elevada o excluida |
+| 11 | No se pudo confirmar Windows 11 Pro x64, compilación 22000 o posterior |
+| 64 | Argumentos incorrectos |
+| 74 | No se pudo completar el informe. Descarta cualquier archivo parcial. |
 
-Lee `$LASTEXITCODE` inmediatamente después. **0** indica que las dos muestras, separadas por un segundo, coinciden con la fase. **1** indica cambio o discrepancia. **10** señala una sesión no disponible, elevada o excluida. **11** indica que el invitado no cumple la comprobación de entorno. **64** indica argumentos incorrectos. **74** indica un problema de registro del informe.
+## Validación pendiente antes de sustituir Explorer
 
-La herramienta consulta el modelo de máquina virtual de Microsoft, la edición Pro y la compilación, que debe ser al menos 22000. Estos datos orientan sobre el entorno. Verifica por separado que estás en la máquina virtual correcta. La comprobación de [interfaz personalizada](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-winlogon#customshell) admite la ruta absoluta de este `Escritorio.exe` con o sin comillas, sin argumentos. Comprueba también el valor normal de Winlogon del equipo y la ausencia de otras sustituciones. Confirma el alcance con [gpresult](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/gpresult) en ambas cuentas. El laboratorio no configura la directiva, inicia programas, modifica el registro ni ejecuta la recuperación.
+**No cambies el escritorio de la cuenta de uso diario.** El ensayo anterior conserva Explorer. Antes de probar un inicio sin él, hace falta una cuenta de prueba separada y una vía independiente y comprobada para volver a entrar con Explorer y retirar la configuración, incluso si se pierde el paquete. No hagas cambios de cuenta, directiva, cierre de sesión ni reinicios durante una prueba remota desatendida.
 
-## Qué comprobar a mano
+Windows Pro admite una [interfaz personalizada por usuario](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-winlogon#customshell). [Shell Launcher](https://learn.microsoft.com/en-us/windows/configuration/shell-launcher/) requiere otras ediciones. El diagnóstico solo reconoce la ruta absoluta de este `Escritorio.exe`, con o sin comillas, sin parámetros. Requiere el valor normal de Winlogon del equipo y la ausencia de otras sustituciones. Nunca ejecuta lo que lee del registro.
 
-- Al inicio, abre Inicio, cambia de aplicación, maximiza una ventana y abre una carpeta. En la cuenta de rescate debe seguir apareciendo Explorer.
-- Sin Explorer, abre la bandeja desde la barra de ensayo. Verifica los controles locales disponibles en la máquina virtual, el aviso de «Iconos de Windows» y la vuelta a Ajustes. Red, Bluetooth y batería pueden no estar disponibles en el invitado.
-- Ensaya por separado la salida normal, Ctrl + Mayús + F11, caída del panel, cuelgue, pérdida del supervisor, ejecutable ausente y bloqueo y desbloqueo. Registra el tiempo hasta recuperar el control y cualquier ayuda necesaria.
-- Después de cada fallo, comprueba Inicio, la barra y una carpeta de Windows. Si el paquete es inaccesible, prueba la reversión desde la cuenta de rescate sin depender de sus ejecutables.
-- Verifica la reversión en dos inicios de sesión, incluido uno tras reiniciar el invitado. Si hace falta restaurar el punto de control, registra ese caso como fallido.
+Las medidas siguientes documentan un ensayo futuro en una cuenta de prueba que ya cumpla los requisitos. La herramienta no configura esa cuenta.
 
-Una medida favorable no acredita que el escritorio sea utilizable, que el atajo funcione o que la directiva se haya retirado de forma permanente. Ningún código de salida autoriza cambiar el escritorio del anfitrión.
+| Momento | Medida | Evidencia necesaria |
+|---|---|---|
+| Inicio de sesión alternativo | `.\Laboratorio.exe panel` | La directiva señala a este paquete. Explorer está ausente. Responden el panel, Inicio, la barra y el receptor propio de iconos, con supervisor verificado. |
+| Tras volver a Windows durante esa sesión | `.\Laboratorio.exe vuelta` | Explorer responde, sin ventanas del panel. Sigue seleccionada la interfaz alternativa para el siguiente inicio. |
+| Después de retirar la directiva y volver a iniciar sesión | `.\Laboratorio.exe reversion` | Estado normal como en la base. Repetir tras reiniciar. |
+
+Ensaya por separado la salida normal, el atajo, el cierre inesperado del panel, el bloqueo de la interfaz, la pérdida de Inicio, la pérdida del supervisor, el ejecutable ausente y el bloqueo y desbloqueo de la sesión. Comprueba en cada vuelta que Inicio, la barra y una carpeta de Windows funcionan. Registra el tiempo, los fallos y cualquier intervención manual. Verifica la reversión en dos inicios de sesión, incluido uno tras reiniciar. Si necesitas la vía de rescate, anota que la recuperación automática falló.

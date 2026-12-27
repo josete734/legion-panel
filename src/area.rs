@@ -55,6 +55,10 @@ pub enum Listing {
     NoExplorer,
     Unavailable,
     Ready(Vec<Entry>),
+    Native(
+        Vec<crate::tray_host::Notification>,
+        crate::tray_host::Unshown,
+    ),
 }
 
 fn label(kind: Kind, app: &str) -> String {
@@ -265,9 +269,8 @@ mod native {
     };
     use windows_sys::{
         Win32::{
-            Foundation::{CloseHandle, FILETIME, HWND as RawWindow, POINT, RECT},
+            Foundation::{HWND as RawWindow, POINT, RECT},
             Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint},
-            System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
             UI::WindowsAndMessaging::{
                 FindWindowExW, GetWindowRect, GetWindowThreadProcessId, IsChild, IsWindowVisible,
             },
@@ -334,22 +337,8 @@ mod native {
                 false
             };
             // A shell restart can recycle both an HWND and a numeric PID.
-            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if process.is_null() {
-                return None;
-            }
-            let mut created = FILETIME::default();
-            let ok = GetProcessTimes(
-                process,
-                &mut created,
-                &mut FILETIME::default(),
-                &mut FILETIME::default(),
-                &mut FILETIME::default(),
-            );
-            CloseHandle(process);
-            let started =
-                (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
-            (ok != 0 && started != 0).then_some(Explorer {
+            let started = crate::desktop::process_start(pid)?;
+            Some(Explorer {
                 tray,
                 root: root as isize,
                 classic,

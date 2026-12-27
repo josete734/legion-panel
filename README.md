@@ -6,24 +6,24 @@
 
 <p align="center">
   <strong>Windows 11 en la Legion Go, con los pulgares.</strong><br>
-  Cambia de ventana, busca una app, mueve una carpeta o dicta una frase sin soltar la consola.
+  Coloca dos ventanas lado a lado, mueve fotos entre carpetas y dicta una frase sin soltar la consola.
 </p>
 
 <p align="center">
-  <a href="https://github.com/josete734/legion-panel/releases/download/v0.13.1/Legion-Panel-0.13.1-win-x64.zip"><strong>Descargar 0.13.1 para Windows x64</strong></a>
+  <a href="https://github.com/josete734/legion-panel/releases/download/v0.14.0/Legion-Panel-0.14.0-win-x64.zip"><strong>Descargar 0.14.0 para Windows x64</strong></a>
   &nbsp; · &nbsp;
-  <a href="https://github.com/josete734/legion-panel/releases/download/v0.13.1/Legion-Panel-0.13.1-demo.mp4">Demo de 91 s</a>
+  <a href="https://github.com/josete734/legion-panel/releases/download/v0.14.0/Legion-Panel-0.14.0-demo.mp4">Ver la demo de 94 s</a>
   &nbsp; · &nbsp;
   <a href="LEEME.txt">Guía de uso</a>
 </p>
 
-[![Inicio con el tema Cobalto, cuatro favoritos y barra plegable](assets/desktop.webp)](https://github.com/josete734/legion-panel/releases/tag/v0.13.1)
+[![Inicio con el tema Cobalto, cuatro favoritos y barra plegable](assets/desktop.webp)](https://github.com/josete734/legion-panel/releases/tag/v0.14.0)
 
 **Versión de prueba portátil** para la Legion Go 8APU1 con Windows 11 y procesador x86-64-v3. Conserva Explorer y la configuración de inicio de sesión. Los ejecutables carecen de firma. Consulta las [pruebas en una Legion Go real](DESARROLLO.md#pruebas-en-la-legion-go) y los límites del ensayo.
 
 ## En dos minutos
 
-1. Cierra Cometa si la usas, incluido el modo demo. Descarga el [ZIP del panel](https://github.com/josete734/legion-panel/releases/download/v0.13.1/Legion-Panel-0.13.1-win-x64.zip) y compara su [SHA-256](https://github.com/josete734/legion-panel/releases/download/v0.13.1/Legion-Panel-0.13.1-win-x64.zip.sha256) antes de extraerlo en una carpeta nueva. Mantén activas las protecciones de Windows.
+1. Cierra Cometa si la usas, incluido el modo demo. Descarga el [ZIP del panel](https://github.com/josete734/legion-panel/releases/download/v0.14.0/Legion-Panel-0.14.0-win-x64.zip) y compara su [SHA-256](https://github.com/josete734/legion-panel/releases/download/v0.14.0/Legion-Panel-0.14.0-win-x64.zip.sha256) antes de extraerlo en una carpeta nueva. Mantén activas las protecciones de Windows.
 2. Con ambos mandos conectados y el modo FPS desactivado, abre `Practicar.exe`. Comprueba los controles y las zonas táctiles. Sal con Esc.
 3. Abre `legion-panel.exe` sin elevar permisos. Mueve la selección con la cruceta, pulsa **A** para entrar y **B** para volver. También puedes tocar la pantalla.
 4. En **Ajustes → Preferencias** activa la barra y elige sus accesos. Para ver el escritorio de la portada, entra en **Ajustes → Probar escritorio**. Al terminar elige **Salir del ensayo**.
@@ -34,13 +34,25 @@
 En PowerShell, desde la carpeta de descarga, compara el resultado con la suma publicada junto al ZIP.
 
 ```powershell
-Get-FileHash .\Legion-Panel-0.13.1-win-x64.zip -Algorithm SHA256
+Get-FileHash .\Legion-Panel-0.14.0-win-x64.zip -Algorithm SHA256
 ```
 
-Una suma correcta confirma la integridad del archivo. Si no coincide, descártalo. Si Windows bloquea la ejecución, revisa la procedencia antes de continuar.
+Una suma correcta confirma la integridad del archivo. Si no coincide, descártalo. Si Windows bloquea la ejecución, revisa la procedencia antes de continuar. Una vez extraído el paquete, `.\Laboratorio.exe verificar` comprueba sus once archivos desde la carpeta nueva. La [comprobación](LABORATORIO.md) funciona incluso si Windows bloquea los scripts.
 
 El panel funciona sin instalador, servicio ni inicio automático. Para retirarlo, elige **Ajustes → Salir del panel** y retira la carpeta extraída. Si creaste un acceso directo, sigue la [guía de retirada](LEEME.txt). Las preferencias y los favoritos se conservan en `%LOCALAPPDATA%\LegionPanel`.
 </details>
+
+## Dos carpetas a la vez
+
+| Documentos e Imágenes | Vista previa |
+|:---|:---|
+| [![Transferencia preparada en Documentos, pestaña Imágenes y botón Pegar aquí](assets/folders.webp)](assets/folders.webp) | [![Vista previa de Costa norte.jpg con flechas de navegación, resolución y carpeta de origen](assets/preview.webp)](assets/preview.webp) |
+| Elige **Copiar a…** o **Mover a…**. Cambia de pestaña con las flechas, toca **Pegar aquí** y revisa el destino. Cada pestaña conserva su orden, filtro y selección. | Pulsa **Espacio** o elige **Vista previa** en Acciones. Consulta fotos PNG y JPEG o las primeras líneas de TXT y Markdown. Con **LT / RT** recorres las fotos o los textos de la carpeta. |
+
+- **Duplicar** crea una copia junto al original. Conserva la extensión y propone un nombre libre antes de pedir confirmación.
+- **Ctrl + Z** permite deshacer el último traslado o cambio de nombre en la carpeta de destino mientras sigues en Archivos. Si el nombre está ocupado, el panel deja los dos elementos como están.
+- **Ctrl + N** crea un archivo de texto vacío y **Ctrl + Mayús + N** una carpeta. La operación siempre pide confirmación.
+- **Cancelar copia** solicita la interrupción. Si queda una carpeta de trabajo, verás «Copia incompleta» en el nombre. Comprueba el destino antes de reintentar.
 
 ## Escribir y dictar
 
@@ -68,22 +80,22 @@ El panel funciona sin instalador, servicio ni inicio automático. Para retirarlo
 | Biblioteca | Archivos |
 |:---|:---|
 | [![Biblioteca de aplicaciones con cuadrícula de tres columnas](assets/library.webp)](assets/library.webp) | [![Carpeta Documentos con tamaños y acciones por archivo](assets/files.webp)](assets/files.webp) |
-| Alterna lista y cuadrícula, oculta aplicaciones y ordena hasta seis favoritos. Inicio muestra los cuatro primeros. La barra ofrece los tres primeros cuando hay espacio y Windows entrega sus iconos. | Busca dentro de la carpeta, ordena por fecha o tamaño, crea carpetas, renombra, copia y mueve con confirmación. |
+| Alterna lista y cuadrícula, oculta aplicaciones y ordena hasta seis favoritos. Inicio muestra los cuatro primeros. La barra ofrece los tres primeros cuando hay espacio y Windows entrega sus iconos. | Accede a las seis carpetas de inicio y a unidades locales. Ordena por nombre, fecha o tamaño. En la vista de unidades puedes leer y copiar hacia las carpetas de inicio. |
 | **Barra** | **Mezclador** |
 | [![Ajustes con vista previa de la barra de escritorio](assets/bar-settings.webp)](assets/bar-settings.webp) | [![Volumen y silencio independientes de cuatro sesiones de audio](assets/mixer.webp)](assets/mixer.webp) |
 | Decide si quieres ver Buscar, Teclado, Favoritos, Archivos, Música y Reloj. Al plegar la barra, las ventanas recuperan el espacio reservado. | Toca la batería y entra en Mezclador. Ajusta cada sesión en pasos de cinco puntos o toca su nombre para silenciarla. Si cambias de salida, pulsa Actualizar. |
 
 <details>
-<summary><strong>Archivos en la 0.13.1</strong> · Renombrar y mover una foto</summary>
+<summary><strong>Archivos en la 0.14.0</strong> · Renombrar y mover una foto</summary>
 
 | Cambiar el nombre | Revisar el traslado |
 |:---|:---|
-| [![Costa norte seleccionado en el teclado con la extensión .jpg separada](assets/rename.webp)](assets/rename.webp) | [![Origen Documentos y destino Documentos / Imágenes antes de mover Costa norte.jpg](assets/transfer.webp)](assets/transfer.webp) |
+| [![Costa norte seleccionado en el teclado con la extensión .jpg separada](assets/rename.webp)](assets/rename.webp) | [![Origen Documentos y destino Imágenes antes de mover Costa norte.jpg](assets/transfer.webp)](assets/transfer.webp) |
 | El nombre está seleccionado. Escribe para sustituirlo o toca el campo para ir al final. La extensión se conserva. | En una carpeta vacía, toca **Pegar aquí** o pulsa **A**. Revisa las dos carpetas antes de confirmar. Cancelar es la primera opción. El panel no sobrescribe archivos. |
 
 </details>
 
-Las imágenes y la [demo completa](https://github.com/josete734/legion-panel/releases/download/v0.13.1/Legion-Panel-0.13.1-demo.mp4) salen del [renderizador del panel](examples/preview.rs) con datos e iconos de ejemplo. En la demo se simulan el dictado y los cambios de archivos, incluida la foto que pasa de «Costa norte.jpg» a «Cabo.jpg». En Windows se piden los iconos de las aplicaciones instaladas y las ventanas abiertas.
+Las imágenes y la [demo completa](https://github.com/josete734/legion-panel/releases/download/v0.14.0/Legion-Panel-0.14.0-demo.mp4) salen del [renderizador del panel](examples/preview.rs) con datos e iconos de ejemplo. El paisaje costero se dibuja en el propio programa. En la demo se simulan el dictado y los cambios de archivos, incluida la foto que pasa de «Costa norte.jpg» a «Cabo.jpg». En Windows se piden los iconos de las aplicaciones instaladas y las ventanas abiertas.
 
 ## Atajos
 
@@ -91,6 +103,12 @@ Las imágenes y la [demo completa](https://github.com/josete734/legion-panel/rel
 |---|---|
 | Mostrar u ocultar el panel | Ctrl + Mayús + F10 |
 | Abrir o cerrar el teclado flotante | Ctrl + Mayús + F8 |
+| Abrir Archivos con el panel oculto durante el ensayo | Ctrl + Mayús + F7 |
+| Cambiar de carpeta con la lista activa | Ctrl + Tab o ← / → |
+| Preparar una copia, un traslado o el pegado interno | Ctrl + C, Ctrl + X o Ctrl + V |
+| Duplicar en la misma carpeta | Ctrl + Mayús + D |
+| Renombrar un elemento editable | F2 |
+| Abrir la vista previa y consultar los datos del archivo | Espacio o Ctrl + I |
 | Volver a Inicio durante el ensayo | Ctrl + Mayús + F9 |
 | Salir del ensayo desde el supervisor | Ctrl + Mayús + F11 |
 | Cambiar de sección o de página | LB / RB o LT / RT |
@@ -99,18 +117,23 @@ Las imágenes y la [demo completa](https://github.com/josete734/legion-panel/rel
 
 Los atajos globales dependen de que estén libres. Si no se puede reservar el de salida, el ensayo no empieza.
 
-## Qué sigue haciendo Explorer
+## Qué sustituye el ensayo de escritorio
 
-Explorer conserva el escritorio de la cuenta, Inicio y la bandeja nativa. En **Ajustes → Bandeja del sistema → Iconos de Windows** puedes consultar los botones visibles compatibles. En la Legion de prueba se detectaron los tres botones de la bandeja clásica.
+En **Ajustes → Probar escritorio** aparecen Inicio, favoritos, ventanas abiertas, barra, teclado, bandeja y Archivos. El acceso a «Explorador» y las carpetas de la biblioteca se resuelven dentro del panel. Desde **Ventanas → Acciones** puedes colocar una ventana normal a la izquierda o a la derecha, o arriba y abajo en vertical. Las aplicaciones y los archivos son reales.
 
-La [bandeja experimental](BANDEJA.md) recibió dos iconos de otra aplicación de prueba en un escritorio temporal sin Explorer. Se [descarga por separado](https://github.com/josete734/legion-panel/releases/download/v0.13.1/Legion-Bandeja-0.13.1-win-x64.zip) y no hace falta para usar el panel.
+| Estado del escritorio | Copia en curso |
+|:---|:---|
+| [![El ensayo comprueba el inicio de sesión, Explorer, la bandeja y el supervisor](assets/desktop-status.webp)](assets/desktop-status.webp) | [![Copia al 64 por ciento con destino Imágenes y opción Cancelar copia](assets/copying.webp)](assets/copying.webp) |
+| Durante el ensayo abre **Ajustes → Estado del escritorio**. Explorer sigue a cargo de la sesión. Puedes salir con **Ctrl + Mayús + F11**. | El porcentaje se calcula con los bytes de los archivos. Antes de dar por terminada una carpeta, el panel vuelve a comprobar el origen y el destino. |
 
-El ensayo usa aplicaciones y archivos **reales**. Las preferencias de aspecto del ensayo son temporales. Las operaciones de archivo y los cambios guardados en la biblioteca se conservan. Para borrar archivos, trabajar con rutas de red o gestionar formatos no admitidos, usa el Explorador de Windows.
+**La bandeja tiene dos modos.** Con Explorer activo puedes consultar los botones visibles compatibles de Windows. El receptor alternativo solo se inicia bajo una configuración de escritorio específica y sin las dos ventanas del shell de Windows. Se ha probado la recepción de iconos entre dos procesos en un escritorio aislado. La prueba visual [Bandeja sin Explorer](BANDEJA.md) se [descarga aparte](https://github.com/josete734/legion-panel/releases/download/v0.14.0/Legion-Bandeja-0.14.0-win-x64.zip).
 
-**No configures el panel como único escritorio de la cuenta.** Sigue pendiente demostrar la recuperación tras un fallo al iniciar sesión. Consulta las [pruebas y el procedimiento de salida](DESARROLLO.md#recuperación).
+**Aún necesitas Explorer.** Queda pendiente comprobar un inicio de sesión real sin él y la recuperación tras fallos. El receptor permite volver a ventanas existentes. Faltan menús de terceros, aplicaciones que solo tienen icono y avisos emergentes. Archivos no borra elementos ni gestiona rutas de red. Consulta los [límites de Archivos](LEEME.txt) y el [protocolo de recuperación](LABORATORIO.md).
+
+**No configures el panel como único escritorio de la cuenta.** El paquete no cambia el inicio de sesión ni crea servicios.
 
 ---
 
-[Notas de la versión](https://github.com/josete734/legion-panel/releases/tag/v0.13.1) · [Compilar y probar](DESARROLLO.md) · [Guía completa](LEEME.txt) · [Avisos de tipografías e iconos](assets)
+[Notas de la versión](https://github.com/josete734/legion-panel/releases/tag/v0.14.0) · [Compilar y probar](DESARROLLO.md) · [Guía completa](LEEME.txt) · [Avisos de tipografías e iconos](assets)
 
 Proyecto independiente en español. No está afiliado a Lenovo ni a Microsoft.
