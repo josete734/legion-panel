@@ -190,13 +190,16 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
         let Some(mut home) = home::Home::create() else {
             return false;
         };
+        shell.open_desktop();
+        if available_session() {
+            home.refresh_pins(shell.home_state());
+        }
         home.sync(available_session(), shell.pad_enabled());
         Some(home)
     } else {
         None
     };
     if let Some(home) = &mut home {
-        shell.open_desktop();
         if available_session() {
             home.summon();
         }
@@ -247,6 +250,15 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
                         HomeAction::Open(page) => {
                             dock.before_capture();
                             shell.open_at(Some(page));
+                        }
+                        HomeAction::Favorite(slot) => {
+                            if let Some(index) = home
+                                .as_ref()
+                                .and_then(|h| h.favorite(slot, shell.home_state()))
+                            {
+                                dock.before_capture();
+                                shell.shortcut(legion_panel::dock::Shortcut::Favorite(index));
+                            }
                         }
                         HomeAction::Exit => shell.exit = true,
                     }
@@ -304,16 +316,17 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
         if previous.0 && !current.0 {
             shell.forget_tasks();
         }
+        if let Some(home) = &mut home {
+            let changed = current.0 && !shell.visible() && home.refresh_pins(shell.home_state());
+            if changed || current != previous || was_visible != shell.visible() || resize {
+                home.sync(current.0, current.1);
+            }
+        }
         if std::mem::take(&mut shell.return_home)
             && current.0
             && let Some(home) = &mut home
         {
             home.summon();
-        }
-        if let Some(home) = &mut home
-            && (current != previous || was_visible != shell.visible() || resize)
-        {
-            home.sync(current.0, current.1);
         }
         previous = current;
         if shell.visible()

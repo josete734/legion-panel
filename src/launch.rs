@@ -656,6 +656,21 @@ impl FavoriteEditor {
     pub fn candidate(&self) -> Option<usize> {
         self.replacing
     }
+    /// One-based position in the draft. The order also determines which
+    /// shortcuts are visible on Home and the dock.
+    pub fn rank(&self, index: usize) -> Option<usize> {
+        self.draft.iter().position(|&i| i == index).map(|p| p + 1)
+    }
+    pub fn promote(&mut self, index: usize) -> bool {
+        let Some(rank) = self.rank(index) else {
+            return false;
+        };
+        if rank == 1 || self.replacing.is_some() {
+            return false;
+        }
+        self.draft[..rank].rotate_right(1);
+        true
+    }
     pub fn toggle(&mut self, index: usize) {
         self.replacing = None;
         if let Some(position) = self.draft.iter().position(|&i| i == index) {
@@ -1263,6 +1278,29 @@ mod tests {
         run(&path);
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn promoting_a_favorite_only_reorders_the_saved_draft_on_success() {
+        let mut current = vec![3, 5, 1, 0, 4, 2];
+        let mut edit = FavoriteEditor::begin(&current);
+        assert!(!edit.promote(3));
+        assert!(!edit.promote(42));
+        edit.toggle(7);
+        assert!(!edit.promote(5));
+        assert_eq!(edit.candidate(), Some(7));
+        edit.cancel_replace();
+        assert!(edit.promote(4));
+        assert_eq!(edit.items(), [4, 3, 5, 1, 0, 2]);
+        assert_eq!(edit.rank(4), Some(1));
+        assert!(!edit.commit(&mut current, |_| false));
+        assert_eq!(current, [3, 5, 1, 0, 4, 2]);
+        with_preferences(|path| {
+            let apps = known();
+            assert!(edit.commit(&mut current, |draft| write_at(&apps, draft, path).is_ok()));
+            assert_eq!(read_at(&apps, path).unwrap(), [4, 3, 5, 1, 0, 2]);
+        });
+        assert_eq!(current, edit.items());
     }
 
     #[test]

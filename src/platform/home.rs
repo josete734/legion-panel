@@ -4,11 +4,11 @@ use super::win::*;
 use legion_panel::{
     canvas::Canvas,
     desktop,
-    home::{self, Action},
+    home::{self, Action, Pin},
     input::{Action as Key, Input},
     layout::Rect,
-    panel::Guard,
-    ui::{Clock, Palette},
+    panel::{Guard, Page},
+    ui::{Clock, Palette, State},
 };
 
 const CLASS: *const u16 = w!("LegionPanel.Home.v1");
@@ -160,6 +160,12 @@ pub(super) struct Home {
     surface: Option<Bitmap>,
     frame: Option<Frame>,
     icon: Option<(usize, u64)>,
+    lift: Option<home::Lift>,
+    pins: Vec<Pin>,
+    pins_changed: bool,
+    restore_focus: Option<Action>,
+    last: Option<Action>,
+    first_id: usize,
     targets: Vec<(Rect, Action)>,
     buttons: Vec<HWND>,
     available: bool,
@@ -209,6 +215,12 @@ impl Home {
                 surface: None,
                 frame: None,
                 icon: None,
+                lift: None,
+                pins: Vec::new(),
+                pins_changed: false,
+                restore_focus: None,
+                last: None,
+                first_id: 1,
                 targets: Vec::new(),
                 buttons: Vec::new(),
                 available: false,
@@ -222,10 +234,50 @@ impl Home {
     }
 
     fn clear_buttons(&mut self) {
+        // Even if User32 recycles an HWND, a queued click carries its old ID.
+        self.first_id += self.buttons.len();
+        if self.first_id > 0xff00 {
+            self.first_id = 1;
+        }
         self.targets.clear();
         for hwnd in self.buttons.drain(..) {
             unsafe { DestroyWindow(hwnd) };
         }
+    }
+
+    pub fn favorite(&self, slot: usize, state: &State) -> Option<usize> {
+        self.pins.get(slot)?.resolve(slot, state)
+    }
+
+    pub fn refresh_pins(&mut self, state: &State) -> bool {
+        if home::current(&self.pins, state) {
+            return false;
+        }
+        let next = home::pins(state);
+        if self.pins.len() != next.len()
+            || !self.pins.iter().zip(&next).all(|(a, b)| a.same_target(b))
+        {
+            self.stop_icon();
+            self.input.rearm();
+            self.restore_focus = self
+                .focus()
+                .map(|i| self.targets[i].1.moved(&self.pins, &next));
+            self.last = self.last.map(|a| a.moved(&self.pins, &next));
+            self.clear_buttons();
+        } else {
+            // A running-state change updates the accessible name in place.
+            // Do not interrupt a tap or move focus when only the dot changes.
+            for (&button, &(_, action)) in self.buttons.iter().zip(&self.targets) {
+                if matches!(action, Action::Favorite(_))
+                    && action.button_name(&self.pins) != action.button_name(&next)
+                {
+                    unsafe { SetWindowTextW(button, wide(&action.button_name(&next)).as_ptr()) };
+                }
+            }
+        }
+        self.pins = next;
+        self.pins_changed = true;
+        true
     }
 
     fn stop_icon(&mut self) {
@@ -242,7 +294,11 @@ impl Home {
         };
         let (w, h) = (bitmap.w, bitmap.h);
         let mut canvas = Canvas::new(bitmap.pixels(), w, h);
-        home::animate_icon(&mut canvas, self.targets[index].0, index, elapsed);
+        if let Some(lift) = &self.lift {
+            lift.paint(&mut canvas, elapsed);
+        } else {
+            home::animate_icon(&mut canvas, self.targets[index].0, index, elapsed);
+        }
         unsafe { InvalidateRect(self.buttons[index], null(), 0) };
     }
 
@@ -274,7 +330,9 @@ impl Home {
         // Replacing the whole frame also restores any interrupted icon.
         self.stop_icon();
         let entered = frame.focus.filter(|&index| {
-            index < 4
+            self.targets
+                .get(index)
+                .is_some_and(|(_, action)| *action != Action::Exit)
                 && frame.palette.is_none()
                 && self
                     .frame
@@ -287,26 +345,32 @@ impl Home {
             unsafe { SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, bitmap.dc as isize) };
             self.surface = Some(bitmap);
         }
-        let output = home::draw(w, h, frame.clock, frame.palette, frame.focus);
+        let output = home::draw(w, h, frame.clock, frame.palette, frame.focus, &self.pins);
+        self.lift = output.lift;
         self.surface
             .as_mut()?
             .pixels()
             .copy_from_slice(&output.image.px);
         if self.targets != output.targets {
+            let restore = self.restore_focus.take().or_else(|| {
+                self.focus()
+                    .and_then(|i| self.targets.get(i).map(|(_, action)| *action))
+            });
+            self.input.rearm();
             self.clear_buttons();
             for (i, &(r, action)) in output.targets.iter().enumerate() {
                 let hwnd = unsafe {
                     CreateWindowExW(
                         0,
                         w!("BUTTON"),
-                        wide(action.label()).as_ptr(),
+                        wide(&action.button_name(&self.pins)).as_ptr(),
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32 | BS_NOTIFY as u32,
                         r.x,
                         r.y,
                         r.w,
                         r.h,
                         self.hwnd,
-                        (i + 1) as HMENU,
+                        (self.first_id + i) as HMENU,
                         GetModuleHandleW(null()),
                         null(),
                     )
@@ -318,6 +382,19 @@ impl Home {
                 self.buttons.push(hwnd);
             }
             self.targets = output.targets;
+            if let Some(action) = restore
+                && let Some(i) = self.targets.iter().position(|(_, a)| *a == action)
+                && unsafe { GetForegroundWindow() == self.hwnd }
+                && super::available_session()
+            {
+                unsafe { SetFocus(self.buttons[i]) };
+            }
+        }
+        if let Some(i) = frame.focus
+            && let Some(&(_, action)) = self.targets.get(i)
+            && action != Action::Exit
+        {
+            self.last = Some(action);
         }
         self.frame = Some(frame);
         if let Some(index) = entered
@@ -343,6 +420,10 @@ impl Home {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
         }
         self.clear_buttons();
+        self.pins.clear();
+        self.lift = None;
+        self.restore_focus = None;
+        self.last = None;
         self.frame = None;
         self.surface = None;
         home::clear_cache();
@@ -356,9 +437,10 @@ impl Home {
             focus: if self.active() { self.focus() } else { None },
         };
         let moved = self.frame.as_ref().is_none_or(|f| f.area != area);
-        let changed = self.frame.as_ref() != Some(&frame);
+        let changed = self.pins_changed || self.frame.as_ref() != Some(&frame);
         if changed {
             self.render(frame)?;
+            self.pins_changed = false;
         }
         unsafe {
             let keep = if GetWindowLongPtrW(self.hwnd, SUMMONED) != 0 {
@@ -477,8 +559,13 @@ impl Home {
                 self.lower();
                 return;
             }
-            if let Some(&first) = self.buttons.first() {
-                SetFocus(first);
+            let index = self
+                .targets
+                .iter()
+                .position(|&(_, action)| Some(action) == self.last)
+                .unwrap_or(0);
+            if let Some(&button) = self.buttons.get(index) {
+                SetFocus(button);
             }
         }
         self.sync(true, self.pad);
@@ -553,10 +640,15 @@ impl Home {
             return None;
         }
         let focus = self.focus();
+        match key {
+            Key::Context => return Some(Action::Open(Page::Tray)),
+            Key::Help => return Some(Action::Open(Page::Help)),
+            _ => (),
+        }
         if key == Key::Confirm {
             return Some(self.targets.get(focus.unwrap_or(0))?.1);
         }
-        let i = destination(key, focus, self.buttons.len())?;
+        let i = home::destination(key, focus, &self.targets)?;
         unsafe { SetFocus(self.buttons[i]) };
         None
     }
@@ -582,8 +674,8 @@ impl Home {
                     self.sync(true, self.pad);
                 }
             }
-            INVOKE if self.available && super::available_session() => {
-                let index = msg.wParam.checked_sub(1)?;
+            INVOKE if self.active() => {
+                let index = msg.wParam.checked_sub(self.first_id)?;
                 if self.buttons.get(index) == Some(&(msg.lParam as HWND))
                     && !self.guard.is_echo(Key::Confirm, now())
                 {
@@ -602,7 +694,12 @@ impl Home {
                         }
                         return None;
                     }
-                    VK_END => Some(Key::Up),
+                    VK_END => {
+                        if let Some(&exit) = self.buttons.last() {
+                            unsafe { SetFocus(exit) };
+                        }
+                        return None;
+                    }
                     // Space already invokes a focused native button on release.
                     VK_SPACE if self.focus().is_some() => None,
                     v => super::key(v),
@@ -625,23 +722,6 @@ impl Home {
         }
         None
     }
-}
-
-/// Left and right stay within the row of launchers. Repeating a direction
-/// should never move through Exit on the way to an app.
-fn destination(key: Key, focus: Option<usize>, n: usize) -> Option<usize> {
-    let exit = n.checked_sub(1)?;
-    let row = focus.filter(|&i| i < exit);
-    Some(match key {
-        Key::PrevTab => focus.map_or(exit, |i| (i + exit) % n),
-        Key::NextTab => focus.map_or(0, |i| (i + 1) % n),
-        Key::Left if exit > 0 => row.map_or(exit - 1, |i| (i + exit - 1) % exit),
-        Key::Right if exit > 0 => row.map_or(0, |i| (i + 1) % exit),
-        Key::Up => exit,
-        Key::Down => row.unwrap_or(0),
-        Key::Back => 0,
-        _ => return None,
-    })
 }
 
 impl Drop for Home {
@@ -683,18 +763,6 @@ mod tests {
     }
 
     #[test]
-    fn arrows_wrap_around_launchers_and_tab_visits_exit() {
-        assert_eq!(destination(Key::Right, None, 5), Some(0));
-        assert_eq!(destination(Key::Left, Some(0), 5), Some(3));
-        assert_eq!(destination(Key::Right, Some(3), 5), Some(0));
-        assert_eq!(destination(Key::NextTab, Some(3), 5), Some(4));
-        assert_eq!(destination(Key::PrevTab, Some(0), 5), Some(4));
-        assert_eq!(destination(Key::Up, Some(2), 5), Some(4));
-        assert_eq!(destination(Key::Down, Some(4), 5), Some(0));
-        assert_eq!(destination(Key::Left, None, 0), None);
-    }
-
-    #[test]
     #[ignore = "Checks the native desktop controls without showing or activating the window"]
     fn hidden_desktop_surface() {
         let mut home = Home::create().unwrap();
@@ -732,7 +800,7 @@ mod tests {
                 let len = unsafe { GetWindowTextW(button, text.as_mut_ptr(), text.len() as i32) };
                 assert_eq!(
                     String::from_utf16_lossy(&text[..len as usize]),
-                    action.label()
+                    action.label(&home.pins)
                 );
                 assert_ne!(
                     unsafe { GetWindowLongW(button, GWL_STYLE) } as u32 & WS_TABSTOP,
@@ -744,10 +812,46 @@ mod tests {
                 }));
             }
         }
+        let mut state = State {
+            catalog: legion_panel::launch::catalog(Vec::new()),
+            favorites: vec![0, 1, 2, 3],
+            ..State::default()
+        };
+        let render = |home: &mut Home| {
+            home.render(Frame {
+                area: Rect::new(0, 0, 1280, 720),
+                clock: Clock::default(),
+                palette: None,
+                focus: Some(4),
+            })
+            .unwrap()
+        };
+        assert!(home.refresh_pins(&state));
+        render(&mut home);
+        assert_eq!(home.buttons.len(), 9);
+        let first = home.first_id;
+        let handles = home.buttons.clone();
+        state.home_open[0] = true;
+        assert!(home.refresh_pins(&state));
+        render(&mut home);
+        assert_eq!(home.buttons, handles);
+        let mut label = [0u16; 128];
+        let len = unsafe { GetWindowTextW(handles[4], label.as_mut_ptr(), label.len() as i32) };
+        assert_eq!(
+            String::from_utf16_lossy(&label[..len as usize]),
+            format!("{}, en uso", state.catalog[0].name)
+        );
+        state.favorites.swap(0, 1);
+        assert_eq!(home.favorite(0, &state), None);
+        assert!(home.refresh_pins(&state));
+        assert_eq!(home.last, Some(Action::Favorite(1)));
+        render(&mut home);
+        assert!(home.first_id > first + 8);
+        assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0);
         let button = home.buttons[0];
         let mut click = MSG::default();
         unsafe {
-            SendMessageW(hwnd, WM_COMMAND, 1, button as isize);
+            SendMessageW(hwnd, WM_COMMAND, home.first_id, button as isize);
             assert_ne!(PeekMessageW(&mut click, hwnd, INVOKE, INVOKE, PM_REMOVE), 0);
         }
         // Simulate a lock interrupting an icon. An already queued timer

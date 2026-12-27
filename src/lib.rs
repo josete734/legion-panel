@@ -8,6 +8,7 @@ pub mod desktop;
 pub mod dock;
 pub mod files;
 pub mod home;
+mod home_cards;
 pub mod icons;
 pub mod input;
 pub mod launch;

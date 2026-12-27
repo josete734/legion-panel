@@ -28,6 +28,55 @@ pub fn ensure(inspect: impl Fn() -> Desktop, restore: impl FnOnce() -> bool) -> 
     }
 }
 
+#[cfg(any(test, windows))]
+fn sample_desktop(
+    active: impl Fn() -> bool,
+    probe: impl FnOnce() -> Result<(isize, u32), Desktop>,
+) -> Result<(isize, u32), Desktop> {
+    if !active() {
+        return Err(Desktop::Partial);
+    }
+    let result = probe();
+    // Both positive and negative results matter: absence authorizes a launch.
+    if !active() {
+        return Err(Desktop::Partial);
+    }
+    result
+}
+
+#[test]
+fn probing_requires_an_active_desktop_and_preserves_stable_results() {
+    assert_eq!(
+        sample_desktop(|| false, || panic!("probed inactive desktop")),
+        Err(Desktop::Partial)
+    );
+    for sample in [Ok((1, 2)), Err(Desktop::Absent), Err(Desktop::Partial)] {
+        assert_eq!(sample_desktop(|| true, || sample), sample);
+    }
+}
+
+#[test]
+fn losing_the_input_desktop_never_confirms_or_starts_explorer() {
+    for sample in [Ok((1, 2)), Err(Desktop::Absent)] {
+        let active = std::cell::Cell::new(true);
+        let outcome = ensure(
+            || {
+                sample_desktop(
+                    || active.get(),
+                    || {
+                        active.set(false);
+                        sample
+                    },
+                )
+                .err()
+                .unwrap_or(Desktop::Ready)
+            },
+            || panic!("attempted recovery on an inactive desktop"),
+        );
+        assert_eq!(outcome, Outcome::Unverified);
+    }
+}
+
 #[cfg(windows)]
 pub mod windows {
     use super::*;
@@ -51,9 +100,10 @@ pub mod windows {
                     WTSActive, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW,
                     WTSSessionInfoEx,
                 },
+                StationsAndDesktops::{GetThreadDesktop, GetUserObjectInformationW, UOI_IO},
                 SystemInformation::GetWindowsDirectoryW,
                 Threading::{
-                    CreateMutexW, OpenProcess, PROCESS_NAME_WIN32,
+                    CreateMutexW, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32,
                     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
                     SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
                 },
@@ -130,6 +180,36 @@ pub mod windows {
 
     pub fn permitted() -> bool {
         interactive() && unsafe { IsUserAnAdmin() == 0 } && desktop::allowed()
+    }
+
+    // A single unlocked session may have several desktops. Only the one
+    // receiving input can provide evidence of a missing user shell.
+    fn receives_input() -> bool {
+        let mut input = 0i32;
+        let len = size_of_val(&input) as u32;
+        let mut written = 0;
+        // SAFETY: the thread desktop is borrowed. UOI_IO writes one BOOL.
+        unsafe {
+            let desk = GetThreadDesktop(GetCurrentThreadId());
+            !desk.is_null()
+                && GetUserObjectInformationW(
+                    desk,
+                    UOI_IO,
+                    (&raw mut input).cast(),
+                    len,
+                    &mut written,
+                ) != 0
+                && written == len
+                && input != 0
+        }
+    }
+
+    pub fn active_desktop() -> bool {
+        interactive() && receives_input()
+    }
+
+    pub fn recovery_permitted() -> bool {
+        permitted() && receives_input()
     }
 
     #[cfg(test)]
@@ -343,9 +423,10 @@ pub mod windows {
 
     /// Keep a tray reference tied to the exact pair validated by recovery.
     fn checked_desktop() -> Result<(isize, u32), Desktop> {
-        if !interactive() {
-            return Err(Desktop::Partial);
-        }
+        sample_desktop(active_desktop, probe_windows)
+    }
+
+    fn probe_windows() -> Result<(isize, u32), Desktop> {
         let (shell, tray) = windows();
         if shell.is_null() && tray.is_null() {
             Err(Desktop::Absent)
@@ -356,7 +437,6 @@ pub mod windows {
             && verified(tray, &expected, id)
             && windows() == (shell, tray)
             && owner(tray) == Some(pid)
-            && interactive()
         {
             Ok((tray as isize, pid))
         } else {
@@ -417,7 +497,7 @@ pub mod windows {
         let Some(directory) = explorer.parent() else {
             return false;
         };
-        if !permitted() {
+        if !recovery_permitted() {
             return false;
         }
         let Some((_attempt, first)) = Attempt::claim(r"Local\LegionPanel.Recovery.v1") else {
@@ -426,7 +506,7 @@ pub mod windows {
         // Explorer may have recovered on its own since the previous check.
         if first
             && inspect() == Desktop::Absent
-            && permitted()
+            && recovery_permitted()
             && Command::new(&explorer)
                 .current_dir(directory)
                 .spawn()
@@ -435,7 +515,7 @@ pub mod windows {
             return false;
         }
         let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(10) && permitted() {
+        while started.elapsed() < Duration::from_secs(10) && recovery_permitted() {
             if inspect() == Desktop::Ready {
                 return true;
             }

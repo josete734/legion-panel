@@ -258,6 +258,8 @@ pub struct State {
     /// In the order of `catalog`. May be shorter while icons load.
     pub icons: Vec<Option<Rc<Image>>>,
     pub favorites: Vec<usize>,
+    /// Only the rehearsal dock updates these, from its caption-free snapshot.
+    pub home_open: [bool; 4],
     pub editor: FavoriteEditor,
     pub filtered: Vec<usize>,
     pub query: String,
@@ -368,6 +370,7 @@ impl State {
             .then(|| at.checked_sub(self.favorites.len()))
             .flatten();
         self.icons.clear();
+        self.home_open = [false; 4];
         self.filtered = launch::filtered(&catalog, &self.query);
         (self.catalog, self.favorites) = (catalog, favorites);
         let same = |i: &usize| {
@@ -396,6 +399,16 @@ impl State {
             _ => self.favorites.get(i),
         }
         .copied()
+    }
+    pub fn promote(&mut self, row: usize) -> bool {
+        if self.nav.page() == Page::Edit
+            && let Some(index) = self.app_at(row)
+            && self.editor.promote(index)
+        {
+            self.nav.select(row);
+            return true;
+        }
+        false
     }
     /// Without a pad the thumbs get their own buttons at both edges.
     pub fn touch(&self) -> bool {
@@ -974,6 +987,32 @@ impl<'a> Pen<'a> {
                 self.icon(*icon, 0.32, tail, cy, *color);
                 tail - self.px(0.2)
             }
+            Tail::Rank(rank) => {
+                let cx = right - self.px(0.18);
+                let badge = cx - self.px(0.75);
+                self.disc(badge, cy, 0.44, p.blue);
+                self.middle(
+                    Semi,
+                    0.25,
+                    badge,
+                    cy,
+                    self.px(0.42),
+                    p.on_blue,
+                    &rank.to_string(),
+                );
+                if *rank > 1 {
+                    let button = self.disc(cx, cy, 0.72, p.button);
+                    self.icon(icons::CHEVRON_UP, 0.36, cx, cy, p.text);
+                    self.target(
+                        MORE + pos,
+                        button,
+                        format!("Mover {} al primer puesto", row.title),
+                    );
+                } else {
+                    self.icon(icons::STAR_FILL, 0.32, cx, cy, p.blue);
+                }
+                badge - self.px(0.25)
+            }
             Tail::Check(on) => {
                 if *on {
                     self.disc(tail, cy, 0.42, p.blue);
@@ -1028,13 +1067,14 @@ impl<'a> Pen<'a> {
             }
             Tail::Check(true) => format!("{}, sí", row.title),
             Tail::Check(false) => format!("{}, no", row.title),
+            Tail::Rank(rank) => format!("{}, favorito {rank}", row.title),
             Tail::Glyph(..) => row.title.clone(),
         };
         if pos == self.at {
             self.focus = Some(area);
         }
         // Buttons inside the row keep their own place to be touched.
-        let w = if matches!(row.tail, Tail::Actions(_)) {
+        let w = if matches!(row.tail, Tail::Actions(_) | Tail::Rank(_)) {
             right - self.px(0.61) - area.x
         } else if matches!(row.tail, Tail::Steps(_)) {
             end - area.x
@@ -1474,7 +1514,7 @@ impl<'a> Pen<'a> {
                 let index = s.filtered[i];
                 let app = &s.catalog[index];
                 let tail = if editing {
-                    Tail::Check(s.editor.items().contains(&index))
+                    s.editor.rank(index).map_or(Tail::Check(false), Tail::Rank)
                 } else if s.favorites.contains(&index) {
                     Tail::Glyph(icons::STAR_FILL, self.p.blue)
                 } else if s.running(app) {
@@ -2428,6 +2468,7 @@ enum Tail {
     Actions(String),
     Glyph(char, u32),
     Check(bool),
+    Rank(usize),
     Steps(String),
 }
 struct Row {
@@ -2592,7 +2633,13 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
     if page == Page::Help && topic.is_some_and(|t| t.link.is_some()) {
         out.insert(0, ("A", "Abrir"));
     }
-    if page == Page::Library || page == Page::Files && s.files.searchable() {
+    if page == Page::Edit
+        && s.app_at(s.nav.selected())
+            .and_then(|i| s.editor.rank(i))
+            .is_some_and(|rank| rank > 1)
+    {
+        out.push(("Y", "Primero"));
+    } else if page == Page::Library || page == Page::Files && s.files.searchable() {
         out.push(("Y", "Buscar"));
     } else if !s.nav.editing() && page != Page::Help {
         out.push(("Y", "Ayuda"));
@@ -3171,13 +3218,13 @@ pub const HELP: [Topic; 17] = [
     ),
     topic(
         icons::STAR,
-        "Favoritos en la barra",
-        "Los tres primeros favoritos con icono tienen acceso directo en horizontal.",
+        "Tus favoritos a mano",
+        "Inicio muestra los cuatro primeros. La barra en horizontal muestra hasta tres con icono.",
     ),
     Topic {
         icon: icons::SLIDERS_HORIZONTAL,
         title: "Bandeja del sistema",
-        text: "Toca la batería de la barra o pulsa X en Ajustes. En la bandeja, X actualiza los datos.",
+        text: "Toca la batería o pulsa X en Inicio o Ajustes. En la bandeja, X actualiza los datos.",
         link: Some(Page::Tray),
     },
 ];
@@ -3632,6 +3679,43 @@ pub(crate) mod tests {
                     assert_eq!(leaves, t.name == "Salir", "{t:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn favorite_order_has_distinct_accessible_buttons_and_no_implicit_save() {
+        for (w, h) in SCREENS {
+            let mut s = state(Page::Edit, 0);
+            s.editor = FavoriteEditor::begin(&s.favorites);
+            s.filtered = vec![2, 0, 7, 5, 6, 3, 4, 1];
+            assert!(hints(&s).contains(&("Y", "Primero")));
+            let first = frame(&s, w, h);
+            check(&first, "Favorite order");
+            let name = &s.catalog[2].name;
+            assert_eq!(
+                first.target(MORE).unwrap().name,
+                format!("Mover {name} al primer puesto")
+            );
+            assert!(first.target(MORE + 1).is_none());
+            assert!(first.target(MORE + 2).is_none());
+            assert!(first.target(CARD).unwrap().name.ends_with("favorito 3"));
+            assert!(!s.promote(2));
+            assert!(!s.promote(usize::MAX));
+            assert!(s.promote(0));
+            assert!(!hints(&s).contains(&("Y", "Primero")));
+            s.pad = Pad::Missing;
+            let next = frame(&s, w, h);
+            check(&next, "Touch after promotion");
+            assert!(next.target(MORE).is_none());
+            assert!(next.target(MORE + 1).is_some());
+            assert!(next.target(CARD).unwrap().name.ends_with("favorito 1"));
+            assert_eq!(s.editor.items(), [2, 0, 1, 3, 4, 5]);
+            assert!(s.promote(7));
+            assert_eq!(s.nav.start(), 7);
+            assert_eq!(s.editor.items(), [1, 2, 0, 3, 4, 5]);
+            s.nav.back();
+            assert!(!s.promote(0));
+            assert_eq!(s.favorites, [0, 1, 2, 3, 4, 5]);
         }
     }
 

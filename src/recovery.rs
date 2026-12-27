@@ -96,7 +96,8 @@ fn supervise(
 mod windows {
     use super::*;
     use legion_panel::rescue::windows::{
-        FAILURE, PANEL_CLASS as CLASS, inspect, interactive, permitted, responsive, restore,
+        FAILURE, PANEL_CLASS as CLASS, active_desktop, inspect, recovery_permitted, responsive,
+        restore,
     };
     use std::{
         os::windows::io::AsRawHandle,
@@ -290,20 +291,26 @@ mod windows {
                 return Report::Usage;
             }
             let recover = mode == "--recuperar";
-            let report = check(recover, interactive, permitted, inspect, restore);
-            if recover && report == Report::Unverified && permitted() {
+            let report = check(
+                recover,
+                active_desktop,
+                recovery_permitted,
+                inspect,
+                restore,
+            );
+            if recover && report == Report::Unverified && recovery_permitted() {
                 warn(FAILURE);
             }
             return report;
         }
-        if !interactive() {
+        if !active_desktop() {
             return Report::Unavailable;
         }
         if !legion_panel::desktop::allowed() {
             return Report::Excluded;
         }
-        if !permitted() {
-            if interactive() && legion_panel::desktop::allowed() {
+        if !recovery_permitted() {
+            if active_desktop() && legion_panel::desktop::allowed() {
                 warn("Abre el escritorio sin permisos de administrador.");
             }
             return Report::Excluded;
@@ -324,7 +331,7 @@ mod windows {
         let mut finished = None;
         let result = supervise(
             || {
-                if !registered || !permitted() {
+                if !registered || !recovery_permitted() {
                     return Err(io::ErrorKind::PermissionDenied.into());
                 }
                 Command::new(std::env::current_exe()?.with_file_name("legion-panel.exe"))
@@ -334,7 +341,7 @@ mod windows {
             },
             |child| finished = Some(wait(child)),
             || {
-                if permitted() {
+                if recovery_permitted() {
                     inspect()
                 } else {
                     Desktop::Partial
@@ -347,10 +354,10 @@ mod windows {
                 UnregisterHotKey(null_mut(), RETURN);
             }
         }
-        if !interactive() {
+        if !active_desktop() {
             return Report::Unavailable;
         }
-        if !permitted() {
+        if !recovery_permitted() {
             return Report::Excluded;
         }
         if result == Outcome::Unverified {

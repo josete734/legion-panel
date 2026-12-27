@@ -178,9 +178,14 @@ mod mac {
         }
     }
 
-    fn demo_bar(out: &mut std::process::Child, wall: &Image, s: &State, fold: bool) {
+    fn demo_bar(out: &mut std::process::Child, wall: &Image, s: &mut State, fold: bool) {
         use legion_panel::dock::{Running, Status};
         let (width, height) = SIZE;
+        // The folded bar does not poll for windows. Dots appear only after
+        // the first caption-free snapshot from the expanded bar.
+        let open = std::mem::take(&mut s.home_open);
+        let folded_wall = home::draw(width, height, s.clock, None, None, &home::pins(s)).image;
+        s.home_open = open;
         let pins: Vec<_> = s
             .favorites
             .iter()
@@ -205,7 +210,9 @@ mod mac {
                 }
             })
             .collect::<Vec<_>>();
-        assert_eq!(running.len(), 3);
+        // Moving Gallery to the first slot also removes its duplicate from
+        // the running section. The remaining windows keep their order.
+        assert_eq!(running.len(), if fold { 2 } else { 3 });
         let status = Status {
             width,
             height,
@@ -236,7 +243,7 @@ mod mac {
             }
         };
         show(
-            wall,
+            if fold { wall } else { &folded_wall },
             if fold { &full.image } else { &compact.image },
             if fold { 36 } else { 84 },
         );
@@ -245,13 +252,13 @@ mod mac {
         for n in 0..(duration * FPS as f32).ceil() as usize {
             let remaining = (1. - n as f32 / (duration * FPS as f32)).powi(3);
             show(
-                wall,
+                if fold { wall } else { &folded_wall },
                 &full.folding(&compact, if fold { remaining } else { 1. - remaining }),
                 1,
             );
         }
         if fold {
-            show(wall, &compact.image, 42);
+            show(&folded_wall, &compact.image, 42);
         } else {
             show(wall, &full.image, 25);
             let before = full;
@@ -267,12 +274,17 @@ mod mac {
                 entry.active = false;
             }
             let full = status.draw_with_running(None, &pins, &running);
-            for focus in [0, 1] {
-                let mut active = home::draw(width, height, s.clock, None, Some(focus));
+            let pins = home::pins(s);
+            for focus in [0, 4, 5, 1] {
+                let mut active = home::draw(width, height, s.clock, None, Some(focus), &pins);
                 let rect = active.targets[focus].0;
                 for frame in 0..25 {
                     let elapsed = frame * 1000 / u64::from(FPS);
-                    home::animate_icon(&mut active.image.canvas(), rect, focus, elapsed);
+                    if let Some(lift) = &active.lift {
+                        lift.paint(&mut active.image.canvas(), elapsed);
+                    } else {
+                        home::animate_icon(&mut active.image.canvas(), rect, focus, elapsed);
+                    }
                     if elapsed >= home::ICON_MS {
                         show(&active.image, &full.image, 25 - frame);
                         break;
@@ -318,13 +330,24 @@ mod mac {
             ],
         );
         let mut s = demo_state();
+        s.home_open = home::usage(&s, &s.windows);
         let high = Palette::system(0xff00_0000, 0xffff_ffff, 0xffff_e434, 0xff00_0000);
-        for (name, (w, h), palette, focus) in [
-            ("home-portrait", (800, 1280), None, Some(2)),
-            ("home-contrast", (1280, 800), Some(high), Some(4)),
-            ("home", SIZE, None, None),
+        for (name, (w, h), hour, palette, focus) in [
+            ("home-portrait", (800, 1280), 22, None, Some(5)),
+            ("home-contrast", (1280, 800), 7, Some(high), Some(4)),
+            ("home", SIZE, 7, None, None),
+            ("home-day", SIZE, 13, None, Some(4)),
+            ("home-dusk", SIZE, 19, None, Some(6)),
+            ("home-night", SIZE, 22, None, Some(5)),
         ] {
-            let frame = home::draw(w, h, s.clock, palette, focus);
+            let frame = home::draw(
+                w,
+                h,
+                Clock { hour, ..s.clock },
+                palette,
+                focus,
+                &home::pins(&s),
+            );
             let mut png = ffmpeg(
                 (w, h),
                 1,
@@ -334,8 +357,8 @@ mod mac {
             send(&mut png, &frame.image);
             assert!(png.wait().unwrap().success());
         }
-        let wall = home::draw(SIZE.0, SIZE.1, s.clock, None, None).image;
-        demo_bar(&mut out, &wall, &s, false);
+        let wall = home::draw(SIZE.0, SIZE.1, s.clock, None, None, &home::pins(&s)).image;
+        demo_bar(&mut out, &wall, &mut s, false);
         let desk = Desk::new(wall.clone(), SIZE.1);
         let mut screen = wall.clone();
         let mut stage = Stage::new(0., false);
@@ -402,6 +425,26 @@ mod mac {
         hold(&s, 32, None);
         s.nav.tab(1);
         hold(&s, 60, None);
+        s.nav.select(s.favorites.len());
+        hold(&s, 31, Some(ui::CARD + s.nav.selected()));
+        s.nav.push(Page::Library);
+        hold(&s, 44, Some(ui::EXTRA));
+        s.editor = FavoriteEditor::begin(&s.favorites);
+        s.nav.push(Page::Edit);
+        let row = s.filtered.iter().position(|&i| i == 1).unwrap();
+        s.nav.select(row);
+        hold(&s, 68, Some(ui::MORE + row));
+        assert!(s.promote(row));
+        s.notice = "En primer lugar. Guarda para aplicar el cambio.".into();
+        hold(&s, 77, Some(ui::EXTRA));
+        assert!(s.editor.commit(&mut s.favorites, |_| true));
+        s.home_open = home::usage(&s, &s.windows);
+        s.nav.back();
+        s.notice = "Favoritos guardados.".into();
+        hold(&s, 43, Some(ui::HEADER_BACK));
+        s.nav.back();
+        s.notice.clear();
+        hold(&s, 53, None);
         s.nav.select(s.favorites.len() + 1);
         hold(&s, 33, Some(ui::CARD + s.nav.selected()));
         s.nav.push(Page::Files);
@@ -471,7 +514,8 @@ mod mac {
         hold(&s, 45, None);
         s.nav.select(4);
         hold(&s, 76, None);
-        demo_bar(&mut out, &wall, &s, true);
+        let updated = home::draw(SIZE.0, SIZE.1, s.clock, None, None, &home::pins(&s)).image;
+        demo_bar(&mut out, &updated, &mut s, true);
         drop(out.stdin.take());
         assert!(out.wait().unwrap().success());
         println!("{}", path.display());

@@ -355,7 +355,14 @@ impl<'a> Canvas<'a> {
         if area.w <= 0 || area.h <= 0 || img.px.is_empty() {
             return;
         }
-        let img = img.scaled(area.w as usize, area.h as usize);
+        // A moving icon can reuse the raster prepared at focus time.
+        let resized;
+        let img = if (img.w, img.h) == (area.w as usize, area.h as usize) {
+            img
+        } else {
+            resized = img.scaled(area.w as usize, area.h as usize);
+            &resized
+        };
         spans(self.clip, Shape::of(area, s.r), |y, x0, x1, cover| {
             let from = (y - area.y) as usize * img.w + (x0 - area.x) as usize;
             for (p, &src) in self.row(y, x0, x1).iter_mut().zip(&img.px[from..]) {

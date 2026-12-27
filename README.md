@@ -1,6 +1,14 @@
 # Legion Panel
 
-Panel portátil en español para la Lenovo Legion Go original (8APU1) con Windows 11 x64. La [guía de uso](LEEME.txt) explica los controles y la retirada. La 0.9.0 se ha preparado en el Mac. La última versión probada en la Legion es la 0.6.1, por SSH con la consola bloqueada. Falta la validación interactiva.
+Panel portátil en español para la Lenovo Legion Go original (8APU1) con Windows 11 x64. La [guía de uso](LEEME.txt) explica los controles y la retirada. La 0.10.0 se ha preparado en el Mac. La última versión probada en la Legion es la 0.6.1, por SSH con la consola bloqueada. Falta la validación interactiva.
+
+## Novedades de la 0.10.0
+
+- **[Inicio](src/home.rs) personalizado**. Los cuatro primeros favoritos aparecen encima de los accesos del escritorio, en una fila horizontal o en dos columnas en vertical. Cada [tarjeta](src/home_cards.rs) toma color del icono y conserva su sitio mientras Windows lo carga. El punto indica una ventana detectada en la última lectura de la barra desplegada. Se compara el nombre del ejecutable, sin usar títulos. Algunos accesos carecen de ejecutable identificable. Al tocar se comprueba de nuevo el destino, se elige entre varias ventanas si hace falta y se sigue pidiendo confirmación para juegos.
+- **Orden de los favoritos**. En Favoritos → Todas las aplicaciones → lápiz, el número indica el puesto. La flecha de la derecha, Y o F1 pasa un favorito al principio. X guarda la lista de hasta seis aplicaciones. B descarta el borrador. La barra aprovecha las tres primeras posiciones cuando hay iconos y espacio.
+- **Mando y teclado**. Izquierda y derecha recorren una fila sin pasar por Salir. Arriba y abajo buscan el control más cercano de la siguiente fila. Tab y Mayús + Tab, LB y RB permiten llegar a todos. Fin enfoca la salida. Desde Inicio, X o F2 abre la bandeja e Y o F1 abre la ayuda. Inicio recuerda el último acceso enfocado mientras dura el ensayo y descarta la selección al bloquear. Si el favorito desaparece, el foco vuelve al menú Favoritos.
+- **Paisaje y movimiento**. El amanecer, el día, el atardecer y la noche se alternan a las 6, 10, 18 y 21 h locales. Se conserva un paisaje en memoria. Al mover el foco, el icono se eleva y vuelve en 165 ms. Se reutilizan sus píxeles durante la animación. Se respetan el alto contraste y el movimiento reducido.
+- **Rescate**. El supervisor comprueba que [el escritorio recibe la entrada del usuario](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getuserobjectinformationw) antes y después de buscar las ventanas y antes de intentar abrir Explorer. El escritorio temporal de Bandeja queda excluido del rescate. El paquete conserva el inicio de sesión habitual.
 
 ## Novedades de la 0.9.0
 
@@ -78,7 +86,7 @@ Desde la carpeta del paquete, en una sesión local desbloqueada sin elevar permi
 | Código | Interpretación |
 |---|---|
 | 0 | Explorer ha superado la comprobación de escritorio y barra |
-| 10 | Sesión bloqueada, no interactiva, desconectada o imposible de verificar |
+| 10 | Escritorio inactivo o sesión bloqueada, no interactiva, desconectada o imposible de verificar |
 | 11 | Exclusión preventiva, por ejemplo por elevación o presencia de Cometa |
 | 12 | El diagnóstico no encuentra ni escritorio ni barra |
 | 13 | Escritorio parcial, identidad no verificada o ausencia de respuesta |
@@ -167,6 +175,12 @@ La lógica portátil y todo el dibujo admiten `cargo test --locked --all-targets
 
 Las tipografías [Inter](https://rsms.me/inter/) y los iconos de [Lucide](https://lucide.dev) y [Phosphor](https://phosphoricons.com) van dentro de los ejecutables, reducidos a los caracteres que se usan. Sus licencias están en `assets`.
 
+## Verificación de la 0.10.0
+
+- En macOS pasaron 250 ejecuciones con `--include-ignored`, incluidas 198 de biblioteca, 20 de Bandeja, 7 del supervisor y 15 de integración. Las pruebas nuevas cubren 17 tamaños de pantalla, actualizaciones tardías de los iconos, cambios de orden, foco, vuelta al fotograma inicial, cancelación de ediciones y pérdida del escritorio activo durante el diagnóstico.
+- La [demo](examples/preview.rs) se genera con `cargo run --release --example preview --locked --offline -- --demo target/demo`. Usa un catálogo ficticio, recorre Inicio y el editor, cambia el orden de los accesos en memoria y muestra la nueva barra. También guarda ejemplos de las cuatro horas del día, orientación vertical y alto contraste. No mide la fluidez de Windows.
+- Queda pendiente ejecutar en Windows las pruebas nativas del escritorio, del controlador y de la bandeja. La prueba de botones con ventana oculta comprueba también que el aviso «en uso» no sustituye los controles y que una selección caducada deja de ser válida.
+
 ## Verificación de la 0.9.0
 
 - En macOS pasaron 238 ejecuciones con `--include-ignored`, incluidas 20 del nuevo programa de bandeja. Cubren las 1.484 posibles longitudes truncadas del mensaje, propietarios caducados, cambios de GUID, imágenes con transparencia y máscara, un máximo de 64 registros, retirada y selección sin repeticiones. Se probaron también once invocaciones de la consola y el rechazo de la sobrescritura de una vista.
@@ -196,6 +210,7 @@ Las tipografías [Inter](https://rsms.me/inter/) y los iconos de [Lucide](https:
 
 | Recorrido | Resultado que se debe comprobar |
 |---|---|
+| Inicio personalizado | Cambiar el cuarto favorito al primer puesto, descartar, repetir y guardar. Comprobar orden, foco, nombres en Narrador, giro, punto de ventana en uso, iconos tardíos y juego con confirmación. Probar X, Y, Fin y la salida independiente. |
 | Bandeja del panel | Comprobar volumen, silencio, cambio de salida de audio, carga, batería y red con y sin base. Girar entre lecturas. Comprobar la vuelta desde cada tarjeta con mando, tacto y teclado. |
 | Iconos de Windows | En el escritorio habitual, comparar los botones visibles y el desplegable con la lista. Probar una acción inocua y después cerrar su aplicación antes de confirmar. Comprobar el rechazo de la selección antigua. |
 | Icono de Legion Panel | Probar el clic, Win + B, teclado y menú contextual. Confirmar que desaparece al salir. Solo en el invitado, comprobar que reaparece una única vez tras reiniciar Explorer. |

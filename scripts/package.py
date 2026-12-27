@@ -70,6 +70,8 @@ def executable(exe: Path, version: str) -> bytes:
         raise SystemExit(f"Missing session state check in {exe.name}")
     if identity == "escritorio.exe" and not {"EnumWindows", "ShowWindowAsync", "QueryFullProcessImageNameW"} <= imports:
         raise SystemExit("Missing desktop ownership or recovery checks")
+    if identity in {"escritorio.exe", "legion-panel.exe"} and not {"GetThreadDesktop", "GetUserObjectInformationW"} <= imports:
+        raise SystemExit(f"Missing input desktop check in {exe.name}")
     desktop_apis = {"CreateDesktopW", "SetThreadDesktop", "GetThreadDesktop", "CloseDesktop"}
     if identity == "bandeja.exe":
         required_tray = desktop_apis | {"GetUserObjectInformationW", "CreateProcessW",

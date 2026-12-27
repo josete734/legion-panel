@@ -412,6 +412,10 @@ impl Shell {
         }
     }
 
+    pub fn home_state(&self) -> &State {
+        &self.s
+    }
+
     pub fn pins(&self) -> Vec<(usize, std::rc::Rc<legion_panel::canvas::Image>)> {
         self.s
             .favorites
@@ -440,6 +444,7 @@ impl Shell {
         }
         changed |= self.icons.signals != before;
         let Some(strip) = strip.filter(|_| !folded) else {
+            self.s.home_open = [false; 4];
             return changed;
         };
         let time = now();
@@ -469,6 +474,7 @@ impl Shell {
                 })
                 .collect();
             tasks.retain(|w| !self.game_window(w));
+            self.s.home_open = legion_panel::home::usage(&self.s, &tasks);
             let next = legion_panel::running::ordered_for_foreground(
                 &self.running,
                 tasks,
@@ -533,6 +539,7 @@ impl Shell {
     }
 
     pub fn forget_tasks(&mut self) {
+        self.s.home_open = [false; 4];
         self.next_signals = 0;
         self.running.clear();
         self.running_front = 0;
@@ -1338,6 +1345,13 @@ impl Shell {
             "X guarda los favoritos y B descarta los cambios."
         });
     }
+    fn promote(&mut self, row: usize) {
+        if self.s.promote(row) {
+            self.tell("En primer lugar. Guarda para aplicar el cambio.");
+        } else {
+            self.edit_hint();
+        }
+    }
     fn library(&mut self) {
         self.s.search("");
         self.dress();
@@ -1794,6 +1808,7 @@ impl Shell {
                 self.leave_actions()
             }
             Action::Help if matches!(page, Page::Confirm | Page::Actions) => return,
+            Action::Help if page == Page::Edit => self.promote(self.s.nav.selected()),
             Action::PrevTab | Action::NextTab | Action::Help if self.editing() => self.edit_hint(),
             Action::Back if page == Page::Files && self.s.typing => self.typing(false),
             Action::Back if page == Page::Files && !self.s.files.query.is_empty() => {
@@ -1936,6 +1951,7 @@ impl Shell {
         };
         let (count, start) = (self.s.items(), self.s.nav.start());
         let repeats = match id {
+            MORE.. if self.s.nav.page() == Page::Edit => false,
             PREV | NEXT | PREV_PAGE | NEXT_PAGE | LESS.. => true,
             // Skipping songs and changing the volume, but not pausing or muting.
             CARD..LESS => {
@@ -1991,6 +2007,7 @@ impl Shell {
             FIND => self.typing(true),
             FILES => self.files(),
             CARD..LESS => self.choose(start + id - CARD),
+            MORE.. if self.s.nav.page() == Page::Edit => self.promote(start + id - MORE),
             MORE.. if self.s.nav.page() == Page::Files => self.file_menu(Some(start + id - MORE)),
             MORE.. if self.s.nav.page() == Page::Windows => self.window_menu(start + id - MORE),
             LESS..MORE => self.adjust(start + id - LESS, -1),

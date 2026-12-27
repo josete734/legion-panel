@@ -1,4 +1,4 @@
-LEGION PANEL 0.9.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
+LEGION PANEL 0.10.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
 
 ANTES DE EMPEZAR
 
@@ -52,6 +52,18 @@ Las aplicaciones y los archivos son reales. Solo las preferencias de
 aspecto y mando son temporales. Los cambios en archivos y favoritos
 se conservan. Explorer y el inicio de sesión siguen como estaban.
 
+• Inicio muestra tus cuatro primeros favoritos. En horizontal están
+  en una fila y en vertical se reparten en dos columnas. Para cambiar
+  los accesos, abre Favoritos → Todas las aplicaciones y toca el lápiz.
+• Toca una tarjeta para abrir la aplicación o volver a ella. Si tiene
+  varias ventanas podrás elegir una. Los juegos piden confirmación.
+  Con la barra desplegada, un punto indica que se ha detectado una
+  ventana del programa. Los accesos sin icono conservan su sitio.
+• Izquierda y derecha recorren una fila. Arriba y abajo cambian de fila.
+  Tab y Mayús + Tab o RB y LB recorren todos los botones. Fin lleva a
+  «Salir del ensayo». X o F2 abre la bandeja. Y o F1 abre la ayuda.
+• El paisaje cambia con la hora local a las 6, 10, 18 y 21 h. Con alto
+  contraste se sustituyen el fondo y los colores por los de Windows.
 • Toca Inicio en la barra o usa Ctrl + Mayús + F9 si está disponible.
   Muévete con la cruceta, Tab o las flechas. A o Intro abre la selección.
   Desde el escritorio, B o Esc vuelve a dejar las otras ventanas delante.
@@ -73,7 +85,7 @@ se conservan. Explorer y el inicio de sesión siguen como estaban.
     (Start-Process .\Escritorio.exe -ArgumentList "--comprobar" -Wait -PassThru).ExitCode
 
   0 indica que el escritorio y la barra pertenecen al Explorer del sistema
-  y responden. 10 indica sesión no disponible, 11 exclusión de seguridad,
+  y responden. 10 indica sesión o escritorio no disponibles, 11 exclusión,
   12 que faltan ambos y 13 que no se ha podido confirmar el escritorio.
   El diagnóstico no prueba que Inicio funcione. Para intentar recuperar
   el escritorio puedes ejecutar Escritorio.exe --recuperar.
@@ -111,11 +123,11 @@ normal empieza apagada si no la habías activado.
 
 BANDEJA DEL SISTEMA
 
-La prueba «Bandeja sin Explorer» de la versión 0.9.0 se distribuye
+La prueba «Bandeja sin Explorer» de la versión 0.10.0 se distribuye
 por separado en Legion-Bandeja. No hace falta instalarla para usar
 el panel. El receptor de prueba nunca se inicia desde el panel.
 
-En Ajustes pulsa X o F2, o toca el botón de la esquina superior derecha.
+En Inicio o Ajustes pulsa X o F2. También puedes tocar la batería.
 Si entras desde la barra, B o la flecha te llevan a Ajustes.
 
 • Las cuatro tarjetas muestran la red local, Bluetooth, batería y salida
@@ -214,7 +226,9 @@ TRABAJO
   los desinstaladores. Cometa no sale a propósito: se abre con el panel cerrado.
 • Editar favoritos. En esa misma lista, pulsa X o toca el lápiz.
   A o un toque añade o quita una aplicación sin abrirla. Si ya hay seis,
-  elige cuál sustituir. X guarda el conjunto y B descarta los cambios.
+  elige cuál sustituir. El número indica el orden. Para poner un favorito
+  en primer lugar toca su flecha hacia arriba o selecciónalo y pulsa Y
+  o F1. Los demás conservan su orden. X guarda y B descarta los cambios.
   Al ocultar el panel se pierde lo que no hayas guardado.
 • Buscar. En «Todas las aplicaciones», pulsa Y o toca la lupa. Sale el
   teclado de Windows y la tarjeta sube, con los tres mejores resultados,
@@ -283,7 +297,7 @@ retira la carpeta extraída. Los favoritos y las preferencias están en
 %LOCALAPPDATA%\LegionPanel.
 
 Compilado desde macOS para el procesador de la Legion Go (x86-64-v3).
-La 0.9.0 está pendiente de prueba interactiva en la Legion, incluidos
+La 0.10.0 está pendiente de prueba interactiva en la Legion, incluidos
 mandos, tacto y recuperación del escritorio.
 Guía del modelo 8APU1 de Lenovo
 https://download.lenovo.com/pccbbs/pubs/legion_go_8apu1/user_guide/es/index.html
