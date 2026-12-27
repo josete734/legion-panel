@@ -1166,6 +1166,7 @@ impl<'a> Pen<'a> {
         let cy = self.px(0.64);
         let end = self.text(Display, 0.40, x, cy, right - x, self.p.text, title);
         let x = end + self.px(0.2);
+        let fits = measure(Medium, 0.24 * self.u, note) <= right - x;
         self.text(
             Medium,
             0.24,
@@ -1173,7 +1174,7 @@ impl<'a> Pen<'a> {
             cy + self.px(0.03),
             right - x,
             self.p.dim,
-            note,
+            if fits { note } else { figure(note) },
         );
         self.px(1.2)
     }
@@ -2269,7 +2270,11 @@ impl<'a> Pen<'a> {
                 }
             })
             .collect::<Vec<_>>();
-        let y = self.list(title, 0, &rows);
+        let mut y = self.list(title, 0, &rows);
+        // The arrows stay under the finger from one page to the next.
+        if s.items() > Page::Actions.per_page() {
+            y = title + self.px(ROW) * Page::Actions.per_page() as f32;
+        }
         self.legend(s, y)
     }
 
@@ -4002,6 +4007,13 @@ pub(crate) fn sheet(
     }
 }
 
+/// What is worth keeping of a note without room for all of it.
+fn figure(note: &str) -> &str {
+    let number = |part: &&str| part.starts_with(|c: char| c.is_ascii_digit());
+    let part = note.split(" · ").find(number).unwrap_or(note);
+    part.strip_suffix(" elementos").unwrap_or(part)
+}
+
 /// The most lines that say where a shortcut leads.
 const REACH: usize = 6;
 
@@ -5565,6 +5577,15 @@ pub(crate) mod tests {
                 check(&frame(&s, w, h), "file actions");
             }
         }
+        // A short last page leaves the arrows where they were.
+        assert!(all > Page::Actions.per_page());
+        for (w, h) in SCREENS {
+            let tall = |s: &mut State, at| {
+                s.nav.select(at);
+                frame(s, w, h).islands[0].face.h
+            };
+            assert_eq!(tall(&mut s, 0), tall(&mut s, all - 1), "{w}x{h}");
+        }
         s.nav.back();
         // What a shortcut opens is read from end to end, or not opened.
         let words = |n: usize| format!(r"C:\Demo.exe {}", "--opcion=valor ".repeat(n));
@@ -5593,6 +5614,18 @@ pub(crate) mod tests {
             let unit = f.unit as f32;
             let width = f.islands[0].face.w as f32 - 4. * PAD * unit;
             assert!(measure(Semi, unit * 0.29, long) <= width, "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn a_note_without_room_keeps_its_figure() {
+        for (note, kept) in [
+            ("8 elementos", "8"),
+            ("Copiando · 64 %", "64 %"),
+            ("Copia de seguridad", "Copia de seguridad"),
+            ("", ""),
+        ] {
+            assert_eq!(figure(note), kept);
         }
     }
 
