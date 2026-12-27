@@ -1,6 +1,13 @@
 # Legion Panel
 
-Panel portátil en español para la Lenovo Legion Go original (8APU1) con Windows 11 x64. La [guía de uso](LEEME.txt) explica los controles y la retirada. La 0.8.0 se ha preparado en el Mac. La última versión probada en la Legion es la 0.6.1, por SSH con la consola bloqueada. Falta la validación interactiva.
+Panel portátil en español para la Lenovo Legion Go original (8APU1) con Windows 11 x64. La [guía de uso](LEEME.txt) explica los controles y la retirada. La 0.9.0 se ha preparado en el Mac. La última versión probada en la Legion es la 0.6.1, por SSH con la consola bloqueada. Falta la validación interactiva.
+
+## Novedades de la 0.9.0
+
+- **[Bandeja sin Explorer](BANDEJA.md)**. Un programa independiente recibe los iconos que un segundo proceso registra en un escritorio Win32 temporal, sin activar ese escritorio. La prueba se inicia con `Bandeja.exe ver`. El visor muestra los siete pasos y el número de iconos visibles. Las transiciones duran 160 ms y se omiten cuando Windows desactiva la animación.
+- **Compatibilidad con otros clientes**. El modo `observar` muestra durante 30 segundos los dibujos de aplicaciones de prueba que se inicien expresamente en ese escritorio. La ventana es de solo lectura y no muestra nombres, rutas ni mensajes. La instancia normal del panel conserva su integración anterior con Explorer.
+- **Rescate independiente**. Se exige que la barra normal de Explorer siga identificada y responda incluso mientras el nuevo receptor está creado y todavía no procesa mensajes. El receptor se distribuye aparte de los tres ejecutables de uso diario. No usa máquina virtual, elevación, reinicio ni cambios de directiva.
+- **Estado de la prueba**. Hay una [simulación portable](src/tray_lab.rs) y una [prueba nativa](src/tray_native.rs). Solo la segunda mide el intercambio real con Windows. La recuperación de la cuenta y la compatibilidad con aplicaciones instaladas se evalúan por separado.
 
 ## Novedades de la 0.8.0
 
@@ -41,7 +48,15 @@ La consola usa Windows 11 Pro, compilación 26300. Explorer conserva el escritor
 
 Las lecturas de dispositivos y el control del volumen usan API de Windows independientes de la barra de Explorer. El acceso a iconos de otras aplicaciones depende de los controles que Explorer expone en cada versión. [Microsoft describe las limitaciones de enumeración](https://devblogs.microsoft.com/oldnewthing/20250929-00/?p=111637). La lista no reconstruye los iconos ocultos, sus menús ni su historial. Si está disponible, «Iconos ocultos» solicita abrir el desplegable de Windows.
 
-El panel no crea una ventana `Shell_TrayWnd` propia. El [rescate](src/rescue.rs) utiliza esa clase para comprobar la barra de Explorer. Si encontrara una imitación sin el escritorio original, detectaría un estado parcial que impide la recuperación automática. La prueba de arranque sin Explorer y la de compatibilidad de sus botones se evalúan por separado.
+El panel de uso diario no crea una ventana `Shell_TrayWnd` propia. El [rescate](src/rescue.rs) utiliza esa clase para comprobar la barra de Explorer. Si encontrara una imitación sin el escritorio original, detectaría un estado parcial que impide la recuperación automática. La prueba de arranque sin Explorer y la de compatibilidad de sus botones se evalúan por separado.
+
+### Cómo recibe los iconos el programa de prueba
+
+1. [Smooth](https://github.com/fursonek/smooth/blob/main/crates/platform/src/tray.rs) y [ManagedShell](https://github.com/cairoshell/ManagedShell/blob/master/src/ManagedShell.WindowsTray/TrayService.cs) ilustran cómo una barra alternativa recibe registros y coordina su posición respecto a Explorer. En Legion Panel la ventana receptora solo se crea en otro [escritorio Win32](https://learn.microsoft.com/en-us/windows/win32/winstation/desktops), comprobado mediante su nombre y `UOI_IO`. Se evita competir por la primera posición en la sesión habitual, reenviar solicitudes a Explorer o difundir `TaskbarCreated`.
+2. El [emisor de prueba](src/tray_sender.rs) utiliza [Shell_NotifyIconW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw) y verifica el identificador, la selección y las coordenadas del [formato de respuesta v4](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-notifyicondataw). Una señal con tiempo máximo coordina el arranque. Solo se envía una respuesta fija a la ventana oculta del proceso propio, identificado por su manejador y PID.
+3. El [analizador](src/tray_wire.rs) interpreta los bytes solo mientras el mensaje [WM_COPYDATA](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-copydata) está en vigor. Las [mediciones de TrayMirror para 26300](https://github.com/NemoKing1210/TrayMirror/blob/47a22d174b7019fcb048ac14bc2d446d6f493d40/spikes/s1/dump/Layout.h) y la [prueba de LiberNT](https://github.com/LiberNT/LiberNT/blob/e11ae00b9bf41ff9fdf6fa5d9e7a111b4102ea94/modules/rostests/apitests/shell32/ShellNotifyIconData.c) describen una carga de 1.484 bytes, con una estructura interna de 956 y manejadores de 32 bits. Se rechazan los demás tamaños. Se ignoran los globos y la ruta final de la aplicación. Es un formato privado que Microsoft puede cambiar.
+4. El [registro](src/tray_host.rs) distingue GUID y pareja de ventana e identificador. Mantiene el orden, la máscara de visibilidad y las imágenes que no cambian. Omite registros caducados y rechaza duplicados o cambios de propietario. El [dibujo](src/tray_image.rs) usa [DrawIconEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-drawiconex) sobre negro y blanco para obtener píxeles de 48 × 48 con alfa premultiplicado. Nunca conserva ni destruye el icono del emisor.
+5. [La herramienta](scripts/package.py) comprueba en las importaciones de los ejecutables que solo Bandeja puede crear el escritorio temporal o asociarle un hilo. El receptor no conmuta el escritorio visible, no lee memoria de procesos y no emite pulsaciones de teclado ni ratón.
 
 ### Ensayo y recuperación
 
@@ -76,14 +91,12 @@ Los códigos 14 y 15 corresponden al ensayo. El modo `--recuperar` sí puede ini
 **Antes de sustituir el escritorio de la cuenta** hay que probar el recorrido completo en Windows Pro aislado, con una cuenta de ensayo y otra de rescate que siga usando Explorer. La [directiva por usuario CustomShell](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-winlogon#customshell) existe en Pro. [Shell Launcher](https://learn.microsoft.com/en-us/windows/configuration/shell-launcher/) ofrece opciones de recuperación en Enterprise, Education e IoT Enterprise. Ninguna directiva se aplica en el paquete.
 
 - Primero, medir en un escritorio normal el área útil antes del ensayo, con la barra activa, al plegarla y al salir. Comprobar el resultado con una aplicación maximizada, con tacto y con el atajo físico. Una aceptación de AppBar por sí sola no prueba la reserva.
-- En una VM desechable equivalente con [punto de control](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/checkpoints), comprobar el alcance individual de la directiva con [gpresult](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/gpresult). Probar arranque sin Explorer, salida, fallo, bloqueo, entrada a un juego, ejecutable ausente y fallo del supervisor. Simular la exclusión de vuelo sin ejecutar Cometa.
-- Demostrar en cada caso la recuperación de un escritorio usable, la reversión de la directiva desde la cuenta de rescate y dos entradas con Inicio, barra y archivos, incluida una tras reiniciar la VM. Volver a una instantánea no sustituye esta prueba. Si algún caso falla, mantener Explorer en la cuenta habitual.
+- No está previsto activar Hyper-V ni cambiar la cuenta habitual. Un escritorio Win32 temporal permite probar el intercambio de iconos, pero comparte la sesión y los permisos de la cuenta. Las pruebas que requieren otro inicio de sesión siguen pendientes.
+- Antes de plantear un cambio de escritorio habría que demostrar la recuperación y la reversión de la directiva desde una cuenta de rescate, incluida la vuelta al escritorio tras reiniciar. Hasta entonces se conserva Explorer.
 
-### Criterios de recuperación en el entorno aislado
+### Criterios de recuperación pendientes
 
-En la Legion se verificó la existencia de «Interfaz de usuario personalizada» en la plantilla local de Windows, con ámbito de usuario. La directiva sigue sin aplicarse. El sistema detecta un hipervisor, pero los componentes de administración y servicios de Hyper-V figuran como deshabilitados. [Activarlos](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/get-started/install-hyper-v) requiere permisos de administrador y reiniciar el equipo.
-
-Reservar para la máquina virtual las pruebas que cambian el inicio de sesión. Empezar cada caso con una sesión limpia. Registrar versión, resultado del diagnóstico antes y después, si se usó la cuenta de rescate y si el siguiente inicio conserva el escritorio esperado. No guardar datos personales de la sesión.
+La directiva por usuario sigue sin aplicarse. Los siguientes criterios describen lo que falta por demostrar. La prueba de bandeja no aplica la directiva ni realiza ninguno de los cambios de sesión.
 
 | Caso | Qué hay que demostrar |
 |---|---|
@@ -128,7 +141,7 @@ El paquete de prueba se genera desde macOS en Apple Silicon con Rust estable, el
 ./scripts/windows.sh
 ```
 
-En `dist` se generan dos ZIP con sus sumas SHA-256. El paquete del panel contiene los tres ejecutables, la guía, dos scripts opcionales, avisos de terceros y un manifiesto de integridad. El paquete del laboratorio incluye su propio ejecutable de consola, la guía de ensayo, licencias y manifiesto. Los ejecutables piden un procesador con AVX2 (`x86-64-v3`), como el de la consola. No están firmados. No se debe instalar un certificado ni desactivar las protecciones de Windows para probarlos.
+En `dist` se generan dos ZIP con sus sumas SHA-256. El paquete del panel contiene los tres ejecutables, la guía, dos scripts opcionales, avisos de terceros y un manifiesto de integridad. El paquete de bandeja incluye `Bandeja.exe`, la guía de prueba, las licencias y el manifiesto. El antiguo diagnóstico para la máquina virtual se conserva como código y queda fuera de ambos ZIP. Los ejecutables piden un procesador con AVX2 (`x86-64-v3`), como el de la consola. No están firmados. No se debe instalar un certificado ni desactivar las protecciones de Windows para probarlos.
 
 Para desarrollar en Windows x64, desde el entorno de compilación de Visual Studio con Windows SDK y `rc.exe` en la ruta, se prevé la siguiente secuencia. La ruta MSVC queda pendiente de prueba.
 
@@ -153,6 +166,12 @@ La lógica portátil y todo el dibujo admiten `cargo test --locked --all-targets
 [Práctica](src/practice.rs) recibe las mismas muestras de XInput que el panel. El [bucle de práctica](src/platform/practice.rs) no crea el controlador del escritorio. Los [recorridos simulados](tests/flows.rs) cubren la desconexión, las páginas incompletas, la edición de favoritos, la ayuda y las salidas accidentales.
 
 Las tipografías [Inter](https://rsms.me/inter/) y los iconos de [Lucide](https://lucide.dev) y [Phosphor](https://phosphoricons.com) van dentro de los ejecutables, reducidos a los caracteres que se usan. Sus licencias están en `assets`.
+
+## Verificación de la 0.9.0
+
+- En macOS pasaron 238 ejecuciones con `--include-ignored`, incluidas 20 del nuevo programa de bandeja. Cubren las 1.484 posibles longitudes truncadas del mensaje, propietarios caducados, cambios de GUID, imágenes con transparencia y máscara, un máximo de 64 registros, retirada y selección sin repeticiones. Se probaron también once invocaciones de la consola y el rechazo de la sobrescritura de una vista.
+- El vídeo de ocho segundos a 60 fps se obtiene en macOS con `cargo run --offline --locked --bin bandeja -- simular --fotogramas`. La salida es BGRA sin comprimir de 552 × 612, destinada a una tubería de vídeo. El visor y el vídeo usan el mismo dibujo. Los datos y las imágenes de la simulación son ficticios.
+- Clippy estricto pasó en macOS y para Windows x64. Las pruebas nativas se compilaron sin ejecutarse. En Windows falta validar el escritorio temporal, las llamadas de Shell32 entre procesos y el dibujo de los iconos que Windows entregue. El analizador portátil admite muestras de WOW64, pero todavía no se ha probado con una aplicación de 32 bits.
 
 ## Verificación de la 0.8.0
 

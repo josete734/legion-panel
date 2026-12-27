@@ -36,7 +36,7 @@ def licenses() -> bytes:
 
 def executable(exe: Path, version: str) -> bytes:
     binary = exe.read_bytes()
-    console = exe.name == "laboratorio.exe"
+    console = exe.name in {"laboratorio.exe", "bandeja.exe"}
     if len(binary) < 64:
         raise SystemExit("Truncated executable")
     pe = struct.unpack_from("<I", binary, 60)[0]
@@ -49,7 +49,8 @@ def executable(exe: Path, version: str) -> bytes:
     identity = exe.name
     variants = {"practicar.exe": (b"LegionPractice", b"Practicar"),
                 "escritorio.exe": (b"LegionDesktop", b"Escritorio"),
-                "laboratorio.exe": (b"LegionLab", b"Laboratorio")}
+                "laboratorio.exe": (b"LegionLab", b"Laboratorio"),
+                "bandeja.exe": (b"LegionTrayLab", b"Bandeja")}
     if identity in variants:
         product, suffix = variants[identity]
         manifest = manifest.replace(b"LegionPanel", product).replace(b"Legion Panel", b"Legion Panel - " + suffix)
@@ -69,7 +70,18 @@ def executable(exe: Path, version: str) -> bytes:
         raise SystemExit(f"Missing session state check in {exe.name}")
     if identity == "escritorio.exe" and not {"EnumWindows", "ShowWindowAsync", "QueryFullProcessImageNameW"} <= imports:
         raise SystemExit("Missing desktop ownership or recovery checks")
-    if console:
+    desktop_apis = {"CreateDesktopW", "SetThreadDesktop", "GetThreadDesktop", "CloseDesktop"}
+    if identity == "bandeja.exe":
+        required_tray = desktop_apis | {"GetUserObjectInformationW", "CreateProcessW",
+                                        "InSendMessageEx", "DrawIconEx", "PostMessageW"}
+        forbidden = {"SwitchDesktop", "SendInput", "ChangeWindowMessageFilterEx", "SetWindowsHookExW",
+                     "ExitWindowsEx", "RegSetValueExW", "RegDeleteValueW", "RegCreateKeyExW",
+                     "TerminateProcess", "ReadProcessMemory", "WriteProcessMemory"}
+        if forbidden & imports or not required_tray <= imports:
+            raise SystemExit(f"Unexpected tray imports: {forbidden & imports} missing {required_tray - imports}")
+    elif {"CreateDesktopW", "SetThreadDesktop", "SwitchDesktop"} & imports:
+        raise SystemExit(f"Temporary desktop support leaked into {exe.name}")
+    if identity == "laboratorio.exe":
         forbidden = {"SendInput", "ExitWindowsEx", "PostMessageW", "ShowWindowAsync",
                      "RegSetValueExW", "RegDeleteValueW", "RegCreateKeyExW", "CreateProcessW"}
         probes = {"RegGetValueW", "IsWindowVisible", "QueryFullProcessImageNameW",
@@ -78,6 +90,7 @@ def executable(exe: Path, version: str) -> bytes:
             raise SystemExit("Unexpected capabilities in the lab probe")
     required = {"practicar.exe": input_apis, "escritorio.exe": rescue_apis,
                 "laboratorio.exe": {"GetShellWindow"},
+                "bandeja.exe": {"GetShellWindow", "Shell_NotifyIconW"},
                 "legion-panel.exe": live_apis | input_apis | rescue_apis}
     if imports & required["legion-panel.exe"] != required[identity]:
         raise SystemExit(f"Unexpected Windows imports in {exe.name}")
@@ -105,13 +118,16 @@ def package(exe: Path) -> None:
         raise SystemExit("Package using the LLVM-MinGW toolchain from scripts/windows.sh")
     llvm = Path(compiler).parent.parent
     files["licenses/llvm-mingw.txt"] = (llvm / "LICENSE.TXT").read_bytes()
-    lab = {
-        "Laboratorio.exe": executable(exe.with_name("laboratorio.exe"), version),
-        "LABORATORIO.md": (ROOT / "LABORATORIO.md").read_bytes(),
+    # Keep the older passive probe covered by the import checks. The
+    # independent tray trial does not use or distribute the VM tools.
+    executable(exe.with_name("laboratorio.exe"), version)
+    tray = {
+        "Bandeja.exe": executable(exe.with_name("bandeja.exe"), version),
+        "BANDEJA.md": (ROOT / "BANDEJA.md").read_bytes(),
         **{k: v for k, v in files.items() if k.startswith("licenses/")},
     }
     write_archive(f"Legion-Panel-{version}-win-x64", files)
-    write_archive(f"Legion-Lab-{version}-win-x64", lab)
+    write_archive(f"Legion-Bandeja-{version}-win-x64", tray)
 
 
 def write_archive(name: str, files: dict[str, bytes]) -> None:

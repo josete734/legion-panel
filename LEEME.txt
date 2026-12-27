@@ -1,4 +1,4 @@
-LEGION PANEL 0.8.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
+LEGION PANEL 0.9.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
 
 ANTES DE EMPEZAR
 
@@ -110,6 +110,10 @@ normal empieza apagada si no la habías activado.
   táctil. Puede tardar medio segundo. Antes de jugar, sal del panel.
 
 BANDEJA DEL SISTEMA
+
+La prueba «Bandeja sin Explorer» de la versión 0.9.0 se distribuye
+por separado en Legion-Bandeja. No hace falta instalarla para usar
+el panel. El receptor de prueba nunca se inicia desde el panel.
 
 En Ajustes pulsa X o F2, o toca el botón de la esquina superior derecha.
 Si entras desde la barra, B o la flecha te llevan a Ajustes.
@@ -279,7 +283,7 @@ retira la carpeta extraída. Los favoritos y las preferencias están en
 %LOCALAPPDATA%\LegionPanel.
 
 Compilado desde macOS para el procesador de la Legion Go (x86-64-v3).
-La 0.8.0 está pendiente de prueba interactiva en la Legion, incluidos
+La 0.9.0 está pendiente de prueba interactiva en la Legion, incluidos
 mandos, tacto y recuperación del escritorio.
 Guía del modelo 8APU1 de Lenovo
 https://download.lenovo.com/pccbbs/pubs/legion_go_8apu1/user_guide/es/index.html
