@@ -1292,7 +1292,12 @@ impl Shell {
         if let Some(result) = preview {
             self.preview = None;
             if self.s.nav.page() == Page::Preview {
-                self.s.work.preview = result.unwrap_or(Preview::Unavailable);
+                // A folder that never answered keeps the rest of its facts.
+                let lost = match self.s.work.preview {
+                    Preview::Folder(_) => Preview::Info,
+                    _ => Preview::Unavailable,
+                };
+                self.s.work.preview = result.unwrap_or(lost);
             }
         }
         if let Some(result) = listing {
@@ -1533,13 +1538,13 @@ impl Shell {
                 self.read_folder(None);
             }
             (Task::Inspect | Task::Info, Subject::Entry(item, _)) => {
-                self.s.work.preview = if item.previewable() {
+                self.s.work.preview = if let Some(pending) = item.pending_preview() {
                     self.preview =
                         Job::start_for(self.hwnd, self.session, 4000, move |permitted| {
                             item.preview(permitted)
                         });
                     if self.preview.is_some() {
-                        Preview::Loading
+                        pending
                     } else {
                         Preview::Unavailable
                     }
@@ -1552,6 +1557,9 @@ impl Shell {
             (Task::ShowFolder, Subject::Directory) => self.explore(None),
             (Task::Open, Subject::Entry(item, _)) if item.can_open() => {
                 self.prepare(Request::Open(item))
+            }
+            (Task::OpenWith, Subject::Entry(item, _)) if item.can_open_with() => {
+                self.prepare(Request::OpenWith(item))
             }
             (Task::Reveal, Subject::Entry(_, at)) => self.explore(Some(at)),
             (Task::Undo, Subject::Directory | Subject::Entry(..)) => {
@@ -1642,14 +1650,15 @@ impl Shell {
         let Some(request) = self.s.work.request.clone() else {
             return;
         };
+        let choose = matches!(request, Request::OpenWith(_));
         match request {
             Request::Rehearse => {
                 self.start_rehearsal = !self.s.rehearsal;
                 self.exit = true;
             }
-            Request::Open(item) => {
+            Request::Open(item) | Request::OpenWith(item) => {
                 self.cancel_jobs();
-                if item.open(|| self.may_write()) {
+                if item.open(choose, || self.may_write()) {
                     self.hide()
                 } else {
                     self.tell("No se pudo abrir. Comprueba el archivo y su aplicación.")

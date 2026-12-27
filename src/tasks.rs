@@ -2,7 +2,7 @@
 //! pending copy, move or confirmation. Nothing uses the Windows clipboard.
 use crate::{
     desktop::{Half, Window},
-    files::{Browser, Item, Operation},
+    files::{Browser, Item, Opening, Operation},
     icons,
 };
 
@@ -17,6 +17,7 @@ pub enum Command {
     Refresh,
     Sort,
     Open,
+    OpenWith,
     Reveal,
     Inspect,
     Info,
@@ -47,10 +48,8 @@ impl Command {
             Close => ("Cerrar ventana", icons::X),
             Refresh => ("Actualizar", icons::REFRESH_CW),
             Sort => ("Cambiar orden", icons::MOVE_VERTICAL),
-            Open => (
-                "Abrir con la aplicación predeterminada",
-                icons::ARROW_UP_RIGHT,
-            ),
+            Open => ("Abrir", icons::ARROW_UP_RIGHT),
+            OpenWith => ("Abrir con…", icons::APP_WINDOW),
             Inspect => ("Vista previa", icons::EYE),
             Info => ("Información", icons::INFO),
             Reveal => ("Localizar en el Explorador", icons::SEARCH),
@@ -149,6 +148,9 @@ impl Menu {
                 if item.can_open() {
                     entries.push(Open);
                 }
+                if item.can_open_with() {
+                    entries.push(OpenWith);
+                }
                 entries.push(Reveal);
                 b.at(i)?.size()
             };
@@ -189,6 +191,7 @@ impl Menu {
 pub enum Request {
     Rehearse,
     Open(Item),
+    OpenWith(Item),
     Close(Window),
     Change(Operation),
 }
@@ -217,11 +220,24 @@ impl Request {
                 "Sal con Ctrl + Mayús + F11 o desde Ajustes. El inicio de sesión no cambia.".into(),
                 "Probar",
             ),
-            Self::Open(file) => (
-                "Abrir archivo",
+            Self::Open(file) => {
+                let runs = "Se ejecutará en esta consola. Ábrelo solo si sabes de dónde viene.";
+                let (title, detail, verb) = match file.opening() {
+                    Some(Opening::Program) => ("Abrir programa", runs, "Ejecutar"),
+                    Some(Opening::Shortcut) => ("Abrir acceso directo", runs, "Abrir"),
+                    _ => (
+                        "Abrir archivo",
+                        "Se abrirá con su aplicación predeterminada.",
+                        "Abrir",
+                    ),
+                };
+                (title, file.label(), detail.into(), verb)
+            }
+            Self::OpenWith(file) => (
+                "Abrir con…",
                 file.label(),
-                "Se abrirá con su aplicación predeterminada.".into(),
-                "Abrir",
+                "Windows preguntará con qué aplicación.".into(),
+                "Elegir",
             ),
             Self::Close(w) => (
                 "Cerrar ventana",

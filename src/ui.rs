@@ -393,8 +393,10 @@ impl State {
         {
             // The pad opens the row menu when a folder isn't empty.
             // Keep the first action on the row about the row itself.
-            menu.entries
-                .insert(usize::from(index.is_some()), Task::Undo);
+            // «Abrir» and «Abrir con…» stay together.
+            let at = menu.entries.iter().position(|&e| e == Task::OpenWith);
+            let at = at.map_or(usize::from(index.is_some()), |i| i + 1);
+            menu.entries.insert(at, Task::Undo);
         }
         Some(if self.rehearsal {
             menu.internal_only()
@@ -1919,7 +1921,8 @@ impl<'a> Pen<'a> {
                     },
                     title: e.label(),
                     tail: if files.is_drive_list() {
-                        Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim)
+                        e.space()
+                            .map_or(Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim), Tail::Text)
                     } else {
                         Tail::Actions(files.detail(e))
                     },
@@ -2228,6 +2231,7 @@ impl<'a> Pen<'a> {
                     | Task::NewText
                     | Task::Undo
                     | Task::Open
+                    | Task::OpenWith
                     | Task::Activate => self.p.blue,
                     _ => self.p.text,
                 };
@@ -2247,7 +2251,10 @@ impl<'a> Pen<'a> {
         let Some(Target::Entry(item, _)) = s.work.menu.as_ref().map(|m| &m.target) else {
             return self.header(s, "Información", "", &[]);
         };
-        let details = item.details();
+        let mut details = item.details();
+        if let Preview::Folder(contents) = &s.work.preview {
+            details[0] = ("Carpeta", contents.clone());
+        }
         let (heading, note) = match &s.work.preview {
             Preview::Photo { width, height, .. } => ("Vista previa", format!("{width} × {height}")),
             Preview::Text(_) => ("Primeras líneas", details[0].1.clone()),
@@ -2299,7 +2306,7 @@ impl<'a> Pen<'a> {
                 };
                 self.middle(Medium, 0.28, center, mid, width, self.p.dim, message);
             }
-            Preview::Info | Preview::Unavailable => {
+            Preview::Info | Preview::Unavailable | Preview::Folder(_) => {
                 for (i, (key, value)) in details.iter().enumerate() {
                     let top = y + self.px(0.38 + 0.94 * i as f32);
                     self.text(Medium, 0.23, left, top, width, self.p.dim, key);
@@ -2340,7 +2347,7 @@ impl<'a> Pen<'a> {
         );
         let caption = match &s.work.preview {
             Preview::Photo { .. } => format!("{} · {}", details[0].1, details[1].1),
-            Preview::Info | Preview::Unavailable => "Fechas en UTC".into(),
+            Preview::Info | Preview::Unavailable | Preview::Folder(_) => "Fechas en UTC".into(),
             _ => details[1].1.clone(),
         };
         self.text(
@@ -5445,6 +5452,77 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn opening_menus_and_confirmations_fit_every_screen() {
+        use crate::{
+            files::{Listing, Preview},
+            tasks::Request,
+        };
+        let mut s = state(Page::Files, 0);
+        assert!(s.files.enter(1));
+        let mut listing = Listing::sample_documents();
+        let mut setup = listing.entries[3].clone();
+        for (i, name) in ["Instalar.exe", "Juego.lnk"].into_iter().enumerate() {
+            setup = Listing::sample_documents_with_photo(name).entries[2].clone();
+            listing.entries.insert(i, setup.clone());
+        }
+        drop(setup);
+        s.files.finish(Some(listing), None);
+        let labels = |s: &State, i| s.file_actions(Some(i)).unwrap().entries;
+        assert_eq!(labels(&s, 4)[..2], [Task::Open, Task::OpenWith]);
+        assert_eq!(labels(&s, 0)[..2], [Task::Open, Task::Reveal]);
+        for (at, title, verb) in [
+            (0, "Abrir programa", "Ejecutar"),
+            (1, "Abrir acceso directo", "Abrir"),
+            (4, "Abrir con…", "Elegir"),
+        ] {
+            let item = s.files.item(at).unwrap();
+            let request = if at == 4 {
+                Request::OpenWith(item)
+            } else {
+                Request::Open(item)
+            };
+            let (heading, _, detail, action) = request.detail("Documentos");
+            assert_eq!((heading, action), (title, verb));
+            assert_eq!(
+                confirmation_lines(Medium, 20.8, &detail, 406., 2).join(" "),
+                detail
+            );
+            s.work.request = Some(request);
+            s.nav.push(Page::Confirm);
+            for (w, h) in SCREENS {
+                let f = frame(&s, w, h);
+                check(&f, title);
+                assert!(f.target(CARD).unwrap().name.starts_with("Cancelar"));
+                assert!(f.target(CARD + 1).unwrap().name.starts_with(verb));
+            }
+            s.nav.back();
+        }
+        s.work.menu = s.file_actions(Some(4));
+        let all = s.work.menu.as_ref().unwrap().entries.len();
+        s.nav.push(Page::Actions);
+        for at in 0..all {
+            s.nav.select(at);
+            for (w, h) in SCREENS {
+                check(&frame(&s, w, h), "file actions");
+            }
+        }
+        s.nav.back();
+        // The longest thing a folder can say is not cut.
+        let long = "Más de 912,4 GB · más de 1.203.200 archivos";
+        s.work.menu = s.file_actions(Some(2));
+        s.work.preview = Preview::Folder(long.into());
+        s.nav.push(Page::Preview);
+        for (w, h) in SCREENS {
+            let f = frame(&s, w, h);
+            check(&f, "folder information");
+            assert!(f.target(CARD).unwrap().name.contains(long));
+            let unit = f.unit as f32;
+            let width = f.islands[0].face.w as f32 - 4. * PAD * unit;
+            assert!(measure(Semi, unit * 0.29, long) <= width, "{w}x{h}");
+        }
+    }
+
+    #[test]
     fn confirmations_show_the_last_folder_and_extension_even_when_clipped() {
         for suffix in [" / Fotos de viaje", ".jpeg"] {
             let text = format!("Descargas / {}{suffix}", "Álbum".repeat(48));
@@ -5717,6 +5795,11 @@ pub(crate) mod tests {
                 assert!(drives.target(EXTRA).unwrap().name.contains("Actualizar"));
                 assert!(drives.target(MORE).is_none());
                 assert!(drives.target(FIND).is_none());
+                assert_eq!(
+                    drives.target(CARD).unwrap().name,
+                    "Disco local (C:), 320,0 GB libres de 511,0 GB"
+                );
+                assert_eq!(drives.target(CARD + 1).unwrap().name, "Extraíble (D:)");
             }
         }
     }

@@ -15,10 +15,22 @@ use std::{
 
 #[path = "file_ops.rs"]
 mod ops;
-pub use ops::{Change, CopyProgress, CopyStage, Item, Operation, Preview, Undo, valid_name};
+pub use ops::{
+    Change, CopyProgress, CopyStage, Item, Opening, Operation, Preview, Undo, valid_name,
+};
 
 const LIMIT: usize = 2048;
 const DEPTH: usize = 24;
+// The only types with their own icon. They are also the documents that can be opened.
+const IMAGES: &[&str] = &[
+    "png", "jpg", "jpeg", "heic", "webp", "gif", "bmp", "svg", "tif", "tiff", "avif",
+];
+const VIDEOS: &[&str] = &["mp4", "mkv", "mov", "webm", "avi", "m4v", "wmv"];
+const AUDIO: &[&str] = &["mp3", "wav", "flac", "m4a", "ogg", "opus", "aac", "wma"];
+const DOCUMENTS: &[&str] = &[
+    "pdf", "txt", "md", "csv", "log", "json", "xml", "ini", "rtf", "doc", "docx", "odt", "xls",
+    "xlsx", "ods", "ppt", "pptx", "odp", "epub", "html", "htm", "zip", "7z", "rar", "tar", "gz",
+];
 pub(crate) const ROOTS: [(Folder, &str, char); 6] = [
     (Folder::Downloads, "Descargas", icons::DOWNLOAD),
     (Folder::Documents, "Documentos", icons::FILE_TEXT),
@@ -63,6 +75,8 @@ pub struct Entry {
     pub directory: bool,
     pub bytes: u64,
     pub glyph: char,
+    /// Free and total bytes of a drive. Not part of what identifies it.
+    space: Option<(u64, u64)>,
 }
 impl Entry {
     fn folder(name: &str, glyph: char, source: Source) -> Self {
@@ -74,6 +88,7 @@ impl Entry {
             glyph,
             directory: true,
             bytes: 0,
+            space: None,
         }
     }
     /// Only a fixed type token ever reaches the icon worker. No filename,
@@ -83,13 +98,9 @@ impl Entry {
             return Some("folder");
         }
         let ext = Path::new(&self.name).extension()?.to_str()?;
-        const TYPES: &[&str] = &[
-            "pdf", "txt", "md", "rtf", "doc", "docx", "xls", "xlsx", "csv", "ppt", "pptx", "odt",
-            "ods", "odp", "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "svg", "mp4", "mkv",
-            "mov", "avi", "webm", "wav", "flac", "mp3", "ogg", "m4a", "zip", "7z", "rar", "epub",
-        ];
-        TYPES
-            .iter()
+        [IMAGES, VIDEOS, AUDIO, DOCUMENTS]
+            .into_iter()
+            .flatten()
             .copied()
             .find(|ty| ext.eq_ignore_ascii_case(ty))
     }
@@ -106,15 +117,26 @@ impl Entry {
             .collect()
     }
     pub fn size(&self) -> String {
-        let n = self.bytes;
-        match n {
-            0..=999 => format!("{n} B"),
-            1000..=999_999 => format!("{} kB", n / 1000),
-            1_000_000..=999_999_999 => format!("{:.1} MB", n as f64 / 1e6),
-            _ => format!("{:.1} GB", n as f64 / 1e9),
-        }
-        .replace('.', ",")
+        size_text(self.bytes)
     }
+    pub fn space(&self) -> Option<String> {
+        let (free, total) = self.space?;
+        Some(format!(
+            "{} libres de {}",
+            size_text(free),
+            size_text(total)
+        ))
+    }
+}
+
+fn size_text(n: u64) -> String {
+    match n {
+        0..=999 => format!("{n} B"),
+        1000..=999_999 => format!("{} kB", n / 1000),
+        1_000_000..=999_999_999 => format!("{:.1} MB", n as f64 / 1e6),
+        _ => format!("{:.1} GB", n as f64 / 1e9),
+    }
+    .replace('.', ",")
 }
 
 fn utc_date(time: SystemTime) -> Option<String> {
@@ -612,8 +634,8 @@ mod media {
     use super::*;
     use std::ptr::null_mut;
     use windows_sys::Win32::Storage::FileSystem::{
-        GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, GetVolumeNameForVolumeMountPointW,
-        QueryDosDeviceW,
+        GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+        GetVolumeNameForVolumeMountPointW, QueryDosDeviceW,
     };
 
     // Both calls belong to kernel32. Keep this mode local to the thread
@@ -651,6 +673,21 @@ mod media {
     pub(super) fn mask() -> u32 {
         // SAFETY: the OS returns a bit mask, no volume handles are opened.
         unsafe { GetLogicalDrives() }
+    }
+
+    /// Free for this user and total.
+    pub(super) fn space(volume: &Volume) -> Option<(u64, u64)> {
+        use std::os::windows::ffi::OsStrExt;
+        let root: Vec<_> = volume
+            .guid_path
+            .as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect();
+        let (mut free, mut total) = (0, 0);
+        // SAFETY: the path is NUL-terminated and both outputs live across the call.
+        let ok = unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut free, &mut total, null_mut()) };
+        (ok != 0).then_some((free, total))
     }
 
     pub(super) fn probe(letter: u8) -> Option<Volume> {
@@ -722,12 +759,16 @@ mod media {
     pub(super) fn probe(_: u8) -> Option<super::Volume> {
         None
     }
+    pub(super) fn space(_: &super::Volume) -> Option<(u64, u64)> {
+        None
+    }
 }
 
 fn drives(
     mask: u32,
     permitted: &dyn Fn() -> bool,
     probe: impl Fn(u8) -> Option<Volume>,
+    space: impl Fn(&Volume) -> Option<(u64, u64)>,
 ) -> Option<Listing> {
     if mask == 0 {
         return None;
@@ -749,8 +790,10 @@ fn drives(
             ("Disco local", icons::LAYERS)
         };
         let title = format!("{kind} ({}:)", char::from(letter));
-        list.entries
-            .push(Entry::folder(&title, icon, Source::Drive(Arc::new(volume))));
+        list.entries.push(Entry {
+            space: space(&volume),
+            ..Entry::folder(&title, icon, Source::Drive(Arc::new(volume)))
+        });
     }
     permitted().then_some(list)
 }
@@ -812,7 +855,9 @@ impl Listing {
         photos
     }
     pub fn sample_drives() -> Self {
-        drives(0b1100, &|| true, |letter| Some(Volume::sample(letter))).unwrap()
+        // One drive with its space and one that does not say it.
+        let space = |v: &Volume| (!v.removable).then_some((320_000_000_000, 511_000_000_000));
+        drives(0b1100, &|| true, |l| Some(Volume::sample(l)), space).unwrap()
     }
 }
 
@@ -925,7 +970,7 @@ impl Location {
         }
         let _quiet = media::Quiet::begin()?;
         if self.is_drive_list() {
-            return drives(media::mask(), permitted, media::probe);
+            return drives(media::mask(), permitted, media::probe, media::space);
         }
         let listing = scan(&self.resolve()?, permitted)?;
         // Discard a partial or stale scan if the card changed mid-read.
@@ -964,17 +1009,20 @@ fn scan(path: &Path, permitted: &dyn Fn() -> bool) -> Option<Listing> {
         let glyph = if directory {
             icons::FOLDER
         } else {
-            match Path::new(&name)
+            let ext = Path::new(&name)
                 .extension()
                 .unwrap_or_default()
                 .to_string_lossy()
-                .to_ascii_lowercase()
-                .as_str()
-            {
-                "png" | "jpg" | "jpeg" | "heic" | "webp" | "gif" => icons::IMAGE,
-                "mp4" | "mkv" | "mov" | "webm" => icons::PLAY,
-                "mp3" | "flac" | "m4a" | "wav" => icons::MUSIC,
-                _ => icons::FILE_TEXT,
+                .to_ascii_lowercase();
+            let is = |types: &[&str]| types.contains(&ext.as_str());
+            if is(IMAGES) {
+                icons::IMAGE
+            } else if is(VIDEOS) {
+                icons::PLAY
+            } else if is(AUDIO) {
+                icons::MUSIC
+            } else {
+                icons::FILE_TEXT
             }
         };
         list.entries.push(Entry {
@@ -985,6 +1033,7 @@ fn scan(path: &Path, permitted: &dyn Fn() -> bool) -> Option<Listing> {
             directory,
             bytes: meta.len(),
             glyph,
+            space: None,
         });
     }
     Sort::Name.apply(&mut list.entries);
@@ -1073,6 +1122,7 @@ mod tests {
             directory,
             bytes: 1024,
             glyph: icons::FILE_TEXT,
+            space: None,
         }
     }
     #[test]
@@ -1163,17 +1213,36 @@ mod tests {
             (letter != b'E').then(|| Volume::sample(letter))
         };
         let mask = 0b11111 | (1 << 25);
-        assert!(drives(0, &|| true, probe).is_none());
-        assert!(drives(mask, &|| false, probe).is_none());
+        let none = |_: &Volume| None;
+        assert!(drives(0, &|| true, probe, none).is_none());
+        assert!(drives(mask, &|| false, probe, none).is_none());
         assert!(checked.borrow().is_empty());
-        let list = drives(mask, &|| true, probe).unwrap();
+        let list = drives(mask, &|| true, probe, none).unwrap();
         assert_eq!(&*checked.borrow(), b"CDEZ");
         assert_eq!(
             list.entries.iter().map(Entry::label).collect::<Vec<_>>(),
             ["Disco local (C:)", "Extraíble (D:)", "Disco local (Z:)"]
         );
         assert!(!format!("{list:?}").contains("fake-"));
-        assert!(drives(mask, &|| true, |_| None).unwrap().entries.is_empty());
+        assert!(list.entries.iter().all(|e| e.space().is_none()));
+        let empty = drives(mask, &|| true, |_| None, none).unwrap();
+        assert!(empty.entries.is_empty());
+    }
+
+    #[test]
+    fn free_space_is_shown_but_never_identifies_a_drive() {
+        let mut b = Browser::default();
+        b.drives();
+        b.finish(Some(Listing::sample_drives()), None);
+        assert_eq!(
+            b.at(0).unwrap().space().as_deref(),
+            Some("320,0 GB libres de 511,0 GB")
+        );
+        assert_eq!(b.at(1).unwrap().space(), None);
+        // However much it changes, the drive is still the one that was chosen.
+        assert!(b.enter(0));
+        let location = b.location;
+        assert!(location.mounted(|l| Some(Volume::sample(l))).is_some());
     }
 
     #[test]

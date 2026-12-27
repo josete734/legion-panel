@@ -5,7 +5,7 @@ use std::{
     collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Clone, Debug)]
@@ -28,7 +28,51 @@ pub enum Preview {
         width: u32,
         height: u32,
     },
+    /// What a folder holds, or that it is still being counted.
+    Folder(String),
 }
+
+/// What «Abrir» does with a file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Opening {
+    Document,
+    Program,
+    Shortcut,
+}
+
+/// Never opened from here, not even by choosing an application.
+const SCRIPTS: &[&str] = &[
+    "appref-ms",
+    "application",
+    "appx",
+    "appxbundle",
+    "bat",
+    "cmd",
+    "com",
+    "cpl",
+    "hta",
+    "jar",
+    "js",
+    "jse",
+    "msc",
+    "msix",
+    "msixbundle",
+    "msp",
+    "pif",
+    "ps1",
+    "psm1",
+    "py",
+    "pyw",
+    "reg",
+    "scr",
+    "vbe",
+    "vbs",
+    "ws",
+    "wsf",
+    "wsh",
+];
+/// A folder that takes longer to count is given as «more than».
+const COUNTING: Duration = Duration::from_secs(3);
 
 const TEXT_BYTES: usize = 4096;
 const PHOTO_BYTES: u64 = 16 << 20;
@@ -61,6 +105,82 @@ fn excerpt(bytes: &[u8], truncated: bool) -> Option<String> {
 enum PreviewKind {
     Text,
     Photo,
+}
+
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn reparse(m: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    m.is_symlink()
+}
+
+/// Size and number of the files under a folder, hidden ones included. Links and
+/// reparse points are never followed. Nothing if there is no honest figure.
+fn count_folder(root: &Path, budget: Duration, permitted: &dyn Fn() -> bool) -> Option<String> {
+    let start = Instant::now();
+    // Permission includes a process scan, so it is not asked for every file.
+    let mut asked = None::<Instant>;
+    let (mut bytes, mut files, mut partial) = (0u64, 0u64, false);
+    let mut pending = vec![root.to_path_buf()];
+    'walk: while let Some(folder) = pending.pop() {
+        let Ok(entries) = fs::read_dir(folder) else {
+            partial = true;
+            continue;
+        };
+        for entry in entries {
+            let now = Instant::now();
+            if now.duration_since(start) >= budget {
+                partial = true;
+                break 'walk;
+            }
+            if asked.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(20)) {
+                if !permitted() {
+                    return None;
+                }
+                asked = Some(now);
+            }
+            let Ok((path, m)) = entry.and_then(|e| Ok((e.path(), e.metadata()?))) else {
+                partial = true;
+                continue;
+            };
+            if reparse(&m) {
+                continue;
+            }
+            if m.is_dir() {
+                pending.push(path);
+            } else {
+                bytes = bytes.saturating_add(m.len());
+                files += 1;
+            }
+        }
+    }
+    if !permitted() || (partial && files == 0) {
+        return None;
+    }
+    let size = super::size_text(bytes);
+    let noun = if files == 1 { "archivo" } else { "archivos" };
+    let files = thousands(files);
+    Some(if partial {
+        format!("Más de {size} · más de {files} {noun}")
+    } else {
+        format!("{size} · {files} {noun}")
+    })
 }
 
 fn preview_kind(entry: &Entry) -> Option<PreviewKind> {
@@ -101,10 +221,30 @@ impl Item {
     /// Explicit selection only. Read the verified handle directly. In
     /// particular, don't let an image decoder reopen a path or fetch a URI.
     pub fn preview(&self, permitted: &dyn Fn() -> bool) -> Preview {
+        if self.is_dir() {
+            return self.count(permitted).map_or(Preview::Info, Preview::Folder);
+        }
         if !self.previewable() {
             return Preview::Info;
         }
         self.read_preview(permitted).unwrap_or(Preview::Unavailable)
+    }
+
+    /// What shows while `preview` works, if it has anything to read.
+    pub fn pending_preview(&self) -> Option<Preview> {
+        if self.is_dir() {
+            return Some(Preview::Folder("Calculando…".into()));
+        }
+        self.previewable().then_some(Preview::Loading)
+    }
+
+    fn count(&self, permitted: &dyn Fn() -> bool) -> Option<String> {
+        if !permitted() {
+            return None;
+        }
+        let _quiet = super::media::Quiet::begin()?;
+        let (_parent, path, _folder) = self.locked(false).ok()?;
+        count_folder(&path, COUNTING, permitted)
     }
 
     fn read_preview(&self, permitted: &dyn Fn() -> bool) -> Option<Preview> {
@@ -456,54 +596,59 @@ impl Item {
     pub fn is_dir(&self) -> bool {
         self.entry.directory
     }
-    pub fn can_open(&self) -> bool {
-        let Some(name) = self.entry.name.to_str() else {
-            return false;
-        };
+    /// Lower case, empty without one. Only for a file with an ordinary name.
+    fn extension(&self) -> Option<String> {
+        let name = self.entry.name.to_str()?;
         if self.is_dir() || !valid_name(name) {
-            return false;
+            return None;
         }
-        let extension = Path::new(name)
-            .extension()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        matches!(
-            extension.to_str(),
-            Some(
-                "txt"
-                    | "pdf"
-                    | "png"
-                    | "jpg"
-                    | "jpeg"
-                    | "heic"
-                    | "gif"
-                    | "webp"
-                    | "mp3"
-                    | "wav"
-                    | "flac"
-                    | "m4a"
-                    | "mp4"
-                    | "mkv"
-                    | "webm"
-                    | "mov"
-            )
-        )
+        let extension = Path::new(name).extension().unwrap_or_default();
+        Some(extension.to_str()?.to_ascii_lowercase())
     }
-    /// Invoke only in response to an explicit Open confirmation. The argument
-    /// is an ordinary local document, with a fixed verb and no parameters.
+
+    pub fn opening(&self) -> Option<Opening> {
+        let opening = match self.extension()?.as_str() {
+            "exe" | "msi" => Opening::Program,
+            "lnk" | "url" => Opening::Shortcut,
+            _ => return self.entry.icon_type().map(|_| Opening::Document),
+        };
+        // Cometa has to be opened with the panel closed.
+        (!crate::launch::flight_app(self.entry.name.to_str()?)).then_some(opening)
+    }
+
+    pub fn can_open(&self) -> bool {
+        self.opening().is_some()
+    }
+
+    pub fn can_open_with(&self) -> bool {
+        self.extension().is_some_and(|ext| {
+            !matches!(ext.as_str(), "exe" | "msi" | "lnk" | "url")
+                && !SCRIPTS.contains(&ext.as_str())
+        })
+    }
+
+    /// Invoke only in response to an explicit confirmation. The argument is an
+    /// ordinary local file, with a fixed verb and no parameters. `choose` asks
+    /// Windows for its «Open with» dialog.
     #[cfg(windows)]
-    pub fn open(&self, permitted: impl Fn() -> bool) -> bool {
+    pub fn open(&self, choose: bool, permitted: impl Fn() -> bool) -> bool {
         use std::ptr::{null, null_mut};
         use windows_sys::{
             Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
             core::w,
         };
-        if !self.can_open() || !permitted() {
+        let allowed = if choose {
+            self.can_open_with()
+        } else {
+            self.can_open()
+        };
+        if !allowed || !permitted() {
             return false;
         }
         let Some(_quiet) = super::media::Quiet::begin() else {
             return false;
         };
+        // Sharing only reads still lets Windows load or install what is held.
         let Ok((_parent, path, _file)) = self.locked(false) else {
             return false;
         };
@@ -511,18 +656,22 @@ impl Item {
             return false;
         };
         let wide = os::wide(&path);
+        // A program expects to start where it lives.
+        let runs = matches!(self.opening(), Some(Opening::Program | Opening::Shortcut));
+        let folder = path.parent().filter(|_| runs).map(os::wide);
+        let verb = if choose { w!("openas") } else { w!("open") };
         if !permitted() {
             return false;
         }
-        // SAFETY: the absolute path and verb are NUL-terminated, and the
-        // directory chain and document are held against replacement here.
+        // SAFETY: the absolute paths and verb are NUL-terminated, and the
+        // directory chain and file are held against replacement here.
         unsafe {
             ShellExecuteW(
                 null_mut(),
-                w!("open"),
+                verb,
                 wide.as_ptr(),
                 null(),
-                null(),
+                folder.as_ref().map_or(null(), Vec::as_ptr),
                 SW_SHOWNORMAL,
             ) as isize
                 > 32
@@ -1819,7 +1968,6 @@ mod tests {
         fs::write(&path, &body).unwrap();
         let file = f.browser().item(0).unwrap();
         assert!(file.previewable());
-        assert!(!file.can_open());
         assert!(matches!(file.preview(&|| false), Preview::Unavailable));
         let Preview::Text(text) = file.preview(&|| true) else {
             panic!("no text")
@@ -1844,12 +1992,120 @@ mod tests {
         for index in 0..2 {
             let item = b.item(index).unwrap();
             assert!(!item.previewable());
-            assert!(matches!(
-                item.preview(&|| panic!("must not schedule a read")),
-                Preview::Info
-            ));
             assert!(!item.details()[0].1.is_empty());
         }
+        let pdf = b.item(1).unwrap();
+        assert!(pdf.pending_preview().is_none());
+        assert!(matches!(
+            pdf.preview(&|| panic!("must not schedule a read")),
+            Preview::Info
+        ));
+    }
+
+    #[test]
+    fn a_folder_says_what_it_holds_and_never_a_false_figure() {
+        let f = Fixture::new();
+        let folder = f.0.join("Fotos");
+        fs::create_dir_all(folder.join("a/b")).unwrap();
+        fs::write(folder.join("uno.bin"), vec![0u8; 1500]).unwrap();
+        fs::write(folder.join("a/b/.oculto"), vec![0u8; 2500]).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&f.0, folder.join("a/vuelta")).unwrap();
+        let item = f.browser().item(0).unwrap();
+        assert!(matches!(
+            item.pending_preview(),
+            Some(Preview::Folder(text)) if text == "Calculando…"
+        ));
+        let Preview::Folder(text) = item.preview(&|| true) else {
+            panic!("no figures")
+        };
+        assert_eq!(text, "4 kB · 2 archivos");
+        assert!(matches!(item.preview(&|| false), Preview::Info));
+        // Out of time before the first file there is nothing to claim.
+        assert_eq!(count_folder(&folder, Duration::ZERO, &|| true), None);
+        fs::remove_file(folder.join("a/b/.oculto")).unwrap();
+        assert_eq!(
+            count_folder(&folder, COUNTING, &|| true).as_deref(),
+            Some("1 kB · 1 archivo")
+        );
+        assert_eq!(thousands(3200), "3.200");
+        assert_eq!(thousands(1_234_567), "1.234.567");
+        assert_eq!(thousands(999), "999");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_could_not_be_read_turns_the_figures_into_more_than() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new();
+        fs::write(f.0.join("uno.bin"), b"data").unwrap();
+        let closed = f.0.join("cerrada");
+        fs::create_dir(&closed).unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o0)).unwrap();
+        let text = count_folder(&f.0, COUNTING, &|| true);
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(text.as_deref(), Some("Más de 4 B · más de 1 archivo"));
+    }
+
+    #[test]
+    fn programs_scripts_and_cometa_are_told_apart() {
+        let f = Fixture::new();
+        let cases = [
+            ("Instalar.EXE", Some(Opening::Program), false),
+            ("paquete.msi", Some(Opening::Program), false),
+            ("Juego.lnk", Some(Opening::Shortcut), false),
+            ("web.url", Some(Opening::Shortcut), false),
+            ("cometa.exe", None, false),
+            ("Abrir ALLY-NEO.lnk", None, false),
+            ("cometa.pdf", Some(Opening::Document), true),
+            ("datos.tar.gz", Some(Opening::Document), true),
+            ("foto.avif", Some(Opening::Document), true),
+            ("notas.log", Some(Opening::Document), true),
+            ("desconocido.xyz", None, true),
+            ("sin extension", None, true),
+            ("a.bat", None, false),
+            ("a.CMD", None, false),
+            ("a.ps1", None, false),
+            ("a.vbs", None, false),
+            ("a.js", None, false),
+            ("a.scr", None, false),
+            ("a.com", None, false),
+            ("a.reg", None, false),
+            ("a.hta", None, false),
+            ("factura.pdf.cmd", None, false),
+        ];
+        for (name, ..) in cases {
+            fs::write(f.0.join(name), b"x").unwrap();
+        }
+        let b = f.browser();
+        assert_eq!(b.count(), cases.len());
+        for index in 0..b.count() {
+            let item = b.item(index).unwrap();
+            let (name, opening, choose) = cases
+                .into_iter()
+                .find(|(name, ..)| *name == item.label())
+                .unwrap();
+            assert_eq!(item.opening(), opening, "{name}");
+            assert_eq!(item.can_open_with(), choose, "{name}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn holding_a_program_does_not_stop_it_from_starting() {
+        let f = Fixture::new();
+        let path = f.0.join("demo.exe");
+        // This very test program, asked only to list itself.
+        fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
+        let item = f.browser().item(0).unwrap();
+        let held = item.locked(false).unwrap();
+        let out = std::process::Command::new(&path)
+            .arg("--list")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert!(fs::remove_file(&path).is_err());
+        drop(held);
     }
 
     #[cfg(windows)]
@@ -1960,7 +2216,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_is_limited_to_documents_even_with_multiple_extensions() {
+    fn the_last_extension_decides_what_opens() {
         assert!(Browser::default().item(0).is_none());
         let dir = Fixture::new();
         for name in [
@@ -1985,10 +2241,13 @@ mod tests {
             let item = b.item(i).unwrap();
             assert_eq!(
                 item.can_open(),
-                matches!(item.label().as_str(), "nota.txt" | "a.PDF" | "prueba.heic")
+                !matches!(
+                    item.label().as_str(),
+                    "folder.txt" | "clip.jpg.cmd" | "run.ps1" | "documento.docm" | "datos"
+                )
             );
             #[cfg(windows)]
-            assert!(!item.open(|| false));
+            assert!(!item.open(false, || false) && !item.open(true, || false));
         }
     }
 
