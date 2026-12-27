@@ -8,11 +8,16 @@ use legion_panel::{
     ui::Palette,
 };
 use std::cell::Cell;
-use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows_sys::Win32::UI::{
+    Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
+    Shell::{ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage},
+};
 
 thread_local! {
     /// The strip that goes over the taskbar again. Asked once each time.
     pub(super) static WAKE: Cell<HWND> = const { Cell::new(null_mut()) };
+    /// A taskbar known to stay in its place, while it is seen there.
+    static FIXED: Cell<HWND> = const { Cell::new(null_mut()) };
 }
 
 /// Explorer moved its taskbar up or down. Waiting for the next tick would let
@@ -25,9 +30,20 @@ unsafe extern "system" fn moved(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i3
     }
 }
 
+/// One that hides on its own can be in sight for a moment.
+fn comes_and_goes() -> bool {
+    let mut data = APPBARDATA {
+        cbSize: size_of::<APPBARDATA>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: Explorer answers about its own taskbar and changes nothing.
+    unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data) as u32 & ABS_AUTOHIDE != 0 }
+}
+
 /// The main taskbar and how tall it is, if it takes the whole foot of `screen`.
 /// Hidden, floating or on another edge it is left alone.
 pub(super) fn taskbar(screen: Rect) -> Option<(HWND, i32)> {
+    let known = FIXED.replace(null_mut());
     let mut r = RECT::default();
     // SAFETY: only asks where a window is, and it can go at any moment.
     let tray = unsafe {
@@ -42,11 +58,16 @@ pub(super) fn taskbar(screen: Rect) -> Option<(HWND, i32)> {
         tray
     };
     let bar = from_rect(r);
-    (bar.x == screen.x
+    let foot = bar.x == screen.x
         && bar.w == screen.w
         && bar.bottom() == screen.bottom()
-        && (1..=screen.h / 6).contains(&bar.h))
-    .then_some((tray, bar.h))
+        && (1..=screen.h / 6).contains(&bar.h);
+    // Explorer is asked once, and not twice a second: it can be hung.
+    if !foot || (tray != known && comes_and_goes()) {
+        return None;
+    }
+    FIXED.set(tray);
+    Some((tray, bar.h))
 }
 
 #[derive(Clone, Copy, PartialEq)]

@@ -515,7 +515,7 @@ impl Dock {
             return;
         }
         self.release_if_folded();
-        let Some((screen, work)) = available(self.reserving()) else {
+        let Some((screen, work)) = available(self.reserving(), self.home) else {
             self.cover.hide();
             return self.hide();
         };
@@ -951,18 +951,19 @@ impl Drop for Dock {
     }
 }
 
-fn available(reserved: bool) -> Option<(Rect, Rect)> {
+/// The bar goes to the screen in use. The one of a desktop stays with Home, on
+/// the main one, whatever there is on the others.
+fn available(reserved: bool, home: bool) -> Option<(Rect, Rect)> {
     unsafe {
         let front = GetForegroundWindow();
+        let used = MonitorFromWindow(front, MONITOR_DEFAULTTOPRIMARY);
+        let main = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        let elsewhere = home && used != main;
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        if GetMonitorInfoW(
-            MonitorFromWindow(front, MONITOR_DEFAULTTOPRIMARY),
-            &mut info,
-        ) == 0
-        {
+        if GetMonitorInfoW(if elsewhere { main } else { used }, &mut info) == 0 {
             return None;
         }
         let (area, work) = (info.rcMonitor, info.rcWork);
@@ -977,7 +978,7 @@ fn available(reserved: bool) -> Option<(Rect, Rect)> {
         let mut state = 0;
         if SHQueryUserNotificationState(&mut state) >= 0
             && occupied(state)
-            && !(state == QUNS_BUSY && name == "LegionPanel.Home.v1")
+            && !(state == QUNS_BUSY && (elsewhere || name == "LegionPanel.Home.v1"))
         {
             return None;
         }
