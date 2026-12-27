@@ -6101,6 +6101,7 @@ pub(crate) mod tests {
         for notice in [
             "Se copiaron 12 de 2048. «Itinerario de dicie…sto.pdf»: Copia sin terminar. Revisa «Copia incompleta» en el destino.",
             "Cancelado. Se copiaron 1999 de 2048. Revisa «Copia incompleta».",
+            "No se envió nada a la Papelera. «Itinerario de dicie…sto.pdf»: No cabe en la Papelera o está desactivada. No se borró.",
             "Se enviaron a la Papelera 1999 de 2048. «Itinerario de dicie…sto.pdf»: El elemento cambió. Actualiza la carpeta.",
         ] {
             let lines = wrap(Semi, 0.27 * l.unit as f32, notice, max, 2);

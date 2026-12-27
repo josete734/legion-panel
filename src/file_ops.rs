@@ -545,17 +545,18 @@ impl Stop {
         why: &'static str,
         cancelled: bool,
     ) -> Self {
-        let count = format!("{} {done} de {total}", verb[usize::from(done != 1)]);
+        let count = if done == 0 {
+            verb[2].into()
+        } else {
+            format!("{} {done} de {total}", verb[usize::from(done != 1)])
+        };
         let notice = if cancelled {
             let left = if why == INCOMPLETE {
                 " Revisa «Copia incompleta»."
             } else {
                 ""
             };
-            let count = if done == 0 { verb[2] } else { &count };
             format!("Cancelado. {count}.{left}")
-        } else if done == 0 {
-            format!("«{}»: {why}", short(&name))
         } else {
             format!("{count}. «{}»: {why}", short(&name))
         };
@@ -3280,7 +3281,8 @@ mod tests {
             let change = dest.change(batch(&b, kind), &|| true).unwrap();
             let stop = change.stop.unwrap();
             assert_eq!(stop.done, 0);
-            assert_eq!(stop.notice, format!("«2»: {CONFLICT}"));
+            assert!(stop.notice.starts_with("No se "));
+            assert!(stop.notice.ends_with(&format!(" nada. «2»: {CONFLICT}")));
             assert!(change.undo.is_none());
             assert_eq!(names(&dir.0.join("B")), ["2"]);
             assert_eq!(names(&dir.0.join("A")), ["0", "1", "2"]);
@@ -3302,7 +3304,8 @@ mod tests {
             (Operation::Move, NESTED_MOVE),
         ] {
             let change = inside.location.change(batch(&b, kind), &|| true).unwrap();
-            assert_eq!(change.stop.unwrap().notice, format!("«A»: {why}"));
+            let notice = change.stop.unwrap().notice;
+            assert!(notice.ends_with(&format!(" nada. «A»: {why}")));
             assert!(names(&dir.0.join("A")).is_empty());
         }
     }
@@ -3379,6 +3382,10 @@ mod tests {
         assert_eq!(
             say(1, CONFLICT, false),
             format!("Se movió 1 de 4. «1»: {CONFLICT}")
+        );
+        assert_eq!(
+            say(0, CONFLICT, false),
+            format!("No se movió nada. «1»: {CONFLICT}")
         );
         assert_eq!(say(0, CANCELLED, true), "Cancelado. No se movió nada.");
         assert_eq!(say(1, CANCELLED, true), "Cancelado. Se movió 1 de 4.");
