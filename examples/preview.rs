@@ -742,12 +742,21 @@ mod mac {
             s.write(false);
             s.nav.back();
             s.work = Default::default();
-            // Several at once, over the same captured listing.
-            assert!(s.files.select());
-            for row in [0, 2, 3] {
-                s.files.toggle_mark(row);
-            }
-            s.nav.select(2);
+            // Several at once. With pages there is less room for the header.
+            let choose = |s: &mut State, listing: Listing| {
+                s.files.end_selection();
+                s.files.finish(Some(listing), None);
+                assert!(s.files.select());
+                for row in [0, 2, 3] {
+                    s.files.toggle_mark(row);
+                }
+                s.nav.select(2);
+            };
+            let mut pages = Listing::sample_documents();
+            pages.entries.extend(Listing::sample_photos().entries);
+            choose(&mut s, pages);
+            show("selecting-pages", &s);
+            choose(&mut s, Listing::sample_documents());
             show("selecting", &s);
             save("selecting-portrait", &panel_still(&s, (800, 1280)));
             s.palette = Some(high);

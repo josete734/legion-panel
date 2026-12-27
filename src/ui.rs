@@ -1049,6 +1049,9 @@ const PAD: f32 = 0.24;
 const GUTTER: f32 = 0.14;
 const ROUND: f32 = 0.36;
 const ROW: f32 = 0.98;
+/// What Files has under its rows, at its start and in a folder: with the same
+/// height, the header stays still from one to the other.
+const FOOT: f32 = 0.86;
 const LEGEND: f32 = 0.78;
 
 impl<'a> Pen<'a> {
@@ -1187,18 +1190,11 @@ impl<'a> Pen<'a> {
 
     pub fn title(&mut self, x: f32, right: f32, title: &str, note: &str) -> f32 {
         let cy = self.px(0.64);
-        let end = self.text(Display, 0.40, x, cy, right - x, self.p.text, title);
+        let (size, note) = heading(title, note, right - x, self.u);
+        let end = self.text(Display, size, x, cy, right - x, self.p.text, title);
         let x = end + self.px(0.2);
-        let fits = measure(Medium, 0.24 * self.u, note) <= right - x;
-        self.text(
-            Medium,
-            0.24,
-            x,
-            cy + self.px(0.03),
-            right - x,
-            self.p.dim,
-            if fits { note } else { figure(note) },
-        );
+        let below = cy + self.px(0.03);
+        self.text(Medium, 0.24, x, below, right - x, self.p.dim, note);
         self.px(1.2)
     }
 
@@ -1953,7 +1949,7 @@ impl<'a> Pen<'a> {
                 .collect::<Vec<_>>();
             let end = self.list(y, 0, &rows);
             let pad = self.px(PAD);
-            let h = self.px(0.78);
+            let h = self.px(FOOT - 0.08);
             let drives = Shape::new(
                 pad,
                 end + self.px(0.08),
@@ -1987,7 +1983,7 @@ impl<'a> Pen<'a> {
                 self.p.dim,
             );
             self.target(EXTRA, drives, "Unidades y tarjetas SD");
-            drives.y + h
+            end + self.px(FOOT)
         } else {
             let rows = items
                 .map(|e| Row {
@@ -2026,7 +2022,7 @@ impl<'a> Pen<'a> {
                     end
                 };
                 if files.is_drive_list() {
-                    self.label(y, "Solo unidades locales disponibles")
+                    self.label(y, "Solo unidades locales disponibles");
                 } else {
                     let trail = format!("Archivos / {}", files.trail());
                     // Nothing is pasted while choosing.
@@ -2044,7 +2040,7 @@ impl<'a> Pen<'a> {
                     let x = self.px(0.44);
                     let width = measure(Semi, self.u * 0.245, label) + self.px(0.64);
                     let cx = self.w - x - width;
-                    let cy = y + self.px(0.37);
+                    let cy = y + self.px(FOOT / 2.);
                     let mut room = cx - x - self.px(0.10);
                     if let Some(pending) = transfer
                         && s.paste_here().is_some()
@@ -2052,8 +2048,8 @@ impl<'a> Pen<'a> {
                         let paste = "Pegar aquí";
                         let w = measure(Semi, self.u * 0.245, paste) + self.px(0.44);
                         let left = cx - w - self.px(0.08);
-                        let button =
-                            Shape::new(left, y + self.px(0.025), w, self.px(0.69), self.px(0.22));
+                        let h = self.px(0.69);
+                        let button = Shape::new(left, cy - h / 2., w, h, self.px(0.22));
                         self.plate(button, self.p.blue);
                         self.middle(Semi, 0.245, left + w / 2., cy, w, self.p.on_blue, paste);
                         self.target(
@@ -2087,11 +2083,11 @@ impl<'a> Pen<'a> {
                     );
                     self.target(
                         SORT,
-                        Shape::new(cx, y, width, self.px(0.74), self.px(0.22)),
+                        Shape::new(cx, y, width, self.px(FOOT), self.px(0.22)),
                         format!("Orden actual: {label}. Cambiar orden"),
                     );
-                    y + self.px(0.74)
                 }
+                y + self.px(FOOT)
             }
         };
         self.legend(s, y)
@@ -4096,6 +4092,17 @@ fn figure(note: &str) -> &str {
     part.strip_suffix(" elementos").unwrap_or(part)
 }
 
+/// A long title gets smaller letters before it loses its end. The note takes
+/// what is left, as its figure if need be, or goes: two letters say nothing.
+fn heading<'a>(title: &str, note: &'a str, room: f32, u: f32) -> (f32, &'a str) {
+    let size = 0.40 * (room / measure(Display, 0.40 * u, title)).clamp(0.8, 1.);
+    let left = room - measure(Display, size * u, title) - 0.2 * u;
+    let fits = |note: &str| measure(Medium, 0.24 * u, note) <= left;
+    let note = if fits(note) { note } else { figure(note) };
+    let shown = fits(note) || left > 1.2 * u;
+    (size, if shown { note } else { "" })
+}
+
 /// The most lines that say where a shortcut leads.
 const REACH: usize = 6;
 
@@ -4334,7 +4341,7 @@ fn minutes(d: Duration) -> String {
 /// What a closed pill is made of, from left to right.
 pub(crate) enum Bit {
     Glyph(char, u32),
-    Marks(Vec<Mark>),
+    Mark(Mark),
     Words(Face, String, u32),
     /// Title and artist, cut to these units.
     Track(String, String, f32),
@@ -4350,7 +4357,7 @@ impl Bit {
     fn width(&self, u: f32) -> f32 {
         let units = match self {
             Self::Glyph(..) => 0.42,
-            Self::Marks(list) => 0.52 + PEEK * (list.len() as f32 - 1.),
+            Self::Mark(_) => 0.52,
             Self::Words(face, s, _) => return measure(*face, 0.27 * u, s),
             Self::Track(title, artist, max) => {
                 let artist = if legible(artist) {
@@ -4373,7 +4380,7 @@ impl Bit {
     fn margin(&self) -> f32 {
         match self {
             Self::Cover => 0.12,
-            Self::Marks(_) => 0.18,
+            Self::Mark(_) => 0.18,
             Self::Badge(_) => 0.19,
             _ => 0.25,
         }
@@ -4381,8 +4388,6 @@ impl Bit {
 }
 
 const SPACE: f32 = 0.15;
-/// From one overlapped icon to the next.
-const PEEK: f32 = 0.40;
 
 pub(crate) fn width(bits: &[Bit], u: f32) -> i32 {
     let ends = bits.first().map_or(0., Bit::margin) + bits.last().map_or(0., Bit::margin);
@@ -4414,17 +4419,16 @@ fn bits(s: &State, p: &Palette, tab: usize, extras: u32, room: f32) -> Vec<Bit> 
                 }
             }
             let count = tabular(&s.windows.len().to_string());
-            vec![
-                Bit::Marks(marks.into_iter().map(|m| m.1).collect()),
-                Bit::Words(Semi, count, p.text),
-            ]
+            let mut out: Vec<_> = marks.into_iter().map(|m| Bit::Mark(m.1)).collect();
+            out.push(Bit::Words(Semi, count, p.text));
+            out
         }
         1 => {
             let mut out = vec![Bit::Glyph(icons::LAYOUT_GRID, p.blue)];
             if has(PINS) && !s.favorites.is_empty() {
                 out.push(Bit::Line);
                 let pins = s.favorites.iter().take(3);
-                out.extend(pins.map(|&i| Bit::Marks(vec![s.app_mark(i)])));
+                out.extend(pins.map(|&i| Bit::Mark(s.app_mark(i))));
             }
             out
         }
@@ -4555,18 +4559,7 @@ pub(crate) fn pill(
         let cx = x + wide / 2.;
         match bit {
             Bit::Glyph(icon, color) => pen.icon(*icon, 0.40, cx, cy, *color),
-            Bit::Marks(list) => {
-                // Later ones peek out from behind the first.
-                for (i, mark) in list.iter().enumerate().rev() {
-                    let cx = x + (0.26 + PEEK * i as f32) * u;
-                    if i + 1 < list.len() {
-                        let d = pen.px(0.62);
-                        let hole = Shape::new(cx - d / 2., cy - d / 2., d, d, d * 0.3);
-                        pen.c.fill(hole, p.island);
-                    }
-                    pen.mark(mark, 0.52, cx, cy);
-                }
-            }
+            Bit::Mark(mark) => pen.mark(mark, 0.52, cx, cy),
             Bit::Words(font, text, color) => {
                 pen.c.text(*font, 0.27 * u, x, cy, *color, text);
             }
@@ -5850,6 +5843,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_header_of_files_stays_still_on_the_way_into_a_folder() {
+        let mut s = documents_with_a_copy();
+        s.copy = None;
+        let back = |s: &State, w, h| frame(s, w, h).target(HEADER_BACK).unwrap().area;
+        for pad in [Pad::Ready, Pad::Missing] {
+            s.pad = pad;
+            for (w, h) in SCREENS {
+                let inside = back(&s, w, h);
+                let folder = std::mem::take(&mut s.files);
+                assert!(s.files.home());
+                assert_eq!(back(&s, w, h), inside, "{w}x{h}");
+                s.files = folder;
+            }
+        }
+    }
+
+    #[test]
     fn only_a_running_copy_exposes_cancellation_and_the_reported_percent() {
         use crate::files::CopyStage;
         let mut s = documents_with_a_copy();
@@ -5988,6 +5998,26 @@ pub(crate) mod tests {
         let bare = face(&s);
         let highlight = |f: &Image| f.px.iter().filter(|&&c| c == 0xffff_e434).count();
         assert!(highlight(&marked) > highlight(&bare) + 100);
+    }
+
+    #[test]
+    fn the_count_of_a_selection_is_never_cut_in_a_folder_with_pages() {
+        // Between the way back and the arrows, next to two more buttons.
+        let (u, room) = (100., 274.);
+        for count in [1, 28, 512] {
+            let title = crate::tasks::selection_title(count);
+            let (size, note) = heading(&title, "Documentos", room, u);
+            assert!(measure(Display, size * u, &title) <= room, "{title} {size}");
+            assert_eq!(note, "");
+        }
+        assert_eq!(
+            heading("3 seleccionados", "Documentos", 480., u),
+            (0.40, "Documentos")
+        );
+        let long = "Documentos de la casa y del viaje";
+        assert_eq!(heading("Buscar", long, 380., u).1, long);
+        let note = "Vacaciones · 14 elementos";
+        assert_eq!(heading("Archivos", note, 260., u).1, "14");
     }
 
     #[test]
