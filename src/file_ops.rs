@@ -810,9 +810,10 @@ impl Browser {
         if self.home() || self.is_drive_list() || self.loading || self.failed {
             return None;
         }
+        let entry = self.at(i)?;
         Some(Item {
-            parent: self.location.clone(),
-            entry: self.at(i)?.clone(),
+            parent: self.place(entry),
+            entry: entry.clone(),
         })
     }
 
@@ -872,18 +873,12 @@ impl Item {
     /// descendant of the item. These are navigation components only.
     /// The worker still checks real file identities at commit time.
     pub(crate) fn in_source_tree(&self, destination: &Browser) -> bool {
-        let parent = &self.parent.stack;
-        let path = &destination.location.stack;
-        if path.len() < parent.len()
-            || !parent
-                .iter()
-                .zip(path)
-                .all(|((a, _), (b, _))| a.name == b.name)
-        {
+        let parent = self.parent.folders();
+        let path = destination.location.folders();
+        if path.len() < parent.len() || !parent.iter().zip(&path).all(|(a, b)| a.name == b.name) {
             return false;
         }
-        path.len() == parent.len()
-            || (self.is_dir() && path[parent.len()].0.name == self.entry.name)
+        path.len() == parent.len() || (self.is_dir() && path[parent.len()].name == self.entry.name)
     }
 
     /// Render the captured parent, never a path reconstructed from today's cursor.
@@ -1222,7 +1217,7 @@ impl Location {
         let target = dest.path.join(&name);
         available(&target)?;
         let mut undo = None;
-        let depth_limit = self.stack.len() >= super::DEPTH;
+        let depth_limit = self.depth() >= super::DEPTH;
         match op {
             Operation::Undo(_) | Operation::Trash(_) | Operation::Batch(_) => unreachable!(),
             Operation::CreateText(_) => {
@@ -1259,14 +1254,7 @@ impl Location {
                     return Err(CANCELLED);
                 }
                 if item.is_dir() {
-                    copy_folder(
-                        &source,
-                        &file,
-                        &target,
-                        self.stack.len(),
-                        &still_here,
-                        progress,
-                    )?;
+                    copy_folder(&source, &file, &target, self.depth(), &still_here, progress)?;
                 } else {
                     copy_file(
                         item.entry.bytes,
@@ -1401,7 +1389,7 @@ impl Location {
             return Err(VOLUME);
         }
         if item.is_dir() {
-            if self.stack.len() >= super::DEPTH {
+            if self.depth() >= super::DEPTH {
                 return Err(TOO_DEEP);
             }
             if copying {
@@ -1410,7 +1398,7 @@ impl Location {
                     &source,
                     &file,
                     dest.identity()?,
-                    self.stack.len(),
+                    self.depth(),
                     &mut remaining,
                     permitted,
                 )?;
@@ -2511,6 +2499,132 @@ mod tests {
         );
         b.list.partial = true;
         assert!(b.duplicate(item).is_none());
+    }
+
+    /// As from the panel: what is written filters first, and then goes further.
+    fn search(b: &mut Browser, text: &str) {
+        b.filter(text, 0);
+        assert!(b.search(0) && b.loading);
+        refresh(b);
+        assert!(b.is_search());
+    }
+
+    #[test]
+    fn a_search_reads_every_folder_and_hands_over_the_real_thing() {
+        let (f, away) = (Fixture::new(), Fixture::new());
+        let far = f.0.join("Viajes/2026/Álbum de la costa");
+        fs::create_dir_all(&far).unwrap();
+        fs::create_dir_all(f.0.join(".oculta/album")).unwrap();
+        for (folder, body) in [("", "aquí"), ("Viajes", "cerca"), ("Viajes/2026", "lejos")] {
+            fs::write(f.0.join(folder).join("ALBUM.txt"), body).unwrap();
+        }
+        fs::write(far.join("foto.jpg"), "x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&f.0, f.0.join("Viajes/album otra vez")).unwrap();
+        let mut b = f.browser();
+        search(&mut b, "Álbum");
+        // Folders first, and then the nearest of the same name.
+        let row = |b: &Browser, at| {
+            let entry = b.at(at).unwrap();
+            (entry.label(), b.detail(entry))
+        };
+        let rows: Vec<_> = (0..b.count()).map(|at| row(&b, at)).collect();
+        let expected = [
+            ("Álbum de la costa", "2026"),
+            ("ALBUM.txt", "Descargas"),
+            ("ALBUM.txt", "Viajes"),
+            ("ALBUM.txt", "2026"),
+        ];
+        assert_eq!(rows, expected.map(|(a, b)| (a.to_owned(), b.to_owned())));
+        // Neither what is hidden nor a way back are worth a warning.
+        assert_eq!(b.subtitle(), "4 resultados");
+        for (at, body) in [(1, "aquí"), (2, "cerca"), (3, "lejos")] {
+            let Preview::Text(text) = b.item(at).unwrap().preview(&|| true) else {
+                panic!("no text")
+            };
+            assert_eq!(text, body);
+        }
+        // Copied from where it is, and nothing is done to the folder searched.
+        let dest = away.browser().location;
+        let copied = dest.change(Operation::Copy(b.item(3).unwrap()), &|| true);
+        assert!(copied.unwrap().undo.is_none());
+        assert_eq!(
+            fs::read(away.0.join("ALBUM.txt")).unwrap(),
+            "lejos".as_bytes()
+        );
+        // Undoing is of the folder changed, also when it is the one searched.
+        let mut home = f.browser();
+        let at = (0..home.count()).find(|&at| home.at(at).unwrap().label() == "ALBUM.txt");
+        let rename = Operation::Rename(home.item(at.unwrap()).unwrap(), "Otro.txt".into());
+        let undo = home
+            .location
+            .change(rename, &|| true)
+            .unwrap()
+            .undo
+            .unwrap();
+        assert!(undo.applies_to(&home.location) && !undo.applies_to(&b.location));
+        refresh(&mut home);
+        search(&mut home, "album");
+        assert_eq!(home.count(), 3);
+        // Into the folder found, that is one like any other, and back.
+        assert!(b.enter(0));
+        refresh(&mut b);
+        assert_eq!((b.count(), row(&b, 0).0.as_str()), (1, "foto.jpg"));
+        assert_eq!(b.trail(), "Descargas / Viajes / 2026 / Álbum de la costa");
+        let made = b
+            .location
+            .change(Operation::CreateFolder("Más".into()), &|| true);
+        assert!(made.is_ok() && far.join("Más").is_dir());
+        // A search inside of what another one found.
+        refresh(&mut b);
+        search(&mut b, "foto");
+        assert_eq!(row(&b, 0), ("foto.jpg".into(), "Álbum de la costa".into()));
+        assert!(b.item(0).unwrap().locked(false).is_ok());
+        // Once a folder on the way is another one, nothing there is touched.
+        fs::rename(f.0.join("Viajes"), f.0.join("Antes")).unwrap();
+        fs::create_dir_all(&far).unwrap();
+        assert!(b.item(0).unwrap().locked(false).is_err());
+        assert!(b.location.read(&|| true).is_none());
+    }
+
+    #[test]
+    fn a_search_cut_short_says_so() {
+        let f = Fixture::new();
+        fs::create_dir_all(f.0.join("a/b/c")).unwrap();
+        fs::write(f.0.join("a/b/c/nota.txt"), "x").unwrap();
+        let minute = Duration::from_secs(60);
+        let find = |text, room, budget, permitted: &dyn Fn() -> bool| {
+            let list = super::super::search(&f.0, text, room, budget, permitted)?;
+            Some((list.entries.len(), list.partial))
+        };
+        assert_eq!(find("nota", 3, minute, &|| true), Some((1, false)));
+        assert_eq!(find("otra", 3, minute, &|| true), Some((0, false)));
+        // Too deep, or out of time.
+        assert_eq!(find("nota", 2, minute, &|| true), Some((0, true)));
+        assert_eq!(find("nota", 3, Duration::ZERO, &|| true), Some((0, true)));
+        // Nobody waits for it, from the start or halfway.
+        assert_eq!(find("nota", 3, minute, &|| false), None);
+        let asked = std::cell::Cell::new(0);
+        let once = || asked.replace(asked.get() + 1) == 0;
+        assert_eq!(find("nota", 3, minute, &once), None);
+        // Something with that text that the panel cannot show.
+        fs::write(f.0.join("a/.nota"), "x").unwrap();
+        assert_eq!(find("nota", 3, minute, &|| true), Some((1, true)));
+        assert_eq!(find("txt", 3, minute, &|| true), Some((1, false)));
+        let gone = f.0.join("no está");
+        let list = super::super::search(&gone, "nota", 3, minute, &|| true);
+        assert!(list.is_none());
+        // One folder that cannot be read does not stop the rest.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let shut = f.0.join("cerrada");
+            fs::create_dir(&shut).unwrap();
+            fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+            let found = find("txt", 3, minute, &|| true);
+            fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(found, Some((1, true)));
+        }
     }
 
     #[test]

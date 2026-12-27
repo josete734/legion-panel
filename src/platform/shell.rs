@@ -126,6 +126,7 @@ const RECENT: u64 = 300_000;
 const PATIENCE: u64 = 900;
 const UNCHECKED: &str = "Comprueba el destino antes de volver a intentarlo.";
 const CHOOSE_DESTINATION: &str = "Elige el destino en la otra pestaña y pulsa «Pegar aquí».";
+const TOO_DEEP: &str = "Se alcanzó el límite de carpetas. Vuelve al nivel anterior.";
 const NO_LIGHT: &str = "El brillo no se puede cambiar desde aquí. Prueba en «Pantalla».";
 /// Readings of the brightness before giving it up on a page.
 const LIGHT_TRIES: u8 = 3;
@@ -1791,7 +1792,8 @@ impl Shell {
     }
     fn start_reading(&self) -> Option<Job<(Option<Listing>, Option<Changes>)>> {
         let location = self.s.files.location.clone();
-        Job::start(self.hwnd, self.session, move |permit| {
+        let limit = location.time_limit();
+        Job::start_for(self.hwnd, self.session, limit, move |permit| {
             location.follow(permit)
         })
     }
@@ -1805,6 +1807,16 @@ impl Shell {
         self.folder = self.start_reading();
         if self.folder.is_none() {
             self.s.files.finish(None, None);
+        }
+    }
+    /// What was typed in a folder, also in those below it.
+    fn search_below(&mut self) {
+        let at = self.s.nav.selected();
+        self.typing(false);
+        if self.s.files.search(at) {
+            self.read_folder(None);
+        } else {
+            self.tell(TOO_DEEP);
         }
     }
     /// To the other tab, that is left alone if this one closes.
@@ -2025,6 +2037,14 @@ impl Shell {
                 self.prepare(Request::OpenWith(item))
             }
             (Task::Reveal, Subject::Entry(_, at)) => self.explore(Some(at)),
+            (Task::Locate, Subject::Entry(_, at)) => {
+                self.leave_actions();
+                if let Some(row) = self.s.files.locate(at) {
+                    self.read_folder(Some(row));
+                } else {
+                    self.tell(TOO_DEEP);
+                }
+            }
             (Task::Undo, Subject::Directory | Subject::Entry(..)) => {
                 if let Some(ticket) = self.s.work.undo.clone() {
                     self.prepare(Request::Change(Operation::Undo(ticket)));
@@ -2301,6 +2321,9 @@ impl Shell {
                 } else {
                     self.tell("Elige otro nombre válido.");
                 }
+            }
+            kb::Effect::Done if self.s.deeper_row() == Some(self.s.nav.selected()) => {
+                self.search_below()
             }
             kb::Effect::Done => self.typing(false),
             kb::Effect::Result(forward) if self.s.nav.page() != Page::Name => {
@@ -2830,6 +2853,7 @@ impl Shell {
                     self.choose_window(self.s.windows[w].clone())
                 }
             }
+            Page::Files if self.s.deeper_row() == Some(i) => self.search_below(),
             // While choosing, nothing opens, folders neither.
             Page::Files if self.s.files.selecting() => self.toggle_mark(i),
             Page::Files if self.s.files.at(i).is_some_and(|e| e.directory) => {
@@ -2837,7 +2861,7 @@ impl Shell {
                 if self.s.files.enter(i) {
                     self.read_folder(None);
                 } else {
-                    self.tell("Se alcanzó el límite de carpetas. Vuelve al nivel anterior.");
+                    self.tell(TOO_DEEP);
                 }
             }
             Page::Files => {
@@ -2982,6 +3006,7 @@ impl Shell {
             }
             Page::Files if self.s.files.is_drive_list() => self.reload(),
             Page::Files if self.s.files.selecting() && !self.s.typing => self.file_menu(None),
+            Page::Files if self.s.files.deeper() => self.search_below(),
             Page::Files if !self.s.files.query.is_empty() => self.filter_files(""),
             Page::Files if self.s.typing => self.typing(false),
             Page::Files if !self.s.files.failed => self.file_menu(
@@ -3355,14 +3380,14 @@ impl Shell {
             MORE.. if matches!(self.s.nav.page(), Page::Edit | Page::Visibility) => false,
             PREV | NEXT | PREV_PAGE | NEXT_PAGE | LESS.. => true,
             // Skipping songs and changing the volume, but not pausing or muting.
-            CARD..PASTE_HERE => {
+            CARD..DEEPER => {
                 let item = start + id - CARD + MUSIC - count.min(MUSIC);
                 self.s.nav.page() == Page::Music && matches!(item, 1 | 2 | 4 | 5)
             }
             _ => false,
         };
         let time = now();
-        let echo = action.or_else(|| (CARD..PASTE_HERE).contains(&id).then_some(Action::Confirm));
+        let echo = action.or_else(|| (CARD..DEEPER).contains(&id).then_some(Action::Confirm));
         if again && !repeats
             || echo.is_some_and(|key| self.guard.is_echo(key, time))
             || !self
@@ -3390,6 +3415,12 @@ impl Shell {
                 self.render();
                 return;
             }
+            // X on the pad goes on to the folders below. Here it is a cross.
+            if id == EXTRA && self.s.nav.page() == Page::Files && !self.s.files.query.is_empty() {
+                self.filter_files("");
+                self.render();
+                return;
+            }
             // As in any search box, the arrow leaves and the X clears.
             // While choosing it only steps back once.
             if id == HEADER_BACK && self.s.nav.page() == Page::Files && !self.s.files.selecting() {
@@ -3410,12 +3441,13 @@ impl Shell {
             FIND => self.typing(true),
             FILES => self.files(None),
             FILE_TAB => self.switch_files(false),
+            DEEPER => self.search_below(),
             PASTE_HERE => {
                 if let Some(op) = self.s.paste_here() {
                     self.prepare(Request::Change(op.clone()));
                 }
             }
-            CARD..PASTE_HERE => self.choose(start + id - CARD),
+            CARD..DEEPER => self.choose(start + id - CARD),
             MORE.. if matches!(self.s.nav.page(), Page::Edit | Page::Visibility) => {
                 self.promote(start + id - MORE)
             }
@@ -3955,6 +3987,67 @@ mod tests {
         shell.hide();
         shell.files(Some(0));
         assert_eq!(shell.s.files.title(), "Descargas");
+    }
+
+    #[test]
+    fn what_was_typed_is_looked_for_below_from_every_way_in() {
+        let one = || {
+            let entries = vec![Browser::default().at(0).unwrap().clone()];
+            let partial = false;
+            Some(Listing { entries, partial })
+        };
+        // In a folder with just another, that has the second of these names.
+        let typed = |text: &str| {
+            let mut shell = Shell::new(std::ptr::null_mut(), false);
+            // Long gone: nothing started here can read a folder of anyone.
+            shell.session = SESSION.id().wrapping_sub(1);
+            shell.files(Some(1));
+            shell.s.files.finish(one(), None);
+            shell.s.files.filter(text, 0);
+            shell
+        };
+        type Way = fn(&mut Shell);
+        let ways: [(&str, Way); 4] = [
+            ("zzz", |shell| shell.choose(0)),
+            ("descargas", Shell::context),
+            ("zzz", |shell| {
+                shell.typing(true);
+                shell.board_action(kb::Effect::Done);
+            }),
+            ("descargas", |shell| {
+                shell.typing(true);
+                shell.choose(1);
+            }),
+        ];
+        for (at, (text, search)) in ways.into_iter().enumerate() {
+            let mut shell = typed(text);
+            search(&mut shell);
+            assert!(shell.s.files.is_search() && shell.s.files.loading, "{at}");
+            assert!(!shell.s.typing && shell.s.notice.is_empty(), "{at}");
+            // It has longer than a folder.
+            let limit = shell.folder.as_ref().unwrap().limit;
+            assert_eq!(limit, Some(shell.s.files.location.time_limit()), "{at}");
+            assert!(limit > Some(Deadline::TIMEOUT_MS), "{at}");
+        }
+        // On something that is here, the keyboard is only put away.
+        let mut shell = typed("descargas");
+        shell.typing(true);
+        shell.board_action(kb::Effect::Done);
+        assert!(!shell.s.typing && !shell.s.files.is_search());
+        assert_eq!(shell.s.files.query, "descargas");
+        // From what was found to its folder, that is read like any other.
+        shell.context();
+        shell.s.files.finish(one(), None);
+        shell.file_menu(Some(0));
+        let entries = &shell.s.work.menu.as_ref().unwrap().entries;
+        let at = entries.iter().position(|&e| e == Task::Locate).unwrap();
+        shell.task(at);
+        assert_eq!(shell.s.nav.page(), Page::Files);
+        assert!(!shell.s.files.is_search() && shell.s.files.loading);
+        assert_eq!(shell.s.files.title(), "Documentos");
+        assert_eq!(shell.cursor, Some(("Descargas".into(), 0)));
+        let limit = shell.folder.as_ref().unwrap().limit;
+        assert_eq!(limit, Some(Deadline::TIMEOUT_MS));
     }
 
     /// A change that hiding the panel leaves at work: its session is over.

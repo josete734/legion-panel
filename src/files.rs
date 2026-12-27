@@ -5,13 +5,14 @@ use crate::{
     launch::{Folder, known_folder},
 };
 use std::{
+    cell::Cell,
     cmp::Reverse,
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 #[path = "file_ops.rs"]
@@ -23,6 +24,8 @@ pub use ops::{
 
 const LIMIT: usize = 2048;
 const DEPTH: usize = 24;
+/// A search stops here and shows what it has found so far.
+const SEARCHING: Duration = Duration::from_secs(8);
 // The only types with their own icon. They are also the documents that can be opened.
 const IMAGES: &[&str] = &[
     "png", "jpg", "jpeg", "heic", "webp", "gif", "bmp", "svg", "tif", "tiff", "avif",
@@ -47,6 +50,11 @@ enum Source {
     Ordinary,
     Drives,
     Drive(Arc<Volume>),
+    /// A level that is not a folder: what has this text below the one before.
+    Search(Arc<str>),
+    /// Something from there, with the folder it is in, that was found likewise.
+    /// None when that is the one searched.
+    Found(Option<Arc<Entry>>),
 }
 
 /// A drive letter is only a display hint. The mount manager name and file
@@ -92,6 +100,26 @@ impl Entry {
             bytes: 0,
             space: None,
         }
+    }
+    /// Where a search found it, unless it is in the folder searched.
+    fn above(&self) -> Option<&Self> {
+        match &self.source {
+            Source::Found(folder) => folder.as_deref(),
+            _ => None,
+        }
+    }
+    /// Also in the same place: a search finds the same name more than once.
+    fn same(&self, other: &Self) -> bool {
+        self.name == other.name
+            && match (self.above(), other.above()) {
+                (Some(here), Some(there)) => here.same(there),
+                (here, there) => here.is_none() && there.is_none(),
+            }
+    }
+    /// Every word of a normalized text, in any order.
+    fn matches(&self, text: &str) -> bool {
+        let name = crate::launch::normalize(&self.label());
+        text.split_whitespace().all(|word| name.contains(word))
     }
     /// Only a fixed type token ever reaches the icon worker. No filename,
     /// location, shortcut, thumbnail or arbitrary extension goes to the shell.
@@ -196,14 +224,50 @@ pub struct Location {
 }
 
 impl Location {
+    /// The folders down to this one. Those that were found stand for the way to
+    /// them, and searches for nothing.
+    fn folders(&self) -> Vec<&Entry> {
+        fn add<'a>(entry: &'a Entry, way: &mut Vec<&'a Entry>) {
+            if let Some(folder) = entry.above() {
+                add(folder, way);
+            }
+            way.push(entry);
+        }
+        let mut way = Vec::new();
+        for (entry, _) in &self.stack {
+            if !matches!(entry.source, Source::Search(_)) {
+                add(entry, &mut way);
+            }
+        }
+        way
+    }
+    fn depth(&self) -> usize {
+        self.folders().len()
+    }
+    /// The text searched, when this is what was found and not a folder.
+    fn searched(&self) -> Option<&str> {
+        match &self.stack.last()?.0.source {
+            Source::Search(text) => Some(text),
+            _ => None,
+        }
+    }
     pub fn same_folder(&self, other: &Self) -> bool {
         let names = |l: &Self| {
-            l.stack
-                .iter()
-                .map(|(e, _)| e.name.clone())
-                .collect::<Vec<_>>()
+            let folders = l.folders().into_iter();
+            folders.map(|e| e.name.clone()).collect::<Vec<_>>()
         };
-        self.root == other.root && names(self) == names(other)
+        self.searched().is_none()
+            && other.searched().is_none()
+            && self.root == other.root
+            && names(self) == names(other)
+    }
+    /// How long it may take to read it.
+    pub fn time_limit(&self) -> u64 {
+        use crate::panel::Deadline;
+        match self.searched() {
+            Some(_) => SEARCHING.as_millis() as u64 + Deadline::TIMEOUT_MS,
+            None => Deadline::TIMEOUT_MS,
+        }
     }
 }
 
@@ -261,7 +325,7 @@ struct Bookmark {
 
 #[derive(Debug)]
 struct Focus {
-    name: Option<OsString>,
+    entry: Option<Entry>,
     index: usize,
     query: String,
 }
@@ -323,6 +387,11 @@ impl Tabs {
                 .last()
                 .map_or_else(|| "Carpetas".into(), |(entry, _)| entry.label())
         })
+    }
+    /// Whether the other one, if there is one, shows what a search found.
+    pub fn other_is_search(&self) -> Option<bool> {
+        let other = self.other.as_ref();
+        other.map(|b| b.location.searched().is_some())
     }
 
     /// The caller starts a read when the restored tab is in a folder.
@@ -397,9 +466,10 @@ impl Browser {
     pub fn selecting(&self) -> bool {
         self.marks.is_some()
     }
-    /// True once several items can be chosen here.
+    /// True once several items can be chosen here. Not among what was found:
+    /// marks go by name, and there may be two of the same.
     pub fn select(&mut self) -> bool {
-        if !self.searchable() || self.failed {
+        if !self.searchable() || self.failed || self.is_search() {
             return false;
         }
         self.marks.get_or_insert_default();
@@ -497,8 +567,64 @@ impl Browser {
     pub fn on_drive(&self) -> bool {
         self.location.drive().is_some()
     }
+    /// It shows what was found below a folder.
+    pub fn is_search(&self) -> bool {
+        self.location.searched().is_some()
+    }
+    /// What was found is changed from its own folder.
     pub fn read_only(&self) -> bool {
-        self.location.read_only()
+        self.location.read_only() || self.is_search()
+    }
+    /// Whether there is something to look for in the folders of this one.
+    pub fn deeper(&self) -> bool {
+        !self.query.trim().is_empty()
+            && !self.is_search()
+            && !self.selecting()
+            && (self.list.partial || self.list.entries.iter().any(|e| e.directory))
+    }
+    /// The same text here and in every folder below. The caller starts a read.
+    pub fn search(&mut self, at: usize) -> bool {
+        let text = self.query.trim();
+        let level = Entry::folder(
+            &format!("«{text}»"),
+            icons::SEARCH,
+            Source::Search(text.into()),
+        );
+        self.deeper() && self.go(level, self.index(at).unwrap_or(0))
+    }
+    /// To the folder of something that was found. The caller starts a read, and
+    /// gives it back the row to go to. Going up returns to what was found.
+    pub fn locate(&mut self, at: usize) -> Option<(String, usize)> {
+        let entry = self.at(at).filter(|_| self.is_search())?;
+        let row = (entry.label(), 0);
+        if let Some(folder) = entry.above().cloned() {
+            return self.go(folder, at).then_some(row);
+        }
+        self.location.stack.pop();
+        self.pending();
+        Some(row)
+    }
+    /// Where something on show really is.
+    fn place(&self, entry: &Entry) -> Location {
+        let mut location = self.location.clone();
+        if self.is_search() {
+            location.stack.pop();
+            location
+                .stack
+                .extend(entry.above().map(|folder| (folder.clone(), 0)));
+        }
+        location
+    }
+    /// One more level, unless they are too many.
+    fn go(&mut self, entry: Entry, from: usize) -> bool {
+        self.location.stack.push((entry, from));
+        if self.location.stack.len().max(self.location.depth()) > DEPTH {
+            self.location.stack.pop();
+            return false;
+        }
+        self.marks = None;
+        self.pending();
+        true
     }
     /// Even the last page of a parent precedes its first child.
     pub fn scene_index(&self, start: usize) -> usize {
@@ -525,7 +651,12 @@ impl Browser {
             return "Carpetas".into();
         }
         if self.loading {
-            return "Leyendo…".into();
+            let what = if self.is_search() {
+                "Buscando…"
+            } else {
+                "Leyendo…"
+            };
+            return what.into();
         }
         if self.failed {
             return "Sin acceso".into();
@@ -533,6 +664,9 @@ impl Browser {
         let n = self.list.entries.len();
         if self.list.partial {
             return format!("{n} · parcial");
+        }
+        if self.is_search() {
+            return found(n);
         }
         if self.read_only() {
             return "Solo lectura".into();
@@ -559,6 +693,11 @@ impl Browser {
             let today = local(SystemTime::now()).is_some_and(|[now, _]| now == day);
             return if today { hour } else { day };
         }
+        // Until its order is about something else, where each one is.
+        if self.sort == Sort::Name && self.is_search() {
+            let folder = entry.above().or(self.location.folders().last().copied());
+            return folder.map_or_else(String::new, Entry::label);
+        }
         if entry.directory {
             String::new()
         } else {
@@ -569,7 +708,7 @@ impl Browser {
         if !self.searchable() {
             return at;
         }
-        let current = self.at(at).map(|e| e.name.clone());
+        let current = self.at(at).cloned();
         self.sort = match self.sort {
             Sort::Name => Sort::Recent,
             Sort::Recent => Sort::Size,
@@ -577,9 +716,9 @@ impl Browser {
         };
         self.sort.apply(&mut self.list.entries);
         self.rebuild_results();
-        let Some(name) = current else { return 0 };
+        let Some(current) = current else { return 0 };
         (0..self.count())
-            .find(|&i| self.at(i).is_some_and(|e| e.name == name))
+            .find(|&i| self.at(i).is_some_and(|e| e.same(&current)))
             .unwrap_or(0)
     }
     pub fn count(&self) -> usize {
@@ -616,8 +755,7 @@ impl Browser {
         }
         let query = crate::launch::normalize(&self.query);
         for (i, e) in self.list.entries.iter().enumerate() {
-            let name = crate::launch::normalize(&e.label());
-            if query.split_whitespace().all(|word| name.contains(word)) {
+            if e.matches(&query) {
                 self.results.push(i)
             }
         }
@@ -628,19 +766,15 @@ impl Browser {
         let Some(entry) = self.list.entries.get(i).filter(|e| e.directory) else {
             return false;
         };
-        if self.location.stack.len() >= DEPTH
-            || self.is_drive_list() != matches!(entry.source, Source::Drive(_))
-        {
+        if self.is_drive_list() != matches!(entry.source, Source::Drive(_)) {
             return false;
         }
+        let entry = entry.clone();
         if self.home() {
             // KF_FLAG_DONT_VERIFY. Only the worker accesses the filesystem.
             self.location.root = ROOTS.get(i).and_then(|r| known_folder(r.0));
         }
-        self.location.stack.push((entry.clone(), i));
-        self.marks = None;
-        self.pending();
-        true
+        self.go(entry, i)
     }
     /// Reset the visible snapshot before refreshing the current folder.
     pub fn pending(&mut self) {
@@ -666,11 +800,17 @@ impl Browser {
         } else {
             self.pending()
         }
-        Some((entry.label(), i))
+        // What was on that row may have been something in the folder left.
+        let name = if self.is_search() {
+            String::new()
+        } else {
+            entry.label()
+        };
+        Some((name, i))
     }
     fn focus(&self, index: usize) -> Focus {
         Focus {
-            name: self.at(index).map(|entry| entry.name.clone()),
+            entry: self.at(index).cloned(),
             index,
             query: self.query.clone(),
         }
@@ -703,17 +843,20 @@ impl Browser {
             }
             return (0..self.count())
                 .find(|&at| {
+                    let was = focus.entry.as_ref();
                     self.at(at)
-                        .is_some_and(|e| Some(&e.name) == focus.name.as_ref())
+                        .is_some_and(|e| was.is_some_and(|was| e.same(was)))
                 })
                 .unwrap_or_else(|| focus.index.min(self.count().saturating_sub(1)));
         }
         cursor.map_or(0, |(name, i)| {
-            self.list
-                .entries
-                .iter()
-                .position(|e| e.label() == name)
-                .unwrap_or(i.min(self.list.entries.len().saturating_sub(1)))
+            let entries = &self.list.entries;
+            let named = |at: &usize| entries.get(*at).is_some_and(|e| e.label() == name);
+            // It may not be the only one with that name among what was found.
+            Some(i)
+                .filter(named)
+                .or_else(|| (0..entries.len()).find(named))
+                .unwrap_or(i.min(entries.len().saturating_sub(1)))
         })
     }
     /// What takes the place of a row that is about to go: the next one on
@@ -728,14 +871,24 @@ impl Browser {
         if self.home() || self.is_drive_list() || self.loading || self.failed {
             return None;
         }
-        let child = match index {
-            Some(i) => Some(self.at(i).filter(|e| !e.directory)?.name.clone()),
-            None => None,
+        let Some(i) = index else {
+            return Some(Selection {
+                location: self.location.clone(),
+                child: None,
+            });
         };
+        let entry = self.at(i).filter(|e| !e.directory)?;
         Some(Selection {
-            location: self.location.clone(),
-            child,
+            location: self.place(entry),
+            child: Some(entry.name.clone()),
         })
+    }
+}
+
+pub(crate) fn found(n: usize) -> String {
+    match n {
+        1 => "1 resultado".into(),
+        n => format!("{n} resultados"),
     }
 }
 
@@ -1003,6 +1156,46 @@ impl Listing {
         photos.entries[1].name = "Viajes".into();
         photos
     }
+    /// What a search for «costa» finds under the documents of the other sample.
+    pub fn sample_found() -> Self {
+        let folder = |name: &str, above: Option<Entry>| Entry {
+            modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_797_300_000)),
+            ..Entry::folder(name, icons::FOLDER, Source::Found(above.map(Arc::new)))
+        };
+        let trips = folder("Viajes", None);
+        let north = folder("Costa norte", Some(trips.clone()));
+        let entries = [
+            ("Costa norte", Some(trips.clone()), 0),
+            ("Costa norte.jpg", None, 5_200_000),
+            ("Costa norte.jpg", Some(north.clone()), 4_800_000),
+            (
+                "Mapa de la costa y paradas del segundo día.pdf",
+                Some(north),
+                1_940_000,
+            ),
+            (
+                "Presupuesto costa.xlsx",
+                Some(folder("Facturas", None)),
+                48_200,
+            ),
+            ("Ruta por la costa.mp4", Some(trips), 212_000_000),
+        ]
+        .map(|(name, above, bytes)| Entry {
+            directory: bytes == 0,
+            bytes,
+            glyph: match name.rsplit('.').next() {
+                Some("jpg") => icons::IMAGE,
+                Some("mp4") => icons::PLAY,
+                Some("pdf" | "xlsx") => icons::FILE_TEXT,
+                _ => icons::FOLDER,
+            },
+            ..folder(name, above)
+        });
+        Self {
+            entries: entries.into(),
+            partial: false,
+        }
+    }
     pub fn sample_drives() -> Self {
         // One drive with its space and one that does not say it.
         let space = |v: &Volume| (!v.removable).then_some((320_000_000_000, 511_000_000_000));
@@ -1012,11 +1205,8 @@ impl Listing {
 
 impl Location {
     pub(crate) fn trail(&self) -> String {
-        self.stack
-            .iter()
-            .map(|(entry, _)| entry.label())
-            .collect::<Vec<_>>()
-            .join(" / ")
+        let folders = self.folders().into_iter();
+        folders.map(Entry::label).collect::<Vec<_>>().join(" / ")
     }
 
     fn read_only(&self) -> bool {
@@ -1057,7 +1247,8 @@ impl Location {
     }
 
     fn resolve(&self) -> Option<PathBuf> {
-        let (_, rest) = self.stack.split_first()?;
+        let folders = self.folders();
+        let (_, rest) = folders.split_first()?;
         if self.read_only() {
             let _quiet = media::Quiet::begin()?;
             let drive = self.mounted(media::probe)?;
@@ -1097,8 +1288,8 @@ impl Location {
         }
         Self::descend(path, rest)
     }
-    fn descend(mut path: PathBuf, rest: &[(Entry, usize)]) -> Option<PathBuf> {
-        for (entry, _) in rest {
+    fn descend(mut path: PathBuf, rest: &[&Entry]) -> Option<PathBuf> {
+        for entry in rest {
             if !entry.name.to_str().is_some_and(valid_name) {
                 return None;
             }
@@ -1114,7 +1305,8 @@ impl Location {
     /// Nothing is held in a card, that has to be free to leave.
     #[cfg(windows)]
     pub fn follow(&self, permitted: &dyn Fn() -> bool) -> (Option<Listing>, Option<Changes>) {
-        let folder = (permitted() && !self.read_only()).then(|| self.resolve());
+        let still = self.read_only() || self.searched().is_some();
+        let folder = (permitted() && !still).then(|| self.resolve());
         let changes = folder.flatten().and_then(|path| Changes::watch(&path));
         (self.read(permitted), changes)
     }
@@ -1122,14 +1314,18 @@ impl Location {
         if !permitted() {
             return None;
         }
+        let list = |path: PathBuf| match self.searched() {
+            Some(text) => search(&path, text, DEPTH - self.depth(), SEARCHING, permitted),
+            None => scan(&path, permitted),
+        };
         if !self.read_only() {
-            return scan(&self.resolve()?, permitted);
+            return list(self.resolve()?);
         }
         let _quiet = media::Quiet::begin()?;
         if self.is_drive_list() {
             return drives(media::mask(), permitted, media::probe, media::space);
         }
-        let listing = scan(&self.resolve()?, permitted)?;
+        let listing = list(self.resolve()?)?;
         // Discard a partial or stale scan if the card changed mid-read.
         self.mounted(media::probe)?;
         permitted().then_some(listing)
@@ -1182,32 +1378,30 @@ impl Drop for Changes {
     }
 }
 
-fn scan(path: &Path, permitted: &dyn Fn() -> bool) -> Option<Listing> {
-    let mut list = Listing::default();
+/// Hands over what there is in a folder, until told to stop. True if that is not
+/// all of it, and nothing if it cannot be read or permission is gone.
+fn walk(
+    path: &Path,
+    permitted: &dyn Fn() -> bool,
+    mut take: impl FnMut(Entry) -> bool,
+) -> Option<bool> {
+    let mut partial = false;
     for (i, item) in fs::read_dir(path).ok()?.enumerate() {
-        if i == LIMIT {
-            list.partial = true;
-            break;
-        }
         if i % 128 == 0 && !permitted() {
             return None;
         }
         let Ok(item) = item else {
-            list.partial = true;
+            partial = true;
             continue;
         };
         let Ok(meta) = item.metadata() else {
-            list.partial = true;
+            partial = true;
             continue;
         };
         if !ordinary(&meta) {
             continue;
         }
         let name = item.file_name();
-        if !name.to_str().is_some_and(valid_name) {
-            list.partial = true;
-            continue;
-        }
         let directory = meta.is_dir();
         let glyph = if directory {
             icons::FOLDER
@@ -1228,7 +1422,7 @@ fn scan(path: &Path, permitted: &dyn Fn() -> bool) -> Option<Listing> {
                 icons::FILE_TEXT
             }
         };
-        list.entries.push(Entry {
+        let entry = Entry {
             name,
             source: Source::Ordinary,
             created: meta.created().ok(),
@@ -1237,7 +1431,90 @@ fn scan(path: &Path, permitted: &dyn Fn() -> bool) -> Option<Listing> {
             bytes: meta.len(),
             glyph,
             space: None,
+        };
+        if !take(entry) {
+            return Some(true);
+        }
+    }
+    Some(partial)
+}
+
+fn scan(path: &Path, permitted: &dyn Fn() -> bool) -> Option<Listing> {
+    let mut list = Listing::default();
+    let cut = walk(path, permitted, |entry| {
+        if !Browser::markable(&entry) {
+            list.partial = true;
+            return true;
+        }
+        let room = list.entries.len() < LIMIT;
+        if room {
+            list.entries.push(entry);
+        }
+        room
+    })?;
+    list.partial |= cut;
+    Sort::Name.apply(&mut list.entries);
+    Some(list)
+}
+
+/// What has the text in a folder and in those below, down to `room` levels. The
+/// nearest go first, so that a search cut short only misses the farthest.
+fn search(
+    root: &Path,
+    text: &str,
+    room: usize,
+    budget: Duration,
+    permitted: &dyn Fn() -> bool,
+) -> Option<Listing> {
+    let start = Instant::now();
+    // Permission includes a process scan, so it is not asked for every folder.
+    let asked = Cell::new(None::<Instant>);
+    let go_on = || {
+        let now = Instant::now();
+        if asked
+            .get()
+            .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(20))
+        {
+            if !permitted() {
+                return false;
+            }
+            asked.set(Some(now));
+        }
+        now.duration_since(start) < budget
+    };
+    let text = crate::launch::normalize(text);
+    let mut list = Listing::default();
+    let mut pending = VecDeque::from([(root.to_path_buf(), None::<Arc<Entry>>, 0)]);
+    while let Some((path, folder, depth)) = pending.pop_front() {
+        let read = walk(&path, &go_on, |entry| {
+            let entry = Entry {
+                source: Source::Found(folder.clone()),
+                ..entry
+            };
+            let (shown, wanted) = (Browser::markable(&entry), entry.matches(&text));
+            let below = shown && entry.directory;
+            if below && depth < room {
+                let path = path.join(&entry.name);
+                pending.push_back((path, Some(Arc::new(entry.clone())), depth + 1));
+            }
+            // Of what cannot be shown, only what was looked for is missed.
+            list.partial |= wanted && !shown || below && depth >= room;
+            if wanted && shown {
+                list.entries.push(entry);
+            }
+            list.entries.len() < LIMIT
         });
+        if read.is_none() && folder.is_none() && go_on() {
+            return None;
+        }
+        list.partial |= read.unwrap_or(true);
+        if list.entries.len() >= LIMIT || !go_on() {
+            break;
+        }
+    }
+    list.partial |= !pending.is_empty();
+    if !permitted() {
+        return None;
     }
     Sort::Name.apply(&mut list.entries);
     Some(list)
@@ -1767,6 +2044,177 @@ mod tests {
         assert!(b.enter(0));
         assert!(b.query.is_empty());
         assert_eq!(b.up().unwrap(), ("B".into(), 1));
+    }
+
+    fn searching(text: &str) -> Browser {
+        let mut b = Browser::default();
+        b.enter(1);
+        b.finish(Some(Listing::sample_documents()), None);
+        b.filter(text, 0);
+        assert!(b.search(0), "{text}");
+        b
+    }
+
+    #[test]
+    fn a_search_is_one_more_level_and_going_back_undoes_it() {
+        let mut b = Browser::default();
+        b.enter(1);
+        assert!(!b.deeper() && !b.search(0));
+        b.finish(Some(Listing::sample_documents()), None);
+        // Nothing to look for yet.
+        for text in ["", "  "] {
+            b.filter(text, 0);
+            assert!(!b.deeper() && !b.search(0));
+        }
+        b.filter(" ruta ", 0);
+        let (before, row) = (b.scene_index(0), b.count() - 1);
+        assert!(b.deeper() && b.search(row));
+        assert!(b.scene_index(0) > before);
+        assert!(b.is_search() && b.loading && b.query.is_empty());
+        assert_eq!(
+            (b.title(), b.subtitle()),
+            ("«ruta»".into(), "Buscando…".into())
+        );
+        assert_eq!(b.location.searched(), Some("ruta"));
+        // Only a search can take that long.
+        let limit = b.location.time_limit();
+        assert!(limit > SEARCHING.as_millis() as u64);
+        b.finish(Some(Listing::sample_found()), None);
+        assert_eq!((b.count(), b.subtitle()), (6, "6 resultados".into()));
+        assert_eq!(b.trail(), "Documentos");
+        // Read only, and what is found can be filtered but not searched.
+        assert!(b.read_only() && !b.on_drive() && !b.select() && b.searchable());
+        b.filter("mapa", 0);
+        assert!(b.count() == 1 && !b.deeper() && !b.search(0));
+        let row = b.up();
+        assert!(!b.is_search() && !b.read_only() && b.loading);
+        assert!(b.location.time_limit() < limit);
+        let at = b.finish(Some(Listing::sample_documents()), row);
+        assert_eq!(b.at(at).unwrap().label(), "Ruta en bici.mp4");
+        assert!(b.query.is_empty());
+        // Marks are of one folder, so choosing several does not go further.
+        assert!(b.select());
+        b.filter("ruta", 0);
+        assert!(!b.deeper());
+        b.end_selection();
+        // Without folders there is nowhere to go on.
+        let mut files = Listing::sample_documents();
+        files.entries.retain(|e| !e.directory);
+        b.finish(Some(files), None);
+        b.filter("ruta", 0);
+        assert!(!b.deeper());
+        b.list.partial = true;
+        assert!(b.deeper());
+    }
+
+    #[test]
+    fn something_found_is_reached_through_its_folders() {
+        let mut b = searching("costa");
+        b.finish(Some(Listing::sample_found()), None);
+        let place = |b: &Browser, at| b.item(at).unwrap().source_folder();
+        assert_eq!(place(&b, 0), "Documentos / Viajes");
+        assert_eq!(place(&b, 1), "Documentos");
+        assert_eq!(place(&b, 2), "Documentos / Viajes / Costa norte");
+        let detail = |b: &Browser, at| b.detail(b.at(at).unwrap());
+        assert_eq!(detail(&b, 0), "Viajes");
+        assert_eq!(detail(&b, 1), "Documentos");
+        assert_eq!(detail(&b, 2), "Costa norte");
+        let shown = b.selection(Some(2)).unwrap();
+        assert_eq!(shown.location.trail(), "Documentos / Viajes / Costa norte");
+        // Into a folder and back to what was found, on the same row.
+        assert!(b.enter(0));
+        assert_eq!(b.trail(), "Documentos / Viajes / Costa norte");
+        assert!(!b.is_search() && !b.read_only() && b.location.depth() == 3);
+        b.finish(Some(sample()), None);
+        assert_eq!(place(&b, 2), "Documentos / Viajes / Costa norte");
+        let row = b.up();
+        assert!(b.is_search() && b.loading);
+        assert_eq!(b.finish(Some(Listing::sample_found()), row), 0);
+        // To the folder of a file, with the cursor on it.
+        let row = b.locate(3).unwrap();
+        assert!(row.0.starts_with("Mapa") && b.loading);
+        assert_eq!(b.trail(), "Documentos / Viajes / Costa norte");
+        assert!(b.location.same_folder(&{
+            let mut walked = Browser::default();
+            walked.enter(1);
+            for name in ["Viajes", "Costa norte"] {
+                let entries = vec![entry(name, true)];
+                walked.finish(
+                    Some(Listing {
+                        entries,
+                        partial: false,
+                    }),
+                    None,
+                );
+                assert!(walked.enter(0));
+            }
+            walked.location
+        }));
+        let row = b.up();
+        assert_eq!(b.finish(Some(Listing::sample_found()), row), 3);
+        // And that of what was in the folder searched, which is the way back.
+        assert_eq!(b.locate(1).unwrap().0, "Costa norte.jpg");
+        assert!(!b.is_search());
+        assert_eq!(b.trail(), "Documentos");
+        b.finish(Some(Listing::sample_documents()), None);
+        assert!(b.locate(0).is_none());
+    }
+
+    #[test]
+    fn two_of_the_same_name_are_never_taken_for_each_other() {
+        let mut b = searching("costa");
+        b.finish(Some(Listing::sample_found()), None);
+        let far = |b: &Browser, at| {
+            let item = b.item(at).unwrap();
+            item.label() == "Costa norte.jpg" && item.source_folder().ends_with("Costa norte")
+        };
+        assert!(far(&b, 2) && !far(&b, 1));
+        // Around every order and back, with what each one is about beside it.
+        let by_date = b.cycle_sort(2);
+        assert!(far(&b, by_date));
+        assert_eq!(b.detail(b.at(by_date).unwrap()).len(), 10);
+        let by_size = b.cycle_sort(by_date);
+        assert!(far(&b, by_size));
+        assert_eq!(b.detail(b.at(by_size).unwrap()), "4,8 MB");
+        assert_eq!(b.cycle_sort(by_size), 2);
+        // A tab searches again when it is back, and ends on the same one.
+        let mut tabs = Tabs::default();
+        tabs.switch(&mut b, 2).unwrap();
+        assert_eq!(tabs.other_title().as_deref(), Some("«costa»"));
+        tabs.switch(&mut b, 0).unwrap();
+        assert!(b.is_search() && b.loading);
+        assert_eq!(b.finish(Some(Listing::sample_found()), None), 2);
+        // As does a refresh, that goes by name and place in the list.
+        for at in [1, 2] {
+            b.pending();
+            let row = Some(("Costa norte.jpg".into(), at));
+            assert_eq!(b.finish(Some(Listing::sample_found()), row), at);
+        }
+    }
+
+    #[test]
+    fn found_folders_count_as_many_levels_as_they_are_below() {
+        // The first one is two folders below the one searched.
+        for (levels, fits) in [(DEPTH - 2, true), (DEPTH - 1, false)] {
+            let mut b = Browser::default();
+            for _ in 0..levels {
+                assert!(b.enter(0));
+                b.finish(Some(sample()), None);
+            }
+            b.filter("a", 0);
+            assert!(b.search(0));
+            assert_eq!(b.location.depth(), levels);
+            b.finish(Some(Listing::sample_found()), None);
+            assert_eq!(b.enter(0), fits);
+            assert_eq!(b.location.depth(), if fits { DEPTH } else { levels });
+            assert_eq!(b.is_search(), !fits);
+            // The scenes of one tab still end before those of the other.
+            let second = Tabs {
+                second: true,
+                ..Tabs::default()
+            };
+            assert!(b.scene_index(LIMIT) < second.scene(&Browser::default(), 0));
+        }
     }
 
     fn sortable() -> Listing {

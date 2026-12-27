@@ -352,6 +352,7 @@ impl Pen<'_> {
             Field::Name if s.work.rename.is_some() => "Nuevo nombre",
             Field::Name if s.work.text_file => "Nombre del documento",
             Field::Name => "Nombre de la carpeta",
+            Field::Files if s.files.is_search() => "Filtrar los resultados",
             Field::Files => "Buscar en esta carpeta",
             _ => "Buscar aplicaciones",
         };
@@ -473,20 +474,22 @@ impl Pen<'_> {
         if naming {
             return;
         }
-        if s.items() == 0 {
+        let deeper = s.deeper_row();
+        if s.items() == 0 || deeper == Some(0) {
             self.middle(
                 Medium,
                 0.30,
                 self.w / 2.,
-                self.px(2.42),
+                self.px(if deeper.is_some() { 2.06 } else { 2.42 }),
                 self.w - self.u,
                 p.dim,
                 "Sin coincidencias",
             );
-            return;
         }
         for i in 0..s.items().min(3) {
-            let y = self.px(1.17 + i as f32 * 0.89);
+            // The way on stays put, however many there are above it.
+            let slot = if deeper == Some(i) { 2 } else { i };
+            let y = self.px(1.17 + slot as f32 * 0.89);
             let area = Shape::new(
                 self.px(0.18),
                 y,
@@ -504,6 +507,9 @@ impl Pen<'_> {
                 let Some(index) = s.app_at(i) else { continue };
                 self.mark(&s.app_mark(index), 0.50, cx, cy);
                 s.catalog[index].name.clone()
+            } else if deeper == Some(i) {
+                self.icon(icons::SEARCH, 0.38, cx, cy, p.blue);
+                super::BELOW.to_owned()
             } else {
                 let Some(file) = s.files.at(i) else { continue };
                 if let Some(icon) = file.icon_type().and_then(|kind| s.file_icons.get(kind)) {

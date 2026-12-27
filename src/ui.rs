@@ -37,6 +37,7 @@ pub const FILES: usize = 19;
 /// The three ranges below add the position of the item on the screen.
 pub const CARD: usize = 20;
 // Reserved above the largest page of cards, below the stepper controls.
+pub const DEEPER: usize = 37;
 pub const PASTE_HERE: usize = 38;
 pub const FILE_TAB: usize = 39;
 pub const LESS: usize = 40;
@@ -475,14 +476,31 @@ impl State {
         op.steps().iter().all(fits).then_some(op)
     }
 
+    /// The row that takes the search to the folders below: the last in sight
+    /// while typing, and the only one when nothing here matches. Otherwise it is
+    /// a button under the list.
+    pub fn deeper_row(&self) -> Option<usize> {
+        let here = self.files.count();
+        let row =
+            self.nav.page() == Page::Files && self.files.deeper() && (self.typing || here == 0);
+        row.then_some(here.min(FOUND - 1))
+    }
+    /// The file or folder on a row, that may be about something else.
+    pub fn file_at(&self, i: usize) -> Option<&crate::files::Entry> {
+        self.files.at(i).filter(|_| self.deeper_row() != Some(i))
+    }
+
     pub fn items(&self) -> usize {
         match self.nav.page() {
             Page::Windows => self.windows.len(),
             Page::Matches => self.matches.len(),
             Page::Apps => self.favorites.len() + 2,
-            Page::Files if self.typing => self.files.count().min(FOUND),
-            Page::Files if self.paste_in_empty_folder().is_some() => 1,
-            Page::Files => self.files.count(),
+            Page::Files => match self.deeper_row() {
+                Some(row) => row + 1,
+                None if self.typing => self.files.count().min(FOUND),
+                None if self.paste_in_empty_folder().is_some() => 1,
+                None => self.files.count(),
+            },
             Page::Actions => self.work.menu.as_ref().map_or(0, |m| m.entries.len()),
             Page::Name | Page::Preview => 1,
             Page::Confirm if self.showing_copy() => 2 * usize::from(self.can_cancel_copy()),
@@ -770,6 +788,8 @@ impl State {
 pub const VOLUME_ROW: usize = 4;
 /// Results that fit over the touch keyboard, which takes half of the screen.
 const FOUND: usize = 3;
+/// What takes a search on from the folder on screen.
+const BELOW: &str = "Buscar en las subcarpetas";
 
 /// An icon as Windows gives it or, failing that, a glyph on a tile.
 #[derive(Clone)]
@@ -1376,8 +1396,10 @@ impl<'a> Pen<'a> {
                 self.dots(cx, cy);
                 self.target(MORE + pos, button, format!("Acciones de {}", row.title));
                 let end = button.x - self.px(0.14);
-                let x = end - measure(Medium, self.px(0.23), size);
-                self.c.text(Medium, self.u * 0.23, x, cy, p.dim, size);
+                // It may be the name of a folder.
+                let size = fit(Medium, self.px(0.23), size, self.px(2.4));
+                let x = end - measure(Medium, self.px(0.23), &size);
+                self.c.text(Medium, self.u * 0.23, x, cy, p.dim, &size);
                 x
             }
             Tail::Text(s) => {
@@ -1734,6 +1756,7 @@ impl<'a> Pen<'a> {
         let band = Shape::new(pad, y, self.w - 2. * pad, h, self.px(0.24));
         self.plate(band, self.p.inner);
         let names = s.tab_names();
+        let glyph = |search| if search { icons::SEARCH } else { icons::FOLDER };
         let cy = y + h / 2.;
         let w = (band.w / 2.).floor();
         for right in [false, true] {
@@ -1756,7 +1779,7 @@ impl<'a> Pen<'a> {
                 } else {
                     (self.p.text, self.p.blue)
                 };
-                (icons::FOLDER, ink, accent)
+                (glyph(s.files.is_search()), ink, accent)
             } else {
                 if s.can_switch_files() {
                     let other_label = s.file_tabs.other_title().unwrap_or_else(|| name.clone());
@@ -1769,15 +1792,8 @@ impl<'a> Pen<'a> {
                         ),
                     );
                 }
-                (
-                    if s.file_tabs.has_other() {
-                        icons::FOLDER
-                    } else {
-                        icons::PLUS
-                    },
-                    self.p.dim,
-                    self.p.dim,
-                )
+                let other = s.file_tabs.other_is_search();
+                (other.map_or(icons::PLUS, glyph), self.p.dim, self.p.dim)
             };
             let label = file_label(name, self.u * 0.265, w - self.px(0.82));
             let left = x
@@ -1800,13 +1816,25 @@ impl<'a> Pen<'a> {
     fn files(&mut self, s: &State) -> f32 {
         let files = &s.files;
         let transfer = s.work.transfer_label();
-        let actions = transfer.as_ref().map_or_else(
-            || "Acciones de la carpeta".to_owned(),
-            |pending| format!("Acciones de la carpeta, {pending}"),
-        );
+        let (page, mut actions, find) = if files.is_search() {
+            (
+                files.title(),
+                "Acciones de la búsqueda".to_owned(),
+                "Filtrar los resultados",
+            )
+        } else {
+            (
+                "Archivos".to_owned(),
+                "Acciones de la carpeta".to_owned(),
+                "Buscar en esta carpeta",
+            )
+        };
+        if let Some(pending) = &transfer {
+            actions = format!("{actions}, {pending}");
+        }
         let open = (EXTRA, icons::SLIDERS_HORIZONTAL, actions.as_str());
         let copying = s.copy.as_ref().map(|c| copy_status(c.stage));
-        let find = (FIND, icons::SEARCH, "Buscar en esta carpeta");
+        let find = (FIND, icons::SEARCH, find);
         let y = if files.is_drive_list() {
             let refresh = [(EXTRA, icons::REFRESH_CW, "Actualizar unidades")];
             self.header(
@@ -1830,10 +1858,7 @@ impl<'a> Pen<'a> {
             self.header(
                 s,
                 &format!("«{}»", files.query),
-                &match files.count() {
-                    1 => "1 resultado".into(),
-                    n => format!("{n} resultados"),
-                },
+                &crate::files::found(files.count()),
                 &extras[..2 - usize::from(s.typing)],
             )
         } else if s.typing {
@@ -1859,7 +1884,7 @@ impl<'a> Pen<'a> {
             };
             let y = self.header(
                 s,
-                "Archivos",
+                &page,
                 copying.as_deref().unwrap_or(&summary),
                 &buttons[..n],
             );
@@ -1872,18 +1897,29 @@ impl<'a> Pen<'a> {
         let y = if s.typing { y } else { self.folder_tabs(s) };
         let start = s.nav.start();
         let items =
-            (start..s.items().min(start + Page::Files.per_page())).filter_map(|i| files.at(i));
+            (start..s.items().min(start + Page::Files.per_page())).filter_map(|i| s.file_at(i));
+        let deeper = Row {
+            mark: Lead::Glyph(icons::SEARCH, self.p.blue),
+            title: BELOW.into(),
+            tail: Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim),
+        };
         let y = if files.count() == 0 && !files.query.is_empty() {
-            self.empty(
-                y,
-                icons::SEARCH,
-                "Sin coincidencias",
-                if files.list.partial {
+            let row = s.deeper_row().is_some();
+            // Over the touch keyboard there is only room for the way on.
+            let y = if row && s.typing {
+                y
+            } else {
+                let text = if row {
+                    "Puede estar en una de sus subcarpetas."
+                } else if files.list.partial {
                     "La búsqueda solo incluye los elementos visibles."
                 } else {
                     "Prueba con menos letras o borra la búsqueda."
-                },
-            )
+                };
+                self.empty(y, icons::SEARCH, "Sin coincidencias", text)
+                    + if row { self.px(GUTTER) } else { 0. }
+            };
+            if row { self.list(y, 0, &[deeper]) } else { y }
         } else if let Some(pending) = transfer.as_deref()
             && s.paste_in_empty_folder().is_some()
         {
@@ -1929,12 +1965,27 @@ impl<'a> Pen<'a> {
                     "Sin unidades disponibles",
                     "Conecta una unidad local y pulsa Actualizar.",
                 )
+            } else if files.loading && files.is_search() {
+                (
+                    "Buscando en las subcarpetas",
+                    "Puedes volver en cualquier momento.",
+                )
             } else if files.loading {
                 ("Leyendo la carpeta", "Puedes volver en cualquier momento.")
             } else if files.failed {
                 (
                     "Carpeta no disponible",
                     "Vuelve y elige otra carpeta local.",
+                )
+            } else if files.is_search() && files.list.partial {
+                (
+                    "Sin coincidencias",
+                    "No ha dado tiempo a mirar en todas. Prueba en una más concreta.",
+                )
+            } else if files.is_search() {
+                (
+                    "Sin coincidencias",
+                    "Tampoco hay nada con ese texto en las subcarpetas.",
                 )
             } else if files.list.partial {
                 (
@@ -1947,7 +1998,12 @@ impl<'a> Pen<'a> {
                     "Aquí solo se muestran archivos y carpetas locales.",
                 )
             };
-            self.empty(y, icons::FOLDER, title, note)
+            let icon = if files.is_search() {
+                icons::SEARCH
+            } else {
+                icons::FOLDER
+            };
+            self.empty(y, icon, title, note)
         } else if files.home() {
             let rows = items
                 .map(|entry| Row {
@@ -1994,7 +2050,7 @@ impl<'a> Pen<'a> {
             self.target(EXTRA, drives, "Unidades y tarjetas SD");
             end + self.px(FOOT)
         } else {
-            let rows = items
+            let mut rows = items
                 .map(|e| Row {
                     mark: if !files.is_drive_list()
                         && let Some(icon) = e.icon_type().and_then(|kind| s.file_icons.get(kind))
@@ -2021,6 +2077,9 @@ impl<'a> Pen<'a> {
                     },
                 })
                 .collect::<Vec<_>>();
+            if s.deeper_row().is_some() {
+                rows.push(deeper);
+            }
             let end = self.list(y, 0, &rows);
             if s.typing {
                 end
@@ -2036,7 +2095,9 @@ impl<'a> Pen<'a> {
                     let trail = format!("Archivos / {}", files.trail());
                     // Nothing is pasted while choosing.
                     let transfer = transfer.as_deref().filter(|_| !files.selecting());
-                    let note = if files.on_drive() {
+                    let note = if files.is_search() && files.list.partial {
+                        "Incompleta · Prueba en una carpeta más concreta"
+                    } else if files.on_drive() {
                         "Solo lectura · Puedes copiar a tus carpetas"
                     } else if let Some(text) = transfer {
                         text
@@ -2068,18 +2129,31 @@ impl<'a> Pen<'a> {
                         );
                         room = left - x - self.px(0.12);
                     }
-                    if note == trail || transfer.is_some() {
+                    let ink = if self.p.high {
+                        self.p.text
+                    } else {
+                        self.p.blue
+                    };
+                    if files.deeper() {
+                        self.icon(icons::SEARCH, 0.26, x + self.px(0.13), cy, ink);
+                        let left = x + self.px(0.36);
+                        let end = self.text(Semi, 0.245, left, cy, room, ink, BELOW);
+                        let pad = self.px(PAD);
+                        let area = Shape::new(
+                            pad,
+                            y,
+                            end - pad + self.px(0.17),
+                            self.px(FOOT),
+                            self.px(0.22),
+                        );
+                        self.target(DEEPER, area, BELOW);
+                    } else if note == trail || transfer.is_some() {
                         let path = file_label(note, self.u * 0.235, room);
                         self.c
                             .text(Medium, self.u * 0.235, x, cy, self.p.dim, &path);
                     } else {
                         self.text(Medium, 0.235, x, cy, room, self.p.dim, note);
                     }
-                    let ink = if self.p.high {
-                        self.p.text
-                    } else {
-                        self.p.blue
-                    };
                     self.icon(icons::MOVE_VERTICAL, 0.26, cx + self.px(0.24), cy, ink);
                     self.text(
                         Semi,
@@ -4179,6 +4253,8 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
                 }
             } else if s.paste_in_empty_folder().is_some() {
                 keys.push(("A", "Pegar aquí"));
+            } else if s.deeper_row() == Some(s.nav.selected()) {
+                keys.push(("A", "Subcarpetas"));
             } else if let Some(entry) = s.files.at(s.nav.selected()) {
                 keys.push((
                     "A",
@@ -4208,6 +4284,9 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
                 keys.push(("X", "Unidades"));
             } else if s.files.is_drive_list() && !s.files.loading {
                 keys.push(("X", "Actualizar"));
+            } else if s.deeper_row().is_some() {
+            } else if s.files.deeper() {
+                keys.push(("X", "Subcarpetas"));
             } else if !s.files.query.is_empty() {
                 keys.push(("X", "Borrar"));
             } else if !s.files.loading
@@ -4853,8 +4932,8 @@ pub const HELP: [Topic; 20] = [
     },
     topic(
         icons::SEARCH,
-        "Buscar una aplicación",
-        "Toca la lupa o pulsa Y en Biblioteca. RT muestra la lista completa.",
+        "Buscar aplicaciones y archivos",
+        "Toca la lupa o pulsa Y. En una carpeta, X sigue por las subcarpetas.",
     ),
     topic(
         icons::LOG_OUT,
@@ -5090,6 +5169,9 @@ pub(crate) mod tests {
         s.files.filter("xxx", 0);
         s.typing = true;
         s.keys = true;
+        // There are still the folders below, unless there are none.
+        assert_eq!(hints(&s)[0], ("Menú", "Elegir"));
+        s.files.list.entries.retain(|e| !e.directory);
         assert_eq!(hints(&s).len(), 1);
         assert_eq!(hints(&s)[0].0, "B");
     }
@@ -5978,6 +6060,138 @@ pub(crate) mod tests {
                 .label()
                 .contains('%')
         );
+    }
+
+    #[test]
+    fn a_filter_goes_on_to_the_folders_below_on_every_screen() {
+        let mut s = documents_with_a_copy();
+        s.copy = None;
+        for (w, h) in SCREENS {
+            for pad in [Pad::Ready, Pad::Missing] {
+                s.pad = pad;
+                // How many files there are, and whether a row follows them.
+                for (query, typing, files, row) in [
+                    ("", false, 6, false),
+                    ("", true, 3, false),
+                    ("i", false, 4, false),
+                    ("i", true, 2, true),
+                    ("costa", false, 1, false),
+                    ("costa", true, 1, true),
+                    ("xxx", false, 0, true),
+                    ("xxx", true, 0, true),
+                ] {
+                    s.write(false);
+                    s.nav.select(0);
+                    s.files.filter(query, 0);
+                    s.write(typing);
+                    let what = format!("{w}x{h} {pad:?} {query} {typing}");
+                    let rows = |f: &Frame| {
+                        check(f, &what);
+                        let names = (0..7).filter_map(|i| f.target(CARD + i));
+                        let names: Vec<_> = names.map(|t| t.name.clone()).collect();
+                        assert_eq!(names.len(), files + usize::from(row), "{what}");
+                        let last = names.last().is_some_and(|name| name == BELOW);
+                        assert_eq!(last, row, "{what}");
+                        assert!(f.target(MORE + files).is_none(), "{what}");
+                    };
+                    let f = frame(&s, w, h);
+                    rows(&f);
+                    // Without the row there is a button, as soon as it has a text.
+                    let button = !row && !query.is_empty();
+                    assert_eq!(f.target(DEEPER).is_some(), button, "{what}");
+                    if typing && f.islands.iter().all(|i| i.key != Key::Toast) {
+                        // It is above the keyboard of Windows too.
+                        let last = f.target(CARD + s.items() - 1).unwrap();
+                        assert!(last.area.bottom() <= h / 2, "{what}");
+                    }
+                    if typing {
+                        s.show_keyboard();
+                        rows(&frame(&s, w, h));
+                    }
+                }
+                s.write(false);
+            }
+        }
+        s.pad = Pad::Ready;
+        let mut says = |query: &str| {
+            s.files.filter(query, 0);
+            let keys = hints(&s).into_iter();
+            keys.filter(|k| matches!(k.0, "A" | "B" | "X"))
+                .map(|k| k.1)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(says("costa"), ["Acciones", "Borrar", "Subcarpetas"]);
+        assert_eq!(says("xxx"), ["Subcarpetas", "Borrar"]);
+        s.files.list.entries.retain(|e| !e.directory);
+        s.files.filter("xxx", 0);
+        assert!(s.deeper_row().is_none() && s.items() == 0);
+        assert!(hints(&s).contains(&("X", "Borrar")));
+    }
+
+    #[test]
+    fn what_was_found_says_where_it_is_and_takes_no_changes() {
+        use crate::files::{Listing, Operation};
+        let mut s = documents_with_a_copy();
+        s.copy = None;
+        s.work.transfer = Some(Operation::Copy(s.files.item(4).unwrap()));
+        let long = ["Fotos de la costa"; 12].join(" ");
+        let mut folder = Listing::sample_documents_with_photo(&long)
+            .entries
+            .remove(2);
+        folder.directory = true;
+        s.files.finish(
+            Some(Listing {
+                entries: vec![folder],
+                partial: false,
+            }),
+            None,
+        );
+        assert!(s.files.enter(0));
+        s.files.finish(Some(Listing::sample_documents()), None);
+        assert!(s.paste_here().is_some());
+        s.files.filter("costa", 0);
+        assert!(s.files.search(0));
+        let partial = |mut list: Listing| {
+            list.partial = true;
+            list
+        };
+        for list in [
+            None,
+            Some(Listing::sample_found()),
+            Some(partial(Listing::sample_found())),
+            Some(Listing::default()),
+            Some(partial(Listing::default())),
+        ] {
+            if list.is_some() {
+                s.files.finish(list, None);
+            }
+            assert!(s.paste_here().is_none() && s.paste_in_empty_folder().is_none());
+            let count = s.files.count();
+            for (w, h) in SCREENS {
+                for pad in [Pad::Ready, Pad::Missing] {
+                    s.pad = pad;
+                    let f = frame(&s, w, h);
+                    check(&f, "found");
+                    assert_eq!(f.target(HEADER_BACK).unwrap().name, "Volver");
+                    assert!(f.target(DEEPER).is_none() && f.target(PASTE_HERE).is_none());
+                    assert!(f.target(CARD + count).is_none());
+                    assert_eq!(f.target(FIND).is_some(), count > 0);
+                    if count > 0 {
+                        assert_eq!(f.target(FIND).unwrap().name, "Filtrar los resultados");
+                        // The whole name, however much of it fits.
+                        let name = |i| f.target(CARD + i).unwrap().name.clone();
+                        assert_eq!(name(0), "Costa norte, Viajes");
+                        assert_eq!(name(1), format!("Costa norte.jpg, {long}"));
+                        assert!(f.target(EXTRA).unwrap().name.contains("búsqueda"));
+                    }
+                }
+            }
+        }
+        // From the other tab it is still known by its text.
+        s.file_tabs.switch(&mut s.files, 0).unwrap();
+        let f = frame(&s, 1280, 800);
+        assert!(f.target(FILE_TAB).unwrap().name.ends_with("«costa»"));
+        assert_eq!(s.file_tabs.other_is_search(), Some(true));
     }
 
     fn choosing() -> State {

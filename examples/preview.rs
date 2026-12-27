@@ -830,6 +830,41 @@ mod mac {
         show("keyboard-contrast", &s);
         s.palette = None;
         s.write(false);
+        {
+            use legion_panel::files::Listing;
+            let both = |name: &str, s: &State| {
+                show(name, s);
+                save(&format!("{name}-portrait"), &panel_still(s, (800, 1280)));
+            };
+            let find = |s: &mut State, text: &str| {
+                s.nav.select(0);
+                s.files.filter(text, 0);
+            };
+            let copy = s.copy.take();
+            find(&mut s, "factura");
+            both("nothing-here", &s);
+            s.show_keyboard();
+            both("nothing-typing", &s);
+            s.write(false);
+            find(&mut s, "costa");
+            both("deeper", &s);
+            assert!(s.files.search(0));
+            both("searching", &s);
+            s.files.finish(Some(Listing::sample_found()), None);
+            both("found", &s);
+            s.work.menu = s.file_actions(Some(3));
+            s.nav.push(Page::Actions);
+            both("found-actions", &s);
+            s.nav.back();
+            s.work = Default::default();
+            s.files.list.partial = true;
+            show("found-partial", &s);
+            s.files.finish(Some(Listing::default()), None);
+            show("found-nothing", &s);
+            s.files.up();
+            s.files.finish(Some(Listing::sample_documents()), None);
+            s.copy = copy;
+        }
         s.nav.push(Page::Name);
         s.show_keyboard();
         let board = s.board.as_mut().unwrap();

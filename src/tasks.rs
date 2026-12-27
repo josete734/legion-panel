@@ -19,6 +19,8 @@ pub enum Command {
     Sort,
     Open,
     OpenWith,
+    /// To the folder of something that was found.
+    Locate,
     Reveal,
     Inspect,
     Info,
@@ -58,6 +60,7 @@ impl Command {
             OpenWith => ("Abrir con…", icons::APP_WINDOW),
             Inspect => ("Vista previa", icons::EYE),
             Info => ("Información", icons::INFO),
+            Locate => ("Ir a su carpeta", icons::FOLDER),
             Reveal => ("Localizar en el Explorador", icons::SEARCH),
             ShowFolder => (
                 "Ver carpeta en el Explorador",
@@ -185,12 +188,19 @@ impl Menu {
                 if item.can_open_with() {
                     entries.push(OpenWith);
                 }
-                entries.push(Reveal);
                 b.at(i)?.size()
             };
+            if b.is_search() {
+                entries.push(Locate);
+            }
+            if !item.is_dir() {
+                entries.push(Reveal);
+            }
             entries.push(Copy);
             entries.push(if item.previewable() { Inspect } else { Info });
-            entries.push(Select);
+            if !b.is_search() {
+                entries.push(Select);
+            }
             if !b.read_only() {
                 entries.extend([Move, Rename]);
                 if !pending && !b.list.partial && item.duplicate_name(1).is_some() {
@@ -202,7 +212,7 @@ impl Menu {
             }
             (Target::Entry(item, i), title, note)
         } else {
-            if !b.list.entries.is_empty() {
+            if !b.list.entries.is_empty() && !b.is_search() {
                 entries.push(Select);
             }
             (Target::Directory, b.title(), b.subtitle())
@@ -708,6 +718,36 @@ mod tests {
             ..Tasks::default()
         };
         assert_eq!(tasks.transfer_label().unwrap(), "Copiar · 6 elementos");
+    }
+
+    #[test]
+    fn what_was_found_is_used_there_and_changed_in_its_folder() {
+        use crate::files::Listing;
+        use Command::*;
+        let mut b = Browser::default();
+        b.enter(1);
+        b.finish(Some(Listing::sample_documents()), None);
+        b.filter("costa", 0);
+        assert!(b.search(0));
+        assert!(Menu::files(&b, None, false).is_none());
+        b.finish(Some(Listing::sample_found()), None);
+        // With something to paste it is the same: this is not a folder.
+        for pending in [false, true] {
+            let wait = if pending { &[CancelTransfer][..] } else { &[] };
+            let menu = |at| Menu::files(&b, at, pending).unwrap();
+            let with = |rest: &[Command]| [wait, rest].concat();
+            assert_eq!(menu(Some(0)).entries, with(&[Locate, Copy, Info, Sort]));
+            assert_eq!(
+                menu(Some(2)).entries,
+                with(&[Open, OpenWith, Locate, Reveal, Copy, Inspect, Sort])
+            );
+            assert_eq!(menu(None).entries, with(&[Sort, Refresh, ShowFolder]));
+        }
+        let menu = Menu::files(&b, None, false).unwrap();
+        assert_eq!(
+            (menu.title.as_str(), menu.note.as_str()),
+            ("«costa»", "6 resultados")
+        );
     }
 
     #[test]
