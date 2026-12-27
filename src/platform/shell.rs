@@ -2115,6 +2115,9 @@ impl Shell {
                 self.exit = true;
             }
             Request::Open(item, _) | Request::OpenWith(item) => {
+                if game && !self.s.rehearsal && self.copy_holds_exit() {
+                    return;
+                }
                 self.cancel_jobs();
                 if item.open(choose, || self.may_write()) {
                     self.hide();
@@ -2794,7 +2797,7 @@ impl Shell {
             return;
         }
         if page == Page::Game && i == 1 && !self.guard.can_start_game(now()) {
-            self.tell("Confirma de nuevo para salir y abrir el juego.");
+            self.tell("Confirma de nuevo para abrir el juego.");
             return;
         }
         self.s.nav.select(i);
