@@ -1033,6 +1033,16 @@ impl Item {
             .name
             .to_str()
             .filter(|n| valid_name(n))
+    /// Whether that folder is this one or is inside it. Asked first: Windows
+    /// does not let go of what holds an open folder, and would only say that.
+    fn holds(&self, folder: &FolderGuard) -> bool {
+        self.is_dir()
+            && self
+                .parent
+                .locked()
+                .is_ok_and(|parent| folder.path.starts_with(parent.path.join(&self.entry.name)))
+    }
+
             .ok_or(INVALID)?;
         let path = parent.path.join(name);
         let file = os::source(&path, moving).map_err(error)?;
@@ -1249,17 +1259,15 @@ impl Location {
                             .extension()
                             .unwrap_or_default()
                             .eq_ignore_ascii_case(target.extension().unwrap_or_default())
+                if item.holds(&dest) {
+                    return Err(NESTED_MOVE);
+                }
                     {
                         return Err("Conserva la extensión original del archivo.");
                     }
                 }
-                if item.is_dir() {
-                    if depth_limit {
-                        return Err(TOO_DEEP);
-                    }
-                    if dest.path.starts_with(&source) {
-                        return Err(NESTED_MOVE);
-                    }
+                if item.is_dir() && depth_limit {
+                    return Err(TOO_DEEP);
                 }
                 let mut entry = item.entry.clone();
                 entry.name = name.as_str().into();
@@ -1361,10 +1369,10 @@ impl Location {
         }
         if item.is_dir() {
             if self.stack.len() >= super::DEPTH {
+        if item.holds(&dest) {
+            return Err(if copying { NESTED } else { NESTED_MOVE });
+        }
                 return Err(TOO_DEEP);
-            }
-            if dest.path.starts_with(&source) {
-                return Err(if copying { NESTED } else { NESTED_MOVE });
             }
             if copying {
                 let mut remaining = super::LIMIT;
