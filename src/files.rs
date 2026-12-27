@@ -545,6 +545,13 @@ impl Browser {
                 .unwrap_or(i.min(self.list.entries.len().saturating_sub(1)))
         })
     }
+    /// What takes the place of a row that is about to go: the next one on
+    /// screen, or the previous one at the end.
+    pub fn beside(&self, at: usize) -> Option<String> {
+        self.at(at + 1)
+            .or_else(|| self.at(at.checked_sub(1)?))
+            .map(Entry::label)
+    }
     /// The file name always comes from a directory entry, never from display text.
     pub fn selection(&self, index: Option<usize>) -> Option<Selection> {
         if self.home() || self.is_drive_list() || self.loading || self.failed {
@@ -1408,6 +1415,20 @@ mod tests {
         assert_eq!(b.cycle_sort(0), 0);
         assert_eq!(b.count(), 0);
         assert!(b.at(0).is_none());
+    }
+
+    #[test]
+    fn the_neighbour_of_a_row_is_the_one_on_screen() {
+        let mut b = Browser::default();
+        b.enter(0);
+        b.finish(Some(sortable()), None);
+        assert_eq!(b.beside(0).as_deref(), Some("B"));
+        assert_eq!(b.beside(4).as_deref(), Some("notes.txt"));
+        b.filter("o", 0);
+        assert_eq!(b.beside(0).as_deref(), Some("notes.txt"));
+        assert_eq!(b.beside(2).as_deref(), Some("notes.txt"));
+        b.filter("txt", 0);
+        assert_eq!(b.beside(0), None);
     }
 
     #[test]

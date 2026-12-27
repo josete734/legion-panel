@@ -1207,17 +1207,29 @@ impl Shell {
                 Some(Request::Change(Operation::Copy(_))) => (true, "Copia completada."),
                 Some(Request::Change(Operation::Duplicate(..))) => (false, "Duplicado creado."),
                 Some(Request::Change(Operation::Move(_))) => (true, "Elemento movido."),
+                Some(Request::Change(Operation::Trash(_))) => {
+                    (false, "En la Papelera. Puedes deshacerlo desde Acciones.")
+                }
                 Some(Request::Change(Operation::Rename(..))) => (false, "Nombre cambiado."),
                 Some(Request::Change(Operation::Undo(_))) => (false, "Cambio deshecho."),
                 Some(Request::Change(Operation::CreateText(_))) => (false, "Documento creado."),
                 Some(Request::Change(Operation::CreateFolder(_))) => (false, "Carpeta creada."),
                 _ => (false, "Cambios guardados."),
             };
+            let deleted = matches!(
+                self.s.work.request,
+                Some(Request::Change(Operation::Trash(_)))
+            );
             let timeout = match self.s.work.request.as_ref().and_then(Request::copy_source) {
                 Some(item) if item.is_dir() => {
                     "Comprueba si quedó una «Copia incompleta» en el destino."
                 }
+                _ if deleted => "Comprueba la Papelera antes de volver a intentarlo.",
                 _ => "Comprueba el destino antes de volver a intentarlo.",
+            };
+            let beside = match self.s.work.menu.as_ref().map(|menu| &menu.target) {
+                Some(&Subject::Entry(_, at)) if deleted => self.s.files.beside(at),
+                _ => None,
             };
             self.leave_actions();
             match result {
@@ -1227,7 +1239,7 @@ impl Shell {
                         self.s.work.transfer = None;
                     }
                     self.tell(saved);
-                    self.read_folder(Some((name, 0)));
+                    self.read_folder(Some((beside.unwrap_or(name), 0)));
                 }
                 other => {
                     self.tell(other.and_then(Result::err).unwrap_or(timeout));
@@ -1555,6 +1567,9 @@ impl Shell {
                     self.tell("No hay un nombre libre para la copia. Revisa la carpeta.");
                 }
             }
+            (Task::Trash, Subject::Entry(item, _)) => {
+                self.prepare(Request::Change(Operation::Trash(item)))
+            }
             (Task::Copy | Task::Move, Subject::Entry(item, _)) => {
                 self.leave_actions();
                 self.s.work.transfer = Some(if cmd == Task::Copy {
@@ -1634,7 +1649,9 @@ impl Shell {
             Request::Close(w) => self.manage_window(Task::Close, &w),
             Request::Change(operation) => {
                 let location = self.s.files.location.clone();
-                let limit = if operation.copy_source().is_some() {
+                let copying = operation.copy_source().is_some();
+                // The shell measures a whole folder before recycling it.
+                let limit = if copying || matches!(operation, Operation::Trash(_)) {
                     Deadline::COPY_MS
                 } else {
                     Deadline::TIMEOUT_MS
@@ -1645,7 +1662,7 @@ impl Shell {
                     location.change_with_progress(operation, permit, &worker)
                 });
                 self.s.work.busy = self.change.is_some();
-                if self.s.work.busy && limit == Deadline::COPY_MS {
+                if self.s.work.busy && copying {
                     self.progress = Some(progress);
                     self.s.work.copying = Some(CopyStage::Preparing);
                     self.s.nav.select(0);
@@ -2662,6 +2679,8 @@ impl Shell {
             {
                 (Task::Rename, at)
             }
+            // Without a menu entry, on a drive for example, nothing happens.
+            (false, false, VK_DELETE) => (Task::Trash, at),
             _ => return false,
         };
         if !self.permitted() {

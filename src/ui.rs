@@ -2219,7 +2219,7 @@ impl<'a> Pen<'a> {
             .map(|cmd| {
                 let (label, glyph) = cmd.label();
                 let color = match cmd {
-                    Task::Close => self.p.red,
+                    Task::Close | Task::Trash => self.p.red,
                     Task::Paste
                     | Task::NewFolder
                     | Task::NewText
@@ -5024,6 +5024,32 @@ pub(crate) mod tests {
             let f = frame(&s, w, h);
             check(&f, "duplicate progress");
             assert!(f.target(CARD).unwrap().name.contains("Cancelar copia"));
+        }
+    }
+
+    #[test]
+    fn the_bin_asks_first_and_starts_on_cancel() {
+        use crate::{
+            files::{Listing, Operation},
+            tasks::Request,
+        };
+        let mut s = state(Page::Files, 0);
+        assert!(s.files.enter(1));
+        s.files.finish(Some(Listing::sample_documents()), None);
+        for (at, contents) in [(0, true), (4, false)] {
+            let item = s.files.item(at).unwrap();
+            s.work.request = Some(Request::Change(Operation::Trash(item)));
+            s.nav.push(Page::Confirm);
+            for (w, h) in SCREENS {
+                let f = frame(&s, w, h);
+                check(&f, "bin confirmation");
+                let name = |at| &f.target(CARD + at).unwrap().name;
+                assert!(name(s.nav.selected()).starts_with("Cancelar · "));
+                assert!(name(1).starts_with("Enviar · "));
+                assert!(name(1).contains(&s.files.at(at).unwrap().label()));
+                assert_eq!(name(1).contains("todo su contenido"), contents);
+            }
+            s.nav.back();
         }
     }
 

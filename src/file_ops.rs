@@ -153,6 +153,7 @@ pub enum Operation {
     Copy(Item),
     Duplicate(Item, u16),
     Move(Item),
+    Trash(Item),
 }
 
 impl Operation {
@@ -239,6 +240,8 @@ pub struct Undo {
     stamp: Stamp,
     from_id: Identity,
     to_id: Identity,
+    /// Where the Recycle Bin keeps the item. Only for a deletion.
+    bin: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -260,7 +263,7 @@ impl Undo {
     }
 
     pub fn description(&self) -> (String, String) {
-        let to = if self.from_id == self.to_id {
+        let to = if self.bin.is_none() && self.from_id == self.to_id {
             format!("Nombre anterior · {}", self.old_name)
         } else {
             format!("Devolver a · {}", self.previous.trail())
@@ -271,6 +274,25 @@ impl Undo {
     fn perform(self, location: &Location, permitted: &dyn Fn() -> bool) -> CopyResult<Change> {
         if !self.applies_to(location) || self.previous.read_only() || !valid_name(&self.old_name) {
             return Err(STALE);
+        }
+        if let Some(bin) = &self.bin {
+            let dest = self.previous.locked()?;
+            if dest.identity()? != self.from_id {
+                return Err(STALE);
+            }
+            let target = dest.path.join(&self.old_name);
+            available(&target)?;
+            if available(bin).is_ok() {
+                return Err(EMPTIED);
+            }
+            if !permitted() {
+                return Err(CANCELLED);
+            }
+            restore(bin, &self.stamp, &target)?;
+            return Ok(Change {
+                name: self.old_name,
+                undo: None,
+            });
         }
         let (source, path, file) = self.current.locked(true)?;
         let dest = self.previous.locked()?;
@@ -507,6 +529,41 @@ impl Item {
         }
     }
 
+    /// A name that `locked` accepts. The others are only listed.
+    pub(crate) fn removable(&self) -> bool {
+        self.entry.name.to_str().is_some_and(valid_name)
+    }
+
+    /// Never deletes for good. What the bin cannot hold stays where it is.
+    fn recycle(self, folder: &FolderGuard, permitted: &dyn Fn() -> bool) -> CopyResult<Change> {
+        let _quiet = super::media::Quiet::begin().ok_or(STALE)?;
+        let (parent, path, file) = self.locked(true)?;
+        let id = parent.identity()?;
+        if id != folder.identity()? {
+            return Err(STALE);
+        }
+        let stamp = Stamp::read(&file)?;
+        // The shell needs to open it itself, to move it.
+        drop(file);
+        if !permitted() {
+            return Err(CANCELLED);
+        }
+        let bin = recycle(&path, &stamp)?;
+        let name = self.label();
+        Ok(Change {
+            name: name.clone(),
+            undo: Some(Box::new(Undo {
+                previous: self.parent.clone(),
+                current: self,
+                old_name: name,
+                stamp,
+                from_id: id,
+                to_id: id,
+                bin: Some(bin),
+            })),
+        })
+    }
+
     fn locked(&self, moving: bool) -> Result<(FolderGuard, PathBuf, fs::File), &'static str> {
         if moving && self.parent.read_only() {
             return Err(READ_ONLY);
@@ -544,11 +601,18 @@ const TOO_MANY: &str = "Más de 2048 elementos. Copia por partes.";
 const OMITTED: &str = "Hay elementos ocultos, enlaces o nombres no admitidos.";
 const NESTED: &str = "No puedes copiar una carpeta dentro de sí misma.";
 const INCOMPLETE: &str = "Copia sin terminar. Revisa «Copia incompleta» en el destino.";
+const EMPTIED: &str = "Ya no está en la Papelera.";
+#[cfg(windows)]
+const UNFIT: &str = "No cabe en la Papelera o está desactivada. No se borró.";
+#[cfg(windows)]
+const UNCONFIRMED: &str = "No se pudo confirmar. Comprueba la carpeta y la Papelera.";
 
 fn error(e: io::Error) -> &'static str {
     match e.kind() {
         io::ErrorKind::AlreadyExists => CONFLICT,
-        io::ErrorKind::PermissionDenied => "Acceso denegado. Comprueba los permisos.",
+        io::ErrorKind::PermissionDenied => {
+            "Acceso denegado. Comprueba los permisos o si está en uso."
+        }
         io::ErrorKind::NotFound => STALE,
         io::ErrorKind::StorageFull => "No hay espacio suficiente.",
         io::ErrorKind::CrossesDevices => VOLUME,
@@ -628,13 +692,20 @@ impl Location {
             return ticket.perform(self, permitted);
         }
         if self.read_only()
-            || matches!(&op, Operation::Move(item) | Operation::Rename(item, _) if item.parent.read_only())
+            || matches!(
+                &op,
+                Operation::Move(item) | Operation::Rename(item, _) | Operation::Trash(item)
+                    if item.parent.read_only()
+            )
         {
             return Err(READ_ONLY);
         }
         let dest = self.locked()?;
+        if let Operation::Trash(item) = op {
+            return item.recycle(&dest, permitted);
+        }
         let name = match &op {
-            Operation::Undo(_) => unreachable!(),
+            Operation::Undo(_) | Operation::Trash(_) => unreachable!(),
             Operation::CreateFolder(s) | Operation::CreateText(s) | Operation::Rename(_, s) => {
                 s.clone()
             }
@@ -649,7 +720,7 @@ impl Location {
         let mut undo = None;
         let depth_limit = self.stack.len() >= super::DEPTH;
         match op {
-            Operation::Undo(_) => unreachable!(),
+            Operation::Undo(_) | Operation::Trash(_) => unreachable!(),
             Operation::CreateText(_) => {
                 if !target
                     .extension()
@@ -737,6 +808,7 @@ impl Location {
                     stamp: Stamp::read(&file)?,
                     from_id: parent.identity()?,
                     to_id: dest.identity()?,
+                    bin: None,
                 };
                 if !permitted() {
                     return Err(CANCELLED);
@@ -1144,6 +1216,192 @@ mod os {
     }
 }
 
+/// The shell does both moves. It knows the bin of each volume, its limits and
+/// its records, and gives the item the permissions of the folder it goes to.
+#[cfg(windows)]
+mod bin {
+    use super::*;
+    use std::os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle};
+    use windows::{
+        Win32::{
+            System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
+            UI::Shell::*,
+        },
+        core::{HRESULT, PCWSTR, Result as Shell},
+    };
+    use windows_sys::Win32::Storage::FileSystem::*;
+
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // SAFETY: built only after CoInitializeEx succeeded on this thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    /// Runs `step` with the transfer of the folder that holds the object, and
+    /// returns a handle that keeps pointing at that object wherever it went.
+    fn transfer(
+        path: &Path,
+        expected: &Stamp,
+        step: impl FnOnce(&ITransferSource, &IShellItem) -> Shell<IShellItem>,
+    ) -> CopyResult<(fs::File, Shell<()>)> {
+        // Asking only for the attributes does not get in the way of the shell.
+        let object = fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .map_err(error)?;
+        if Stamp::read(&object)? != *expected {
+            return Err(STALE);
+        }
+        let name = os::wide(path);
+        // SAFETY: the path is NUL-terminated and outlives the call, and every
+        // interface is released before the apartment of this thread.
+        let done = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+            .ok()
+            .map(|()| Apartment)
+            .and_then(|_apartment| unsafe {
+                let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None)?;
+                let source: ITransferSource =
+                    item.GetParent()?.BindToHandler(None, &BHID_Transfer)?;
+                step(&source, &item).map(drop)
+            });
+        Ok((object, done))
+    }
+
+    /// `RecycleItem` never deletes. `IFileOperation` would do it with whatever
+    /// does not fit in the bin, and no option of it turns that into an error.
+    pub fn recycle(path: &Path, expected: &Stamp) -> CopyResult<PathBuf> {
+        // SAFETY: fixed identifiers and live interfaces.
+        let (object, sent) = transfer(path, expected, |source, item| unsafe {
+            let bin: IShellItem =
+                SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, None)?;
+            source.RecycleItem(item, &bin, TSF_NORMAL.0 as u32)
+        })?;
+        // Report where the object is, not what the call says it did.
+        match place(&object) {
+            Some(now) if inside(&now) => Ok(now),
+            _ => Err(sent.err().map_or(UNCONFIRMED, |e| reason(e.code()))),
+        }
+    }
+
+    /// Fails if the name is taken. It never replaces or merges anything.
+    pub fn restore(path: &Path, expected: &Stamp, target: &Path) -> CopyResult<()> {
+        let folder = os::wide(target.parent().ok_or(INVALID)?);
+        let name = os::wide(Path::new(target.file_name().ok_or(INVALID)?));
+        // SAFETY: both strings are NUL-terminated and outlive the call.
+        let (_object, sent) = transfer(path, expected, |source, item| unsafe {
+            let folder: IShellItem = SHCreateItemFromParsingName(PCWSTR(folder.as_ptr()), None)?;
+            source.MoveItem(
+                item,
+                &folder,
+                PCWSTR(name.as_ptr()),
+                TSF_FAIL_EXIST.0 as u32,
+            )
+        })?;
+        match os::source(target, false).map(|file| Stamp::read(&file)) {
+            Ok(Ok(now)) if now == *expected => (),
+            _ => return Err(sent.err().map_or(UNCONFIRMED, |e| reason(e.code()))),
+        }
+        // The shell leaves behind what it wrote down about the item, in a file
+        // called $I like the $R that is gone. Failing to remove it is harmless.
+        if let Some(name) = path.file_name().and_then(|name| name.to_str())
+            && let Some(id) = name.strip_prefix("$R")
+        {
+            let _ = fs::remove_file(path.with_file_name(format!("$I{id}")));
+        }
+        Ok(())
+    }
+
+    fn reason(code: HRESULT) -> &'static str {
+        // An ordinary Windows error in the clothes of a COM one.
+        if code.0 as u32 >> 16 == 0x8007 {
+            return error(io::Error::from_raw_os_error(code.0 & 0xffff));
+        }
+        match code {
+            COPYENGINE_E_RECYCLE_UNKNOWN_ERROR
+            | COPYENGINE_E_RECYCLE_FORCE_NUKE
+            | COPYENGINE_E_RECYCLE_SIZE_TOO_BIG
+            | COPYENGINE_E_RECYCLE_PATH_TOO_LONG
+            | COPYENGINE_E_RECYCLE_BIN_NOT_FOUND => UNFIT,
+            COPYENGINE_E_ALREADY_EXISTS_NORMAL
+            | COPYENGINE_E_ALREADY_EXISTS_READONLY
+            | COPYENGINE_E_ALREADY_EXISTS_SYSTEM
+            | COPYENGINE_E_ALREADY_EXISTS_FOLDER
+            | COPYENGINE_E_FILE_IS_FLD_DEST
+            | COPYENGINE_E_FLD_IS_FILE_DEST => CONFLICT,
+            COPYENGINE_E_ACCESS_DENIED_SRC
+            | COPYENGINE_E_ACCESS_DENIED_DEST
+            | COPYENGINE_E_REQUIRES_ELEVATION => error(io::ErrorKind::PermissionDenied.into()),
+            _ => error(io::ErrorKind::Other.into()),
+        }
+    }
+
+    fn place(file: &fs::File) -> Option<PathBuf> {
+        let mut buf = vec![0u16; 1 << 15];
+        // SAFETY: the handle and the buffer with its length live across the call.
+        let len = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+            )
+        } as usize;
+        // The shell does not take the prefix of a verbatim path.
+        let path = buf.get(..len)?.strip_prefix(&[92, 92, 63, 92])?;
+        Some(std::ffi::OsString::from_wide(path).into())
+    }
+
+    fn inside(path: &Path) -> bool {
+        path.components()
+            .any(|part| part.as_os_str().eq_ignore_ascii_case("$Recycle.Bin"))
+    }
+}
+
+/// A pretend bin. No test reaches the one of the user unless it asks for it.
+#[cfg(any(test, not(windows)))]
+mod pretend {
+    use super::*;
+
+    pub fn recycle(path: &Path, expected: &Stamp) -> CopyResult<PathBuf> {
+        #[cfg(windows)]
+        if tests::REAL_BIN.get() {
+            return bin::recycle(path, expected);
+        }
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let bin =
+            std::env::temp_dir().join(format!("legion-panel-bin-{}-{id}", std::process::id()));
+        relocate(path, expected, &bin)?;
+        Ok(bin)
+    }
+
+    pub fn restore(path: &Path, expected: &Stamp, target: &Path) -> CopyResult<()> {
+        #[cfg(windows)]
+        if tests::REAL_BIN.get() {
+            return bin::restore(path, expected, target);
+        }
+        relocate(path, expected, target)
+    }
+
+    fn relocate(path: &Path, expected: &Stamp, target: &Path) -> CopyResult<()> {
+        let file = os::source(path, true).map_err(error)?;
+        if Stamp::read(&file)? != *expected {
+            return Err(STALE);
+        }
+        os::rename(&file, path, target).map_err(error)
+    }
+}
+
+#[cfg(all(windows, not(test)))]
+use bin::{recycle, restore};
+#[cfg(any(test, not(windows)))]
+use pretend::{recycle, restore};
+
 // Portable test host. The GUI is only built for Windows.
 #[cfg(not(windows))]
 mod os {
@@ -1312,6 +1570,194 @@ mod tests {
         b.finish(Some(listing), None);
     }
 
+    fn stamp(path: &Path) -> Stamp {
+        Stamp::read(&os::source(path, false).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_deleted_item_waits_in_the_bin_and_comes_back_as_the_same_object() {
+        let (dir, _, other) = folder_pair();
+        fs::write(dir.0.join("A/notes.txt"), b"keep").unwrap();
+        fs::write(dir.0.join("list.txt"), b"one").unwrap();
+        let b = dir.browser();
+        for (at, name) in [(0, "A"), (2, "list.txt")] {
+            let path = dir.0.join(name);
+            let before = stamp(&path);
+            let op = Operation::Trash(b.item(at).unwrap());
+            // The last word is asked for right before touching anything.
+            let asked = Cell::new(0);
+            let once = || asked.replace(asked.get() + 1) == 0;
+            assert_eq!(b.location.apply(op.clone(), &once), Err(CANCELLED));
+            assert_eq!(asked.get(), 2);
+            assert!(path.exists());
+            let done = b.location.change(op, &|| true).unwrap();
+            assert_eq!(done.name, name);
+            assert!(!path.exists());
+            let ticket = done.undo.unwrap();
+            let bin = ticket.bin.clone().unwrap();
+            assert_eq!(stamp(&bin), before);
+            assert!(ticket.applies_to(&b.location) && !ticket.applies_to(&other));
+            let (label, detail) = ticket.description();
+            assert_eq!(label, name);
+            assert_eq!(detail, format!("Devolver a · {}", b.location.trail()));
+            let back = b
+                .location
+                .change(Operation::Undo(ticket), &|| true)
+                .unwrap();
+            assert_eq!(back.name, name);
+            assert!(back.undo.is_none() && !bin.exists());
+            assert_eq!(stamp(&path), before);
+        }
+        assert_eq!(fs::read(dir.0.join("A/notes.txt")).unwrap(), b"keep");
+        assert_eq!(fs::read(dir.0.join("list.txt")).unwrap(), b"one");
+    }
+
+    #[test]
+    fn undoing_a_deletion_never_replaces_or_mistakes_a_file() {
+        let dir = Fixture::new();
+        let path = dir.0.join("list.txt");
+        fs::write(&path, b"one").unwrap();
+        let b = dir.browser();
+        let deleted = b
+            .location
+            .change(Operation::Trash(b.item(0).unwrap()), &|| true);
+        let ticket = deleted.unwrap().undo.unwrap();
+        let bin = ticket.bin.clone().unwrap();
+        let undo = || b.location.apply(Operation::Undo(ticket.clone()), &|| true);
+        fs::write(&path, b"two").unwrap();
+        assert_eq!(undo(), Err(CONFLICT));
+        assert_eq!(fs::read(&path).unwrap(), b"two");
+        assert_eq!(fs::read(&bin).unwrap(), b"one");
+        fs::remove_file(&path).unwrap();
+        // Emptied, and then another file under the very same name.
+        let aside = bin.with_extension("aside");
+        fs::rename(&bin, &aside).unwrap();
+        assert_eq!(undo(), Err(EMPTIED));
+        fs::write(&bin, b"one").unwrap();
+        assert_eq!(undo(), Err(STALE));
+        assert!(!path.exists());
+        fs::remove_file(&bin).unwrap();
+        fs::rename(&aside, &bin).unwrap();
+        assert_eq!(undo().unwrap(), "list.txt");
+        assert_eq!(fs::read(&path).unwrap(), b"one");
+    }
+
+    #[test]
+    fn a_deletion_is_bound_to_the_item_and_the_folder_on_screen() {
+        let (dir, _, other) = folder_pair();
+        let path = dir.0.join("list.txt");
+        fs::write(&path, b"one").unwrap();
+        let b = dir.browser();
+        let op = Operation::Trash(b.item(2).unwrap());
+        assert_eq!(other.apply(op.clone(), &|| true), Err(STALE));
+        fs::write(&path, b"longer").unwrap();
+        assert_eq!(b.location.apply(op, &|| true), Err(STALE));
+        assert_eq!(fs::read(&path).unwrap(), b"longer");
+    }
+
+    #[cfg(windows)]
+    thread_local!(pub(super) static REAL_BIN: Cell<bool> = const { Cell::new(false) });
+
+    /// The bin is the one of whoever runs this. It only touches its own files.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "uses the Recycle Bin of the current user"]
+    fn native_bin_returns_the_same_item_and_refuses_what_does_not_fit() {
+        use std::{os::windows::fs::MetadataExt, process::Command};
+        let run = |script: &str, path: &Path| {
+            let out = Command::new("powershell.exe")
+                .args(["-NoProfile", "-Command", script])
+                .env("LEGION_PANEL_TEST", path)
+                .output()
+                .unwrap();
+            assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        REAL_BIN.set(true);
+        let (dir, _, _) = folder_pair();
+        // Permissions that the bin does not have, for whatever is inside.
+        run(
+            "icacls $env:LEGION_PANEL_TEST /grant '*S-1-1-0:(OI)(CI)R' | Out-Null",
+            &dir.0,
+        );
+        fs::create_dir(dir.0.join("A/Dentro")).unwrap();
+        fs::write(dir.0.join("A/Dentro/nota.txt"), b"keep").unwrap();
+        fs::write(dir.0.join("Árbol ñ.txt"), b"one").unwrap();
+        let fixed = dir.0.join("Fijo.txt");
+        fs::write(&fixed, b"two").unwrap();
+        let mut rights = fs::metadata(&fixed).unwrap().permissions();
+        rights.set_readonly(true);
+        fs::set_permissions(&fixed, rights).unwrap();
+        let b = dir.browser();
+        let seen = |path: &Path| {
+            let m = fs::metadata(path).unwrap();
+            let access = run("(Get-Acl -LiteralPath $env:LEGION_PANEL_TEST).Sddl", path);
+            // Whether the shell or the file system copied them is not a difference.
+            let access = access.replace("D:AI(", "D:(");
+            (stamp(path), m.file_attributes(), m.creation_time(), access)
+        };
+        let inner = dir.0.join("A/Dentro/nota.txt");
+        let inner_before = seen(&inner);
+        // Another program is using something in the folder. All of it stays.
+        let used = fs::File::open(&inner).unwrap();
+        let op = Operation::Trash(b.item(0).unwrap());
+        let refused = b.location.apply(op, &|| true);
+        println!("in use: {refused:?}");
+        assert!(refused.is_err());
+        drop(used);
+        assert_eq!(seen(&inner), inner_before);
+        for name in ["A", "Árbol ñ.txt", "Fijo.txt"] {
+            let at = (0..b.count())
+                .find(|&i| b.item(i).unwrap().label() == name)
+                .unwrap();
+            let path = dir.0.join(name);
+            let before = seen(&path);
+            let started = std::time::Instant::now();
+            let op = Operation::Trash(b.item(at).unwrap());
+            let ticket = b.location.change(op, &|| true).unwrap().undo.unwrap();
+            let bin = ticket.bin.clone().unwrap();
+            println!("{name}: recycled in {:?}", started.elapsed());
+            assert!(!path.exists());
+            println!("before {before:?}\nin bin {:?}", seen(&bin));
+            let id = bin.file_name().unwrap().to_str().unwrap();
+            let record = bin.with_file_name(id.replacen("$R", "$I", 1));
+            assert!(record != bin && record.exists());
+            // A name taken meanwhile stops the shell itself, not only our check.
+            fs::write(&path, b"new").unwrap();
+            let taken = bin::restore(&bin, &ticket.stamp, &path);
+            assert_eq!(taken, Err(CONFLICT));
+            assert_eq!(fs::read(&path).unwrap(), b"new");
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+            let taken = bin::restore(&bin, &ticket.stamp, &path);
+            assert_eq!(taken, Err(CONFLICT));
+            assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+            fs::remove_dir(&path).unwrap();
+            let started = std::time::Instant::now();
+            b.location.apply(Operation::Undo(ticket), &|| true).unwrap();
+            println!("{name}: back in {:?}", started.elapsed());
+            println!("after  {:?}", seen(&path));
+            assert!(!bin.exists() && !record.exists());
+            assert_eq!(seen(&path), before);
+        }
+        assert_eq!(seen(&inner), inner_before);
+        assert_eq!(fs::read(&inner).unwrap(), b"keep");
+
+        let path = dir.0.join("enorme.txt");
+        fs::write(&path, []).unwrap();
+        run("fsutil sparse setflag $env:LEGION_PANEL_TEST", &path);
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(8 << 40).unwrap();
+        drop(file);
+        let b = dir.browser();
+        let at = (0..b.count())
+            .find(|&i| b.item(i).unwrap().label() == "enorme.txt")
+            .unwrap();
+        let op = Operation::Trash(b.item(at).unwrap());
+        assert_eq!(b.location.apply(op, &|| true), Err(UNFIT));
+        assert_eq!(fs::metadata(&path).unwrap().len(), 8 << 40);
+    }
+
     #[test]
     fn duplicate_preserves_extension_and_confirmation_even_after_a_conflict() {
         let dir = Fixture::new();
@@ -1463,6 +1909,10 @@ mod tests {
         assert_eq!(
             b.location
                 .apply(Operation::Rename(item.clone(), "new.jpg".into()), &|| true),
+            Err(READ_ONLY)
+        );
+        assert_eq!(
+            b.location.apply(Operation::Trash(item.clone()), &|| true),
             Err(READ_ONLY)
         );
         assert_eq!(item.locked(false).err(), Some(STALE));

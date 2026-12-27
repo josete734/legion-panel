@@ -678,6 +678,16 @@ mod mac {
             show("duplicate", &s);
             s.nav.back();
             s.work = Default::default();
+            s.work.menu = s.file_actions(Some(0));
+            s.nav.push(Page::Actions);
+            show("folder-actions", &s);
+            s.nav.back();
+            s.work.request = Some(Request::Change(Operation::Trash(s.files.item(0).unwrap())));
+            s.nav.push(Page::Confirm);
+            show("trash", &s);
+            save("trash-portrait", &panel_still(&s, (800, 1280)));
+            s.nav.back();
+            s.work = Default::default();
             let mut photos = Listing::sample_photos();
             photos
                 .entries

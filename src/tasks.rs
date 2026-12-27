@@ -28,6 +28,7 @@ pub enum Command {
     Copy,
     Duplicate,
     Move,
+    Trash,
     Paste,
     CancelTransfer,
 }
@@ -64,6 +65,7 @@ impl Command {
             Copy => ("Copiar a…", icons::LAYERS),
             Duplicate => ("Duplicar", icons::LAYERS),
             Move => ("Mover a…", icons::ARROW_RIGHT),
+            Trash => ("Enviar a la Papelera", icons::TRASH_2),
             Paste => ("Pegar aquí", icons::DOWNLOAD),
             CancelTransfer => ("Cancelar transferencia", icons::X),
         }
@@ -156,6 +158,9 @@ impl Menu {
                 entries.extend([Move, Rename]);
                 if !pending && !b.list.partial && item.duplicate_name(1).is_some() {
                     entries.push(Duplicate);
+                }
+                if item.removable() {
+                    entries.push(Trash);
                 }
             }
             (Target::Entry(item, i), title, note)
@@ -254,6 +259,19 @@ impl Request {
                 item.label(),
                 format!("Destino · {destination}"),
                 "Mover",
+            ),
+            Self::Change(Operation::Trash(item)) => (
+                "Enviar a la Papelera",
+                item.label(),
+                format!(
+                    "{}Puedes deshacerlo desde Acciones.",
+                    if item.is_dir() {
+                        "Irá con todo su contenido. "
+                    } else {
+                        ""
+                    }
+                ),
+                "Enviar",
             ),
             Self::Change(Operation::Rename(item, name)) => (
                 "Cambiar nombre",
@@ -476,6 +494,35 @@ mod tests {
         assert_eq!(name, "Descargas");
         assert!(detail.contains("contenido") && detail.ends_with("Documentos / Fotos"));
         assert_eq!(action, "Copiar");
+    }
+    #[test]
+    fn the_bin_is_offered_for_an_item_and_says_what_goes_with_it() {
+        use crate::files::Listing;
+        let mut b = Browser::default();
+        b.enter(1);
+        let listing = Listing::sample_documents_with_photo(".oculta.jpg");
+        b.finish(Some(listing), None);
+        assert!(
+            !Menu::files(&b, None, false)
+                .unwrap()
+                .entries
+                .contains(&Command::Trash)
+        );
+        for (at, offered) in [(0, true), (2, false), (4, true)] {
+            for pending in [false, true] {
+                let menu = Menu::files(&b, Some(at), pending).unwrap();
+                assert_eq!(menu.entries.contains(&Command::Trash), offered);
+            }
+        }
+        for (at, folder) in [(0, true), (4, false)] {
+            let request = Request::Change(Operation::Trash(b.item(at).unwrap()));
+            assert!(request.copy_source().is_none() && request.transfer_source().is_none());
+            let (title, name, detail, verb) = request.detail("Documentos");
+            assert_eq!((title, verb), ("Enviar a la Papelera", "Enviar"));
+            assert_eq!(name, b.at(at).unwrap().label());
+            assert_eq!(detail.contains("todo su contenido"), folder);
+            assert!(detail.ends_with("Puedes deshacerlo desde Acciones."));
+        }
     }
     #[test]
     fn no_actions_when_a_directory_is_unavailable() {

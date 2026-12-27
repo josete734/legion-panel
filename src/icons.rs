@@ -84,3 +84,4 @@ pub const STAR_FILL: char = '\u{E050}';
 pub const GAMEPAD: char = '\u{E051}';
 pub const MUSIC_NOTES: char = '\u{E052}';
 pub const SPEAKER_HIGH: char = '\u{E053}';
+pub const TRASH_2: char = '\u{E054}';
