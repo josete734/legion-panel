@@ -33,6 +33,7 @@ const INVOKE: u32 = WM_APP + 10;
 const CLICK: u32 = WM_APP + 11;
 const DISMISS: u32 = WM_APP + 12;
 const RESIZE: u32 = WM_APP + 13;
+const RECONNECT: u32 = WM_APP + 16;
 const DEVICE: u32 = WM_APP + 14;
 /// An icon or the music is ready.
 const NEWS: u32 = WM_APP + 15;
@@ -116,9 +117,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isiz
                         AWAY.set(true);
                         invalidate(hwnd)
                     }
-                    WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => {
+                    WTS_SESSION_UNLOCK => {
                         AWAY.set(false);
                         PostMessageW(hwnd, RESIZE, 0, 0);
+                    }
+                    WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => {
+                        // A connection can land on the lock screen. Query WTS
+                        // in the message loop, outside the window procedure.
+                        AWAY.set(true);
+                        invalidate(hwnd);
+                        PostMessageW(hwnd, RECONNECT, 0, 0);
                     }
                     _ => (),
                 }
@@ -199,6 +207,10 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
         let was_visible = shell.visible();
         let mut resize = false;
         match next(&mut msg, shell.view.moving()) {
+            Some(true) if msg.hwnd == hwnd && msg.message == RECONNECT => {
+                AWAY.set(!legion_panel::rescue::windows::interactive());
+                resize = true;
+            }
             Some(true) if home.as_ref().is_some_and(|h| h.owns(&msg)) => {
                 if let Some(action) = home.as_mut().and_then(|h| h.handle(&msg))
                     && available_session()
@@ -483,7 +495,11 @@ pub fn run<const PRACTICE: bool>(guardian: Option<&Guardian>) -> bool {
                     VK_F9 as u32,
                 ) != 0;
             let power = RegisterPowerSettingNotification(hwnd, &GUID_SESSION_DISPLAY_STATUS, 0);
-            if PRACTICE {
+            // Confirm the initial state after registering, closing the gap
+            // between the check at process startup and notification delivery.
+            if !registered || !legion_panel::rescue::windows::interactive() {
+                AWAY.set(true);
+            } else if PRACTICE {
                 practice::run(hwnd);
             } else {
                 rehearse = message_loop(hwnd, hotkey, guardian);

@@ -139,6 +139,22 @@ struct Frame {
     focus: Option<usize>,
 }
 
+// During a rotation Windows can briefly report no usable monitor. The panel
+// window may still answer WM_NULL even though Home has no drawing surface.
+#[derive(Default)]
+struct DisplayWait(Option<u64>);
+
+impl DisplayWait {
+    fn retry(&mut self, time: u64) -> bool {
+        let started = *self.0.get_or_insert(time);
+        time.saturating_sub(started) < 10_000
+    }
+
+    fn reset(&mut self) {
+        self.0 = None;
+    }
+}
+
 pub(super) struct Home {
     hwnd: HWND,
     surface: Option<Bitmap>,
@@ -151,6 +167,7 @@ pub(super) struct Home {
     input: Input,
     guard: Guard,
     next_check: u64,
+    display_wait: DisplayWait,
 }
 
 impl Home {
@@ -199,6 +216,7 @@ impl Home {
                 input: Input::default(),
                 guard: Guard::default(),
                 next_check: 0,
+                display_wait: DisplayWait::default(),
             })
         }
     }
@@ -383,6 +401,7 @@ impl Home {
     pub fn sync(&mut self, available: bool, pad: bool) {
         self.pad = pad;
         if !available || !super::available_session() {
+            self.display_wait.reset();
             if self.available || self.surface.is_some() {
                 self.hide();
             }
@@ -392,9 +411,14 @@ impl Home {
             // Rotation and resume can temporarily leave no usable monitor.
             self.hide();
             self.available = true;
-            unsafe { SetTimer(self.hwnd, MINUTE, 1000, None) };
+            if !self.display_wait.retry(now())
+                || unsafe { SetTimer(self.hwnd, MINUTE, 1000, None) } == 0
+            {
+                unsafe { PostMessageW(self.hwnd, EXIT, 0, 0) };
+            }
             return;
         };
+        self.display_wait.reset();
         self.available = true;
         if self.update(area).is_none() {
             self.hide();
@@ -643,6 +667,19 @@ mod tests {
         );
         assert_eq!(clipped_area(screen, RECT::default()), None);
         assert_eq!(clipped_area(RECT::default(), screen), None);
+    }
+
+    #[test]
+    fn a_missing_monitor_cannot_leave_a_responsive_but_blank_desktop() {
+        let mut wait = DisplayWait::default();
+        assert!(wait.retry(1500));
+        assert!(wait.retry(11499));
+        assert!(!wait.retry(11500));
+        assert!(!wait.retry(12000));
+        // A successful frame or a locked session cancels the previous wait.
+        wait.reset();
+        assert!(wait.retry(50000));
+        assert!(!wait.retry(60000));
     }
 
     #[test]

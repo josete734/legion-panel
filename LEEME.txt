@@ -1,4 +1,4 @@
-LEGION PANEL 0.6.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
+LEGION PANEL 0.6.1   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
 
 ANTES DE EMPEZAR
 
@@ -60,10 +60,23 @@ se conservan. Explorer y el inicio de sesión siguen como estaban.
   atajo pertenece a un proceso independiente que solo dura el ensayo.
   Si el atajo ya está ocupado, el ensayo no empieza.
 • Si el panel deja de responder, el supervisor le pide que cierre.
-  Si no encuentra ni el escritorio ni la barra de Windows, intenta abrir
-  Explorer una vez. Si el supervisor termina, el panel también verifica
-  el escritorio al salir. Puedes pedir la comprobación por separado con
-  Escritorio.exe --recuperar. No cambia el inicio de sesión.
+  Si no sale, intenta minimizar sus ventanas visibles, incluida la barra.
+  Cuando faltan tanto el escritorio como la barra de Windows, intenta
+  abrir Explorer una vez. Si el supervisor termina, el panel también
+  comprueba el escritorio al salir. Ninguno cambia el inicio de sesión.
+• Si falla el ensayo, abre el Administrador de tareas con Ctrl + Alt +
+  Supr. Usa «Ejecutar nueva tarea» para abrir explorer.exe sin elevar
+  permisos. Si Explorer se está recuperando, espera a que vuelva la barra.
+• Para verificar el escritorio sin abrir ni cerrar nada, desde la carpeta
+  del panel, en una sesión local desbloqueada, puedes usar en PowerShell
+
+    (Start-Process .\Escritorio.exe -ArgumentList "--comprobar" -Wait -PassThru).ExitCode
+
+  0 indica que el escritorio y la barra pertenecen al Explorer del sistema
+  y responden. 10 indica sesión no disponible, 11 exclusión de seguridad,
+  12 que faltan ambos y 13 que no se ha podido confirmar el escritorio.
+  El diagnóstico no prueba que Inicio funcione. Para intentar recuperar
+  el escritorio puedes ejecutar Escritorio.exe --recuperar.
 • No configures el panel como único escritorio de la cuenta. Aún falta
   comprobar el rescate tras iniciar sesión en un entorno aislado.
 
@@ -228,7 +241,7 @@ retira la carpeta extraída. Los favoritos y las preferencias están en
 %LOCALAPPDATA%\LegionPanel.
 
 Compilado desde macOS para el procesador de la Legion Go (x86-64-v3).
-La 0.6.0 está pendiente de prueba interactiva en la Legion, incluidos
+La 0.6.1 está pendiente de prueba interactiva en la Legion, incluidos
 mandos, tacto y recuperación del escritorio.
 Guía del modelo 8APU1 de Lenovo
 https://download.lenovo.com/pccbbs/pubs/legion_go_8apu1/user_guide/es/index.html

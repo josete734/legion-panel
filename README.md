@@ -1,8 +1,14 @@
 # Legion Panel
 
-Panel portátil en español para la Lenovo Legion Go original (8APU1) con Windows 11 x64. La [guía de uso](LEEME.txt) explica los controles y la retirada. La 0.6.0 está probada por SSH en la consola bloqueada. Falta la validación interactiva.
+Panel portátil en español para la Lenovo Legion Go original (8APU1) con Windows 11 x64. La [guía de uso](LEEME.txt) explica los controles y la retirada. La 0.6.1 está probada por SSH en la consola bloqueada. Falta la validación interactiva.
 
-## Novedades de la 0.6.0
+## Novedades de la 0.6.1
+
+- **Comprobar el escritorio sin modificarlo**. `Escritorio.exe --comprobar` devuelve un código de salida. Comprueba que las dos ventanas pertenecen al Explorer del sistema en la sesión actual, que siguen existiendo tras comprobarlas y que responden. No lanza programas, no registra atajos ni abre avisos.
+- **Recuperación ante un cuelgue**. Si la ventana principal del panel está oculta, el supervisor también reconoce Inicio y la barra. Una pantalla sin área útil durante diez segundos lleva a la salida del ensayo. El tiempo con la sesión bloqueada queda fuera de esa cuenta.
+- **Sesión bloqueada**. Una reconexión no implica que Windows esté desbloqueado. Antes de abrir y al reconectar se consulta [el estado de la sesión](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ns-wtsapi32-wtsinfoex_level1_w). Si Windows no permite verificarlo, el panel no se muestra. La comprobación no guarda datos de la cuenta.
+
+## Escritorio y archivos desde la 0.6.0
 
 - **Ajustes → Probar escritorio** y **Escritorio.exe** abren [Inicio](src/home.rs) con un paisaje dibujado en la propia consola, reloj, fecha y cuatro accesos. Inicio en la barra y Ctrl + Mayús + F9 lo traen al frente. B o Esc vuelve a dejar las ventanas delante. Los botones tienen nombres accesibles y el mando solo se lee en primer plano.
 - **Salida independiente** con Ctrl + Mayús + F11. El supervisor puede funcionar aunque falte el panel. El panel vigila la continuidad del supervisor. El inicio de sesión permanece intacto. Ctrl + Mayús + F10 abre y oculta el panel.
@@ -21,15 +27,53 @@ La consola usa Windows 11 Pro, compilación 26300. Explorer conserva el escritor
 El [supervisor](src/recovery.rs) es un ejecutable independiente, `Escritorio.exe`. Se abre desde «Probar escritorio», directamente o al iniciar `legion-panel.exe --escritorio` desde una sesión interactiva sin elevar permisos. No instala servicios ni cambia el registro. Las preferencias de aspecto y mando son temporales durante el ensayo. Los archivos que se modifiquen y los favoritos que se guarden sí cambian.
 
 1. El supervisor registra [un atajo independiente](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey). Si está ocupado, el ensayo no empieza. Conserva el manejador del proceso hijo. [Espera los mensajes y la terminación del proceso](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-msgwaitformultipleobjectsex) y comprueba su respuesta cada tres segundos.
-2. Con el atajo o tras unos 15 s sin respuesta, pide el cierre solo a la ventana de su hijo. Si sigue visible intenta minimizarla. No termina procesos a la fuerza. Salir del panel, pasar a un juego o fallar al arrancar también lleva a la comprobación del escritorio.
-3. El [rescate](src/rescue.rs) comprueba [GetShellWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getshellwindow) y la ventana de la barra. Ambas deben [responder en un tiempo acotado](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendmessagetimeoutw). Si faltan ambas y las exclusiones lo permiten, intenta abrir una vez el Explorer del directorio de Windows y espera hasta 10 s. Si solo aparece una o no responde, avisa. Que respondan no garantiza que Inicio y Archivos funcionen.
+2. Con el atajo o tras unos 15 s sin respuesta, pide el cierre solo a la ventana de su hijo. Pasados dos segundos, [enumera las ventanas](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumwindows) y [solicita minimizar](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindowasync) las superficies visibles de Inicio, la barra y el panel. Antes de cada solicitud valida el proceso, el identificador de ventana y la clase. La petición asíncrona no prueba que una ventana congelada se minimice. No termina procesos a la fuerza. Salir del panel, pasar a un juego o fallar al arrancar también lleva a la comprobación del escritorio.
+3. El [rescate](src/rescue.rs) comprueba [GetShellWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getshellwindow) y la ventana de la barra. Ambas deben [responder en un tiempo acotado](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendmessagetimeoutw). Si faltan ambas y las exclusiones lo permiten, intenta abrir una vez el Explorer del directorio de Windows y espera hasta 10 s. Un bloqueo temporal por sesión evita dos intentos de arranque simultáneos. Si solo aparece una, pertenece a otro programa o no responde, el rescate avisa cuando la sesión lo permite. Que respondan no garantiza que Inicio y Archivos funcionen.
 4. El panel valida la ruta y la sesión del supervisor y conserva un manejador al proceso. Si este termina, el panel sale del ensayo y comprueba el escritorio. También se puede solicitar la comprobación con `Escritorio.exe --recuperar`. Si ambos fallan, queda la vía manual de Ctrl + Alt + Supr → Administrador de tareas → Ejecutar nueva tarea → `explorer.exe`, sin elevar privilegios. Esta vía no revierte directivas de inicio de sesión.
+
+### Comprobación reproducible
+
+Desde la carpeta del paquete, en una sesión local desbloqueada sin elevar permisos y con Cometa cerrada, usa PowerShell. El resultado se lee del proceso cuando termina.
+
+```powershell
+(Start-Process .\Escritorio.exe -ArgumentList "--comprobar" -Wait -PassThru).ExitCode
+```
+
+| Código | Interpretación |
+|---|---|
+| 0 | Explorer ha superado la comprobación de escritorio y barra |
+| 10 | Sesión bloqueada, no interactiva, desconectada o imposible de verificar |
+| 11 | Exclusión preventiva, por ejemplo por elevación o presencia de Cometa |
+| 12 | El diagnóstico no encuentra ni escritorio ni barra |
+| 13 | Escritorio parcial, identidad no verificada o ausencia de respuesta |
+| 14 | El supervisor no pudo iniciar el ensayo |
+| 15 | El supervisor no ha podido confirmar la salida del proceso hijo |
+| 64 | Argumentos no reconocidos |
+
+Los códigos 14 y 15 corresponden al ensayo. El modo `--recuperar` sí puede iniciar Explorer y mostrar un aviso. Si la sesión cambia o la exclusión se activa, el rescate se inhibe. No queda un servicio para reintentarlo después. Si se configura una interfaz alternativa, debe existir una vía de recuperación externa que funcione incluso si no se ejecuta ningún binario del paquete.
 
 **Antes de sustituir el escritorio de la cuenta** hay que probar el recorrido completo en Windows Pro aislado, con una cuenta de ensayo y otra de rescate que siga usando Explorer. La [directiva por usuario CustomShell](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-winlogon#customshell) existe en Pro. [Shell Launcher](https://learn.microsoft.com/en-us/windows/configuration/shell-launcher/) ofrece opciones de recuperación en Enterprise, Education e IoT Enterprise. Ninguna directiva se aplica en el paquete.
 
 - Primero, medir en un escritorio normal el área útil antes del ensayo, con la barra activa, al plegarla y al salir. Comprobar el resultado con una aplicación maximizada, con tacto y con el atajo físico. Una aceptación de AppBar por sí sola no prueba la reserva.
 - En una VM desechable equivalente con [punto de control](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/checkpoints), comprobar el alcance individual de la directiva con [gpresult](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/gpresult). Probar arranque sin Explorer, salida, fallo, bloqueo, entrada a un juego, ejecutable ausente y fallo del supervisor. Simular la exclusión de vuelo sin ejecutar Cometa.
 - Demostrar en cada caso la recuperación de un escritorio usable, la reversión de la directiva desde la cuenta de rescate y dos entradas con Inicio, barra y archivos, incluida una tras reiniciar la VM. Volver a una instantánea no sustituye esta prueba. Si algún caso falla, mantener Explorer en la cuenta habitual.
+
+### Criterios de recuperación en el entorno aislado
+
+En la Legion se verificó la existencia de «Interfaz de usuario personalizada» en la plantilla local de Windows, con ámbito de usuario. La directiva sigue sin aplicarse. El sistema detecta un hipervisor, pero los componentes de administración y servicios de Hyper-V figuran como deshabilitados. [Activarlos](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/get-started/install-hyper-v) requiere permisos de administrador y reiniciar el equipo.
+
+Reservar para la máquina virtual las pruebas que cambian el inicio de sesión. Empezar cada caso con una sesión limpia. Registrar versión, resultado del diagnóstico antes y después, si se usó la cuenta de rescate y si el siguiente inicio conserva el escritorio esperado. No guardar datos personales de la sesión.
+
+| Caso | Qué hay que demostrar |
+|---|---|
+| Línea base | Con Explorer, el diagnóstico devuelve 0 y funcionan Inicio, la barra y el Explorador de archivos. La cuenta de rescate puede iniciar sesión por separado. |
+| Inicio alternativo | La cuenta de ensayo abre Inicio de Legion Panel sin Explorer. El diagnóstico devuelve 12. Se puede abrir una aplicación, cambiar de ventana y volver al escritorio. La otra cuenta conserva Explorer. |
+| Salida normal y salida de emergencia | Probar por separado el botón de salida y Ctrl + Mayús + F11. Deben volver Inicio y la barra de Windows, abrirse una carpeta y obtenerse el código 0 sin un segundo arranque de Explorer. |
+| Fallo al arrancar o al responder | Ensayar por separado panel ausente, caída, bloqueo en Inicio y pérdida del supervisor. Verificar que se puede recuperar el control aunque el panel no procese mensajes. |
+| Paquete inaccesible o exclusión preventiva | Verificar que la cuenta independiente sigue teniendo acceso y permite volver a dejar la directiva del usuario en su estado anterior sin depender de un ejecutable del paquete. |
+| Reversión | Tras retirar la directiva, comprobar dos inicios normales de la cuenta de ensayo, uno tras reiniciar. Confirmar el funcionamiento de Inicio, barra y archivos en ambos. |
+
+Un código 0 solo cubre la respuesta de las ventanas comprobadas. Ningún caso se da por superado hasta verificar también su comportamiento interactivo.
 
 ### Qué aporta el análisis de Smooth
 
@@ -89,19 +133,20 @@ La lógica portátil y todo el dibujo admiten `cargo test --locked --all-targets
 
 Las tipografías [Inter](https://rsms.me/inter/) y los iconos de [Lucide](https://lucide.dev) y [Phosphor](https://phosphoricons.com) van dentro de los ejecutables, reducidos a los caracteres que se usan. Sus licencias están en `assets`.
 
-## Verificación de la 0.6.0
+## Verificación de la 0.6.1
 
-- En macOS pasaron 175 ejecuciones con `--include-ignored`. Se verificaron formato, Clippy estricto en macOS y para Windows y compilación cruzada sin actualizar dependencias.
-- En la Legion, por SSH con la consola bloqueada, pasaron 213 ejecuciones con `--include-ignored --test-threads=1`. Fueron 156 de biblioteca, 8 del supervisor, 17 del panel, 17 de práctica y 15 de integración. El panel y la práctica comparten las 17 pruebas de plataforma. Se verificaron el ZIP y los nueve archivos del manifiesto mediante SHA-256. Los tres ejecutables de distribución terminaron sin dejar procesos al iniciarse en la sesión 0.
+- En macOS pasaron 178 ejecuciones con `--include-ignored`. Se verificaron formato, Clippy estricto en macOS y para Windows y compilación cruzada sin actualizar dependencias.
+- En la Legion, por SSH con la consola bloqueada, pasaron 223 ejecuciones con `--include-ignored --test-threads=1`. Fueron 160 de biblioteca, 12 del supervisor, 18 del panel, 18 de práctica y 15 de integración. El panel y la práctica comparten las 18 pruebas de plataforma. Se verificaron el ZIP y los nueve archivos del manifiesto mediante SHA-256. Los tres ejecutables de distribución terminaron sin dejar procesos al iniciarse en la sesión 0. Los comandos de diagnóstico y rescate devolvieron 10 en esa sesión y una opción desconocida devolvió 64. La consulta de estado de la consola física confirmó el bloqueo.
 - Se usaron archivos temporales para las operaciones, los conflictos y la cancelación. Se detectó el volumen del sistema sin listar sus archivos. La sustitución de tarjetas se simuló. Los botones, la barra y el escritorio se probaron en ventanas ocultas.
-- El supervisor gestionó procesos de prueba que terminaban con y sin error, un arranque fallido con un proceso auxiliar de rescate, una ventana sin respuesta y un mensaje de atajo simulado. El panel identificó el final de un proceso auxiliar mediante su manejador. La prueba de cuelgue usa plazos abreviados. No se cerró Explorer, no se simuló la pulsación física ni se inició sesión con otra interfaz.
-- En la prueba de dibujo en la Legion, a 2560 × 1600, el primer escritorio tardó 30,43 ms. En 100 cambios de foco la mediana fue de 2,36 ms y el percentil 95 de 2,66 ms. Durante la animación se repinta solo el icono. En 1.000 muestras su mediana fue de 2,60 µs. A 1600 × 2560 las medianas fueron de 2,69 ms y 4,90 µs, respectivamente.
+- El supervisor gestionó procesos de prueba que terminaban con y sin error, un arranque fallido con un proceso auxiliar de rescate, una ventana sin respuesta y un mensaje de atajo simulado. Se comprobaron dos procesos auxiliares con ocho ventanas ocultas para excluir instancias y clases ajenas. Se validó que dos intentos simultáneos solo permiten un iniciador. Se rechazó una ventana con sesión o propietario incorrecto y un identificador de ventana ya destruida. El panel identificó el final de un proceso auxiliar mediante su manejador. La prueba de cuelgue usa plazos abreviados. No se cerró Explorer, no se simuló la pulsación física ni se inició sesión con otra interfaz.
+- En la prueba de dibujo en la Legion, a 2560 × 1600, el primer escritorio tardó 28,91 ms. En 100 cambios de foco la mediana fue de 2,74 ms y el percentil 95 de 3,23 ms. Durante la animación se repinta solo el icono. En 1.000 muestras su mediana fue de 4,30 µs. A 1600 × 2560 las medianas fueron de 3,28 ms y 4,90 µs, respectivamente.
 - En siete transiciones a 2560 × 1600 las medias sintéticas de dibujo fueron de 0,2 a 1,6 ms por fotograma. La [medición](src/stage.rs) toma el mejor tiempo de cada fotograma en cinco pasadas. Estas mediciones no incluyen la presentación en pantalla, la composición de DWM ni la latencia táctil. No acreditan 144 Hz reales.
 
 ## Pruebas interactivas pendientes
 
 | Recorrido | Resultado que se debe comprobar |
 |---|---|
+| Diagnóstico antes y después del ensayo | Confirmar código 0 en ambas comprobaciones y verificar Inicio, Explorador y barra manualmente. Registrar también el comportamiento al bloquear y reconectar |
 | Ensayo desde Ajustes y desde Escritorio.exe | Inicio aparece sin abrir el panel encima. Comprobar foco, F9, F10 y F11 con Ctrl + Mayús, devolución a la ventana anterior y comportamiento al bloquear y reanudar |
 | Unidades y tarjetas SD | Extraer una tarjeta de prueba sin actividad y volver a insertar otra. Verificar actualización, invalidación de selecciones y copia al destino conocido |
 | Práctica con la consola en ambas orientaciones | Alcanzar las diez zonas con los pulgares, comprobar ambos sticks, los dos gatillos y salir con B |

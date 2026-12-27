@@ -63,6 +63,10 @@ def executable(exe: Path, version: str) -> bytes:
                  "SHAppBarMessage", "CopyFileExW"}
     input_apis = {"XInputGetState"}
     rescue_apis = {"RegisterHotKey", "GetShellWindow"}
+    if "WTSQuerySessionInformationW" not in imports or "WTSFreeMemory" not in imports:
+        raise SystemExit(f"Missing session state check in {exe.name}")
+    if identity == "escritorio.exe" and not {"EnumWindows", "ShowWindowAsync", "QueryFullProcessImageNameW"} <= imports:
+        raise SystemExit("Missing desktop ownership or recovery checks")
     required = {"practicar.exe": input_apis, "escritorio.exe": rescue_apis,
                 "legion-panel.exe": live_apis | input_apis | rescue_apis}
     if imports & required["legion-panel.exe"] != required[identity]:

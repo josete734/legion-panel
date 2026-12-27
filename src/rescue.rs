@@ -1,6 +1,6 @@
 //! One-shot return to an existing or newly started Windows shell. No logon
 //! settings, restart loops, process termination or desktop switching.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Desktop {
     Ready,
     Partial,
@@ -42,13 +42,20 @@ pub mod windows {
     };
     use windows_sys::{
         Win32::{
-            Foundation::{CloseHandle, HANDLE, HWND, WAIT_TIMEOUT},
+            Foundation::{
+                CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, WAIT_TIMEOUT,
+            },
             System::{
-                RemoteDesktop::ProcessIdToSessionId,
+                RemoteDesktop::{
+                    ProcessIdToSessionId, WTS_CURRENT_SERVER_HANDLE, WTS_SESSIONSTATE_UNLOCK,
+                    WTSActive, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW,
+                    WTSSessionInfoEx,
+                },
                 SystemInformation::GetWindowsDirectoryW,
                 Threading::{
-                    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-                    QueryFullProcessImageNameW, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
+                    CreateMutexW, OpenProcess, PROCESS_NAME_WIN32,
+                    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+                    SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
                 },
             },
             UI::{Shell::IsUserAnAdmin, WindowsAndMessaging::*},
@@ -60,17 +67,109 @@ pub mod windows {
     pub const LAUNCHER: &str = "Escritorio.exe";
     pub const FAILURE: &str = "No se pudo confirmar el escritorio de Windows. Usa Ctrl + Alt + Supr y abre el Administrador de tareas.";
 
-    fn session(pid: u32) -> Option<u32> {
+    fn process_session(pid: u32) -> Option<u32> {
         let mut id = 0;
-        (unsafe { ProcessIdToSessionId(pid, &mut id) } != 0 && id != 0).then_some(id)
+        (unsafe { ProcessIdToSessionId(pid, &mut id) } != 0).then_some(id)
+    }
+
+    fn session(pid: u32) -> Option<u32> {
+        process_session(pid).filter(|id| *id != 0 && *id != u32::MAX)
+    }
+
+    // Session zero is never a user desktop. A connected WTS session can
+    // still be showing the lock screen. Unknown states stay unavailable.
+    fn unlocked(id: u32, info: &WTSINFOEXW) -> Option<bool> {
+        if id == 0 || id == u32::MAX || info.Level != 1 {
+            return None;
+        }
+        // SAFETY: level 1 selects this union member. Only read state fields.
+        let data = unsafe { &info.Data.WTSInfoExLevel1 };
+        if data.SessionId != id {
+            return None;
+        }
+        match data.SessionFlags as u32 {
+            WTS_SESSIONSTATE_UNLOCK => Some(data.SessionState == WTSActive),
+            0 => Some(false),
+            _ => None,
+        }
+    }
+
+    fn query_unlocked(id: u32) -> Option<bool> {
+        let mut ptr = null_mut();
+        let mut len = 0;
+        // SAFETY: WTS owns this allocation until WTSFreeMemory. Don't copy,
+        // retain or log its strings. Reject truncated replies before casting.
+        unsafe {
+            if WTSQuerySessionInformationW(
+                WTS_CURRENT_SERVER_HANDLE,
+                id,
+                WTSSessionInfoEx,
+                &mut ptr,
+                &mut len,
+            ) == 0
+                || ptr.is_null()
+            {
+                return None;
+            }
+            let result = if (len as usize) >= size_of::<WTSINFOEXW>()
+                && ptr.cast::<WTSINFOEXW>().is_aligned()
+            {
+                unlocked(id, &*ptr.cast::<WTSINFOEXW>())
+            } else {
+                None
+            };
+            WTSFreeMemory(ptr.cast());
+            result
+        }
     }
 
     pub fn interactive() -> bool {
-        session(std::process::id()).is_some() && unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) == 0 }
+        (unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) == 0 })
+            && session(std::process::id()).and_then(query_unlocked) == Some(true)
     }
 
     pub fn permitted() -> bool {
         interactive() && unsafe { IsUserAnAdmin() == 0 } && desktop::allowed()
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn reconnect_is_not_proof_of_unlock() {
+        use windows_sys::Win32::System::RemoteDesktop::WTSDisconnected;
+        let mut info = WTSINFOEXW {
+            Level: 1,
+            ..Default::default()
+        };
+        info.Data.WTSInfoExLevel1.SessionId = 2;
+        info.Data.WTSInfoExLevel1.SessionState = WTSActive;
+        assert_eq!(unlocked(2, &info), Some(false));
+        info.Data.WTSInfoExLevel1.SessionFlags = -1;
+        assert_eq!(unlocked(2, &info), None);
+        info.Data.WTSInfoExLevel1.SessionFlags = 1;
+        assert_eq!(unlocked(2, &info), Some(true));
+        assert_eq!(unlocked(3, &info), None);
+        info.Data.WTSInfoExLevel1.SessionState = WTSDisconnected;
+        assert_eq!(unlocked(2, &info), Some(false));
+        info.Level = 0;
+        assert_eq!(unlocked(2, &info), None);
+        assert_eq!(unlocked(0, &info), None);
+    }
+
+    #[cfg(test)]
+    #[test]
+    #[ignore = "read only the lock flag of an attached Windows console"]
+    fn console_reports_an_explicit_lock_state() {
+        use windows_sys::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
+        let id = unsafe { WTSGetActiveConsoleSessionId() };
+        let status = query_unlocked(id).expect("console state unavailable");
+        println!("Console unlocked = {status}");
+        if session(std::process::id()).is_none() {
+            assert!(!interactive());
+            assert_eq!(inspect(), Desktop::Partial);
+        }
+        let explorer = system_explorer().unwrap();
+        assert!(explorer.is_absolute() && explorer.is_file());
+        assert!(Guardian::open_matching(std::process::id(), explorer).is_none());
     }
 
     /// Keep a handle instead of polling a numeric PID that can be reused.
@@ -168,27 +267,145 @@ pub mod windows {
             }
     }
 
+    fn system_explorer() -> Option<PathBuf> {
+        let mut path = vec![0u16; 32768];
+        let n = unsafe { GetWindowsDirectoryW(path.as_mut_ptr(), path.len() as u32) } as usize;
+        (n > 0 && n < path.len())
+            .then(|| PathBuf::from(OsString::from_wide(&path[..n])).join("explorer.exe"))
+    }
+
+    fn owner(hwnd: HWND) -> Option<u32> {
+        let mut pid = 0;
+        (!hwnd.is_null() && unsafe { GetWindowThreadProcessId(hwnd, &mut pid) != 0 } && pid != 0)
+            .then_some(pid)
+    }
+
+    fn verified(hwnd: HWND, expected: &std::path::Path, own_session: u32) -> bool {
+        let Some(pid) = owner(hwnd) else { return false };
+        // Hold the original process object across the reply, then make sure
+        // the HWND did not disappear or switch owners during the probe.
+        let Some(process) = Guardian::open_matching(pid, expected.to_owned()) else {
+            return false;
+        };
+        process_session(pid) == Some(own_session)
+            && responsive(hwnd as isize)
+            && owner(hwnd) == Some(pid)
+            && process.alive()
+    }
+
+    fn windows() -> (HWND, HWND) {
+        unsafe { (GetShellWindow(), FindWindowW(w!("Shell_TrayWnd"), null())) }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn window_needs_a_matching_process_session_and_live_owner() {
+        let exe = std::env::current_exe().unwrap();
+        let id = process_session(std::process::id()).unwrap();
+        // A private, hidden system-class control owned by the test. No
+        // Explorer, external session, activation, screen or keyboard access.
+        let window = unsafe {
+            CreateWindowExW(
+                0,
+                w!("STATIC"),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            )
+        };
+        assert!(!window.is_null());
+        assert_eq!(unsafe { IsWindowVisible(window) }, 0);
+        assert!(verified(window, &exe, id));
+        assert!(!verified(window, &exe, id.wrapping_add(1)));
+        assert!(!verified(window, &system_explorer().unwrap(), id));
+        assert_ne!(unsafe { DestroyWindow(window) }, 0);
+        assert!(!verified(window, &exe, id));
+        assert!(!verified(null_mut(), &exe, id));
+    }
+
     pub fn inspect() -> Desktop {
-        let (shell, tray) = unsafe { (GetShellWindow(), FindWindowW(w!("Shell_TrayWnd"), null())) };
+        if !interactive() {
+            return Desktop::Partial;
+        }
+        let (shell, tray) = windows();
         if shell.is_null() && tray.is_null() {
             Desktop::Absent
-        } else if responsive(shell as isize) && responsive(tray as isize) {
+        } else if let (Some(id), Some(expected)) = (session(std::process::id()), system_explorer())
+            && shell != tray
+            && verified(shell, &expected, id)
+            && verified(tray, &expected, id)
+            && windows() == (shell, tray)
+            && interactive()
+        {
             Desktop::Ready
         } else {
             Desktop::Partial
         }
     }
 
+    // Both the supervisor and the independent recovery command can be called
+    // during the same failure. A session-local handle serializes the launch,
+    // and disappears if its last process exits. No persisted recovery flag.
+    struct Attempt(HANDLE);
+
+    impl Attempt {
+        fn claim(name: &str) -> Option<(Self, bool)> {
+            let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
+            unsafe {
+                let handle = CreateMutexW(null(), 0, wide.as_ptr());
+                if handle.is_null() {
+                    return None;
+                }
+                Some((Self(handle), GetLastError() != ERROR_ALREADY_EXISTS))
+            }
+        }
+    }
+
+    impl Drop for Attempt {
+        fn drop(&mut self) {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn simultaneous_requests_have_only_one_launcher() {
+        let name = format!(r"Local\LegionPanel.Test.{}", std::process::id());
+        let (one, first) = Attempt::claim(&name).unwrap();
+        assert!(first);
+        let (two, first) = Attempt::claim(&name).unwrap();
+        assert!(!first);
+        drop(one);
+        assert!(!Attempt::claim(&name).unwrap().1);
+        drop(two);
+        assert!(Attempt::claim(&name).unwrap().1);
+    }
+
     pub fn restore() -> bool {
-        let mut path = [0u16; 32768];
-        let count = unsafe { GetWindowsDirectoryW(path.as_mut_ptr(), path.len() as u32) } as usize;
-        if count == 0 || count >= path.len() || !permitted() {
+        let Some(explorer) = system_explorer() else {
+            return false;
+        };
+        let Some(directory) = explorer.parent() else {
+            return false;
+        };
+        if !permitted() {
             return false;
         }
-        let directory = PathBuf::from(OsString::from_wide(&path[..count]));
+        let Some((_attempt, first)) = Attempt::claim(r"Local\LegionPanel.Recovery.v1") else {
+            return false;
+        };
         // Explorer may have recovered on its own since the previous check.
-        if inspect() == Desktop::Absent
-            && Command::new(directory.join("explorer.exe"))
+        if first
+            && inspect() == Desktop::Absent
+            && permitted()
+            && Command::new(&explorer)
                 .current_dir(directory)
                 .spawn()
                 .is_err()
@@ -196,7 +413,7 @@ pub mod windows {
             return false;
         }
         let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(10) && interactive() {
+        while started.elapsed() < Duration::from_secs(10) && permitted() {
             if inspect() == Desktop::Ready {
                 return true;
             }
