@@ -4,6 +4,7 @@ use super::{
     icons::{self, Icons, Source},
     keyboard,
     view::View,
+    voice,
     win::*,
 };
 use legion_panel::{
@@ -12,8 +13,10 @@ use legion_panel::{
     desktop::{self, Window},
     files::{Browser, Listing, Operation},
     input::{Action, Input},
+    keyboard::{self as kb, Cap},
     launch::{self, App, FavoriteEditor},
     media::{self, Command, Watch},
+    mixer,
     panel::{Deadline, Effect, Guard, MUSIC, PAD_SETTING, Page, is_game_client, move_origin_last},
     tasks::{Command as Task, Menu, Request, Target as Subject, Tasks},
     tray,
@@ -39,10 +42,10 @@ const NO_LIGHT: &str = "El brillo no se puede cambiar desde aquí. Prueba en «P
 
 /// One slow call on its own thread. It loses its permission when the panel stops
 /// being in front, when nobody waits for it and after a few seconds.
-struct Job<T> {
+pub(super) struct Job<T> {
     cancel: Arc<AtomicBool>,
     receiver: Receiver<T>,
-    deadline: Deadline,
+    pub(super) deadline: Deadline,
     limit: u64,
 }
 
@@ -54,7 +57,7 @@ impl<T: Send + 'static> Job<T> {
     ) -> Option<Self> {
         Self::start_for(owner, session, Deadline::TIMEOUT_MS, work)
     }
-    fn start_for(
+    pub(super) fn start_for(
         owner: HWND,
         session: usize,
         limit: u64,
@@ -92,7 +95,7 @@ impl<T: Send + 'static> Job<T> {
         })
     }
     /// Some once it is over: its result, or None if it never came.
-    fn poll(&self, t: u64) -> Option<Option<T>> {
+    pub(super) fn poll(&self, t: u64) -> Option<Option<T>> {
         match self.receiver.try_recv() {
             Err(mpsc::TryRecvError::Empty) if self.deadline.within(&SESSION, t, self.limit) => None,
             result => Some(result.ok()),
@@ -125,6 +128,9 @@ pub(super) struct Shell {
     next_tasks: u64,
     next_signals: u64,
     details: Option<Job<tray::Details>>,
+    channels: Option<Job<mixer::Listing>>,
+    adjusting: Option<Job<Option<mixer::Channel>>>,
+    adjustments: mixer::Queue,
     next_details: u64,
     area: Option<Job<area::Listing>>,
     icon_action: Option<Job<bool>>,
@@ -159,6 +165,7 @@ pub(super) struct Shell {
     expires: u64,
     /// When the touch keyboard was asked for, until it is known to be there.
     asked: Option<u64>,
+    dictation: Option<voice::Session>,
     /// It was on the screen the last time that was looked at.
     out: bool,
     next_look: u64,
@@ -204,6 +211,9 @@ impl Shell {
             next_tasks: 0,
             next_signals: 0,
             details: None,
+            channels: None,
+            adjusting: None,
+            adjustments: mixer::Queue::default(),
             next_details: 0,
             area: None,
             icon_action: None,
@@ -230,6 +240,7 @@ impl Shell {
             launched: 0,
             expires: 0,
             asked: None,
+            dictation: None,
             out: false,
             next_look: 0,
             next_scan: 0,
@@ -381,6 +392,13 @@ impl Shell {
                 Page::Library | Page::Edit | Page::Replace | Page::Visibility => {
                     for i in start..s.items().min(start + s.nav.per_page()) {
                         if let Some(app) = s.app_at(i) {
+                            request(app);
+                        }
+                    }
+                }
+                Page::Mixer => {
+                    for channel in s.mixer.channels().iter().skip(start).take(s.nav.per_page()) {
+                        if let Some(app) = channel.catalog_icon(&s.catalog) {
                             request(app);
                         }
                     }
@@ -640,6 +658,14 @@ impl Shell {
         use legion_panel::dock::Shortcut;
         match action {
             Shortcut::Open(page) => self.open_at(Some(page)),
+            Shortcut::Search => {
+                self.open_at(Some(Page::Library));
+                if self.active() && self.s.nav.page() == Page::Library {
+                    self.typing(true);
+                    self.render();
+                }
+            }
+            Shortcut::Keyboard => (), // Owned by the non-activating window.
             Shortcut::Running(index) => {
                 if self.s.rehearsal
                     && !self.visible
@@ -861,7 +887,7 @@ impl Shell {
         self.clear_tray();
         (self.light, self.player, self.command) = (None, None, None);
         self.dimming = 0;
-        let (began, typing) = (now(), self.s.typing);
+        let (began, typing) = (now(), self.s.typing && self.s.board.is_none());
         self.typing(false);
         let mut msg = MSG::default();
         while typing && now() < began + 400 && (now() < began + 60 || keyboard::shown()) {
@@ -1126,6 +1152,7 @@ impl Shell {
             return;
         }
         match self.s.nav.page() {
+            Page::Mixer => self.read_mixer(),
             Page::Windows => {
                 self.refresh_windows();
                 self.s.nav.select(0);
@@ -1459,20 +1486,106 @@ impl Shell {
         self.s.search("");
         self.dress();
     }
-    /// The touch keyboard comes out to search, and goes with whatever ends it.
+    /// The panel owns its keyboard. Only the explicit Windows option needs
+    /// CoreInputView, and only that keyboard must be dismissed on the way out.
     fn typing(&mut self, on: bool) {
-        if on || self.s.typing {
-            keyboard::ask(on, !self.s.touch());
-            self.s.write(on);
-            self.asked = on.then(now);
-            // Finding it there, even if it never left, is then something new.
-            self.out &= !on;
+        self.dictation = None;
+        self.asked = None;
+        if on {
+            if self.out || self.s.keys {
+                keyboard::ask(false, false);
+            }
+            self.out = false;
+            self.s.show_keyboard();
+        } else if self.s.typing {
+            if self.s.board.is_none() {
+                keyboard::ask(false, false);
+            }
+            self.s.write(false);
         }
     }
+
+    fn board_action(&mut self, effect: kb::Effect) {
+        match effect {
+            kb::Effect::Edit => self.s.edit_text(),
+            kb::Effect::Close => self.typing(false),
+            kb::Effect::Done if self.s.nav.page() == Page::Name => {
+                // Keep the text and caret editable if Windows rejects a name.
+                if self.s.work.named_operation().is_some() {
+                    self.typing(false);
+                    self.choose(0);
+                } else {
+                    self.tell("Elige otro nombre válido.");
+                }
+            }
+            kb::Effect::Done => self.typing(false),
+            kb::Effect::Result(forward) if self.s.nav.page() != Page::Name => {
+                self.s.nav.step(forward, self.s.items());
+            }
+            kb::Effect::System => {
+                self.dictation = None;
+                self.s.write(true);
+                self.out = false;
+                self.asked = Some(now());
+                keyboard::ask(true, !self.s.touch());
+            }
+            kb::Effect::StartVoice => {
+                if let Some(board) = self.s.board.as_mut() {
+                    self.dictation = voice::start(self.hwnd, board);
+                }
+            }
+            kb::Effect::StopVoice => self.dictation = None,
+            _ => {}
+        }
+        self.render();
+    }
+
+    pub fn find(&mut self) {
+        if self.s.work.busy || !self.active() || !self.permitted() {
+            return;
+        }
+        match self.s.nav.page() {
+            Page::Apps | Page::Windows => self.library(),
+            Page::Library => (),
+            Page::Files if self.s.files.searchable() => (),
+            _ => return,
+        }
+        if !self.s.typing {
+            self.typing(true);
+        }
+        self.board_edit(kb::EditKey::SelectAll);
+    }
+
+    pub fn board_edit(&mut self, key: kb::EditKey) {
+        if self.s.work.busy || !self.active() || !self.permitted() {
+            return;
+        }
+        if let Some(board) = &mut self.s.board {
+            let effect = board.edit(key);
+            self.rearm_pad();
+            self.board_action(effect);
+        }
+    }
+
+    pub fn toggle_keyboard(&mut self) {
+        if matches!(self.s.nav.page(), Page::Windows | Page::Apps) {
+            self.find();
+            return;
+        }
+        if self.active() && self.permitted() && self.searching() && !self.s.work.busy {
+            self.typing(!self.s.typing);
+            self.rearm_pad();
+            self.render();
+        }
+    }
+
     /// It can also be brought out with the pad and put away with its own button.
     /// True if that changes something.
     fn look_for_keyboard(&mut self, t: u64) -> bool {
         self.next_look = t + 150;
+        if self.s.board.is_some() {
+            return false;
+        }
         let out = keyboard::shown();
         if !self.searching() {
             // Left out by another application, it covers the islands.
@@ -1490,8 +1603,8 @@ impl Shell {
             }
         } else if self.asked.is_some_and(|since| t >= since + PATIENCE) {
             self.asked = None;
-            self.s.keys = false;
-            self.tell("Abre el teclado con Legion L + B.");
+            self.s.show_keyboard();
+            self.tell("El teclado de Windows no está disponible.");
             return true;
         }
         false
@@ -1582,7 +1695,82 @@ impl Shell {
             "Cámbialo con izquierda y derecha."
         });
     }
+    fn clear_mixer(&mut self) {
+        self.channels = None;
+        self.adjusting = None;
+        self.adjustments = Default::default();
+        self.s.mixer = mixer::Listing::Loading;
+    }
+
+    fn read_mixer(&mut self) {
+        if self.adjusting.is_some() || self.channels.is_some() || !self.active() {
+            return;
+        }
+        self.s.nav.select(0);
+        self.s.mixer = mixer::Listing::Loading;
+        self.channels = Job::start(self.hwnd, self.session, mixer::list);
+        if self.channels.is_none() {
+            self.s.mixer = mixer::Listing::Unavailable;
+        }
+    }
+
+    fn change_channel(&mut self, index: usize, change: mixer::Change) {
+        let Some(row) = self.s.mixer.at(index) else {
+            return self.read_mixer();
+        };
+        if !self.adjustments.push(row, change) {
+            self.tell("Espera a que termine el ajuste de volumen.");
+            return;
+        }
+        self.send_adjustment();
+    }
+
+    fn send_adjustment(&mut self) {
+        if self.adjusting.is_some() || !self.active() {
+            return;
+        }
+        let Some((channel, change)) = self.adjustments.pop() else {
+            return;
+        };
+        self.adjusting = Job::start(self.hwnd, self.session, move |ok| {
+            mixer::change(&channel, change, ok)
+        });
+        if self.adjusting.is_none() {
+            self.adjustments = Default::default();
+            self.tell("No se pudo ajustar el volumen de la aplicación.");
+        }
+    }
+
+    fn update_mixer(&mut self, t: u64) -> bool {
+        if self.channels.is_none() && self.s.mixer == mixer::Listing::Loading {
+            self.read_mixer();
+        }
+        if let Some(result) = self.channels.as_ref().and_then(|job| job.poll(t)) {
+            self.channels = None;
+            self.s.mixer = result.unwrap_or(mixer::Listing::Unavailable);
+            self.s.nav.select(0);
+            self.rearm_pad();
+            self.dress();
+            return true;
+        }
+        if let Some(result) = self.adjusting.as_ref().and_then(|job| job.poll(t)) {
+            self.adjusting = None;
+            if result
+                .flatten()
+                .is_some_and(|row| self.s.mixer.update(&row))
+            {
+                self.send_adjustment();
+            } else {
+                self.adjustments = Default::default();
+                self.tell("La sesión de audio cambió o no respondió. Actualiza la lista.");
+            }
+            return true;
+        }
+        false
+    }
+
     fn clear_tray(&mut self) {
+        self.clear_mixer();
         self.details = None;
         self.area = None;
         self.icon_action = None;
@@ -1630,6 +1818,7 @@ impl Shell {
 
     fn update_tray(&mut self, t: u64) -> bool {
         match self.s.nav.page() {
+            Page::Mixer => return self.update_mixer(t),
             Page::Tray => {
                 if let Some(result) = self.details.as_ref().and_then(|job| job.poll(t)) {
                     self.details = None;
@@ -1682,10 +1871,14 @@ impl Shell {
             4 => self.sound(None),
             5 => self.setting("display"),
             6 => {
+                self.s.nav.push(Page::Mixer);
+                self.read_mixer();
+            }
+            7 => {
                 self.s.nav.push(Page::TrayIcons);
                 self.read_area();
             }
-            7 => self.setting("notifications"),
+            8 => self.setting("notifications"),
             _ => (),
         }
     }
@@ -1737,7 +1930,7 @@ impl Shell {
                 return;
             }
             3 => prefs.dock = !prefs.dock,
-            4 => prefs.reserved = !prefs.reserved,
+            4 => return self.s.nav.push(Page::Dock),
             _ => return self.slider_hint(),
         }
         self.save()
@@ -1746,6 +1939,7 @@ impl Shell {
         self.s.nav.select(i);
         let prefs = &mut self.s.prefs;
         match (self.s.nav.page(), i) {
+            (Page::Mixer, _) => self.change_channel(i, mixer::Change::Step(5 * by as i8)),
             (Page::Controls, 0) | (Page::Tray, 4) => self.sound(Some(5 * by as i8)),
             (Page::Controls, 1) | (Page::Tray, 5) => self.dim(5 * by),
             (Page::Options, 5 | 6) => {
@@ -1838,8 +2032,17 @@ impl Shell {
             },
             Page::Controls => self.control(i),
             Page::Tray => self.tray_control(i),
+            Page::Mixer => self.change_channel(i, mixer::Change::Toggle),
             Page::TrayIcons => self.choose_icon(i),
             Page::Options => self.option(i),
+            Page::Dock => {
+                if i == 0 {
+                    self.s.prefs.reserved = !self.s.prefs.reserved;
+                } else {
+                    self.s.prefs.modules.toggle(i - 1);
+                }
+                self.save();
+            }
             Page::Help => {
                 if let Some(link) = HELP[i].link {
                     self.s.nav.tab(link.tab());
@@ -1880,6 +2083,12 @@ impl Shell {
                 self.next_update = 0;
             }
             Page::TrayIcons => self.read_area(),
+            Page::Mixer => self.read_mixer(),
+            Page::Dock => {
+                self.s.prefs.modules = Default::default();
+                self.tell("Accesos de la barra restablecidos.");
+                self.save();
+            }
             Page::Options => {
                 self.s.prefs.theme = self.s.prefs.theme.next();
                 if self.from_home && self.s.palette.is_none() && !self.s.prefs.solid {
@@ -1923,6 +2132,11 @@ impl Shell {
             return;
         }
         if !self.permitted() || !self.active() {
+            return;
+        }
+        if let Some(board) = self.s.board.as_mut() {
+            let effect = board.pad(a);
+            self.board_action(effect);
             return;
         }
         let page = self.s.nav.page();
@@ -1982,6 +2196,19 @@ impl Shell {
         if !self.searching() || !self.permitted() || !self.active() {
             return;
         }
+        if let Some(board) = self.s.board.as_mut() {
+            let cap = if c == '\u{8}' {
+                Cap::Erase
+            } else {
+                Cap::Char(c)
+            };
+            let effect = board.apply(cap);
+            unsafe {
+                SetFocus(self.hwnd);
+            }
+            self.board_action(effect);
+            return;
+        }
         if self.s.nav.page() == Page::Name {
             self.s.work.type_char(c);
             unsafe {
@@ -2037,6 +2264,9 @@ impl Shell {
         }
     }
     pub fn page_by_touch(&mut self, a: Action) {
+        if self.s.board.is_some() {
+            return;
+        }
         let start = self.s.nav.start();
         let size = self.s.nav.per_page();
         if (a == Action::PrevPage && start > 0)
@@ -2059,6 +2289,21 @@ impl Shell {
         unsafe {
             SetFocus(self.hwnd);
         }
+        if let Some(board) = self.s.board.as_mut() {
+            let effect = if board.voice.modal() {
+                board.pad(a)
+            } else {
+                match a {
+                    Action::Confirm => kb::Effect::Done,
+                    Action::Left => board.apply(Cap::Left),
+                    Action::Right => board.apply(Cap::Right),
+                    Action::Up | Action::Down => kb::Effect::Result(a == Action::Down),
+                    _ => board.pad(a),
+                }
+            };
+            self.board_action(effect);
+            return;
+        }
         self.act(a)
     }
     pub fn click(&mut self, id: usize, h: isize, again: bool) {
@@ -2074,6 +2319,35 @@ impl Shell {
             return;
         }
         if !self.permitted() || !self.active() {
+            return;
+        }
+        if let Some(board) = self.s.board.as_mut() {
+            if id >= kb::FIRST {
+                let repeated = board.cap(id - kb::FIRST).is_some_and(Cap::repeats);
+                if !repeated && (again || !self.guard.accepts(id as u64, now(), 210)) {
+                    return;
+                }
+                unsafe {
+                    SetFocus(self.hwnd);
+                }
+                let effect = board.press(id);
+                self.board_action(effect);
+            } else if !again
+                && !board.voice.modal()
+                && board.field != kb::Field::Name
+                && (CARD..CARD + self.s.items()).contains(&id)
+                && self.guard.accepts(id as u64, now(), 210)
+            {
+                let index = id - CARD;
+                // Keep the search in list mode while resolving the displayed
+                // row. In particular an empty search may use a different order.
+                self.s.nav.select(index);
+                self.choose(index);
+                self.render();
+            }
+            return;
+        }
+        if id >= kb::FIRST {
             return;
         }
         let action = match id {
@@ -2196,6 +2470,7 @@ impl Shell {
             self.next_check = t + 450;
         }
         let mut repaint = self.update_tray(t);
+        repaint |= voice::poll(&mut self.dictation, self.s.board.as_mut());
         if !self.visible {
             return;
         }
@@ -2270,7 +2545,7 @@ impl Shell {
             SetFocus(self.hwnd);
         }
         self.guard.record_pad(action, sampled);
-        if action == Action::Help && self.searching() {
+        if action == Action::Help && self.searching() && self.s.board.is_none() {
             self.typing(true);
             self.render();
             return false;
@@ -2300,6 +2575,9 @@ impl Shell {
                     }
                 }
             }
+        }
+        if self.s.nav.page() != Page::Mixer {
+            self.clear_mixer();
         }
         if self.s.nav.page() != Page::TrayIcons {
             self.area = None;
@@ -2390,12 +2668,17 @@ fn parse_preferences(text: &str) -> Preferences {
             .and_then(|v| v.parse().ok())
             .unwrap_or_default(),
     );
+    p.modules = words
+        .next()
+        .and_then(|v| v.parse().ok())
+        .and_then(legion_panel::dock::Modules::from_code)
+        .unwrap_or_default();
     p
 }
 fn save_preferences(p: &Preferences) -> bool {
     use std::io::Write;
     let text = format!(
-        "v1 {} {} {} {} {} {} {} {}\n",
+        "v1 {} {} {} {} {} {} {} {} {}\n",
         p.solid as u8,
         p.previews as u8,
         p.no_pad as u8,
@@ -2403,7 +2686,8 @@ fn save_preferences(p: &Preferences) -> bool {
         p.right,
         p.dock as u8,
         p.reserved as u8,
-        p.theme as u8
+        p.theme as u8,
+        p.modules.code()
     );
     let Some(path) = preferences_path() else {
         return false;
@@ -2441,6 +2725,12 @@ mod tests {
         assert!(parse_preferences("").reserved);
         use legion_panel::home::Theme;
         assert_eq!(old.theme, Theme::Auto);
+        assert_eq!(old.modules, Default::default());
+        assert_eq!(parse_preferences("v1 1 0 1 -1 2 1 0 3 6").modules.code(), 6);
+        assert_eq!(
+            parse_preferences("v1 1 0 1 -1 2 1 0 3 192").modules,
+            Default::default()
+        );
         assert_eq!(parse_preferences("v1 1 0 1 -1 2 1 0 3").theme, Theme::Ember);
         assert_eq!(parse_preferences("v1 1 0 1 -1 2 1 0 99").theme, Theme::Auto);
         assert!(!parse_preferences("v1 0 1 0 0 0 0 0").reserved);

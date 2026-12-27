@@ -59,15 +59,80 @@ fn tray_volume_and_paged_icons_preserve_the_way_back_to_settings() {
     assert_eq!(nav.act(Action::Right, TRAY), Effect::Adjust(5, 1));
     nav.act(Action::Down, TRAY);
     assert_eq!(nav.act(Action::Confirm, TRAY), Effect::Choose(6));
+    nav.push(Page::Mixer);
+    assert_eq!(nav.act(Action::Confirm, 0), Effect::Stay);
+    nav.act(Action::NextPage, 9);
+    assert_eq!(nav.act(Action::Down, 9), Effect::Stay);
+    assert_eq!(nav.act(Action::Right, 9), Effect::Adjust(7, 1));
+    assert_eq!(nav.act(Action::Confirm, 9), Effect::Choose(7));
+    assert_eq!(nav.back(), Effect::Stay);
+    assert_eq!((nav.page(), nav.selected()), (Page::Tray, 6));
+    nav.act(Action::Down, TRAY);
+    assert_eq!(nav.act(Action::Confirm, TRAY), Effect::Choose(7));
     nav.push(Page::TrayIcons);
     assert_eq!(nav.act(Action::Confirm, 0), Effect::Stay);
     nav.act(Action::NextPage, 7);
     assert_eq!(nav.act(Action::Confirm, 7), Effect::Choose(6));
     assert_eq!(nav.act(Action::Confirm, 1), Effect::Stay);
     assert_eq!(nav.back(), Effect::Stay);
-    assert_eq!((nav.page(), nav.selected()), (Page::Tray, 6));
+    assert_eq!((nav.page(), nav.selected()), (Page::Tray, 7));
     assert_eq!(nav.back(), Effect::Stay);
     assert_eq!(nav.page(), Page::Controls);
+}
+
+#[test]
+fn a_dictated_folder_name_needs_a_review_before_the_file_confirmation() {
+    use legion_panel::keyboard::{self as kb, Effect as Key};
+    let mut s = ui::State::default();
+    s.nav.push(Page::Files);
+    s.nav.push(Page::Name);
+    s.work.begin_name(None);
+    s.show_keyboard();
+    let mic = kb::FIRST + kb::MICROPHONE;
+    assert!(ui::frame(&s, 1280, 800).target(mic).is_some());
+    let press = |s: &mut ui::State, id| s.board.as_mut().unwrap().press(id);
+    assert_eq!(press(&mut s, mic), Key::StartVoice);
+    let listening = ui::frame(&s, 1280, 800);
+    assert!(listening.target(kb::ACCEPT).is_none());
+    assert!(listening.target(kb::DISCARD).is_some());
+    s.board
+        .as_mut()
+        .unwrap()
+        .recognized(Ok("Viaje a Cádiz".to_owned()));
+    let review = ui::frame(&s, 1280, 800);
+    assert!(review.target(kb::ACCEPT).is_some());
+    assert!(review.target(kb::FIRST + kb::COUNT - 1).is_none());
+    assert!(s.work.named_operation().is_none());
+    assert_eq!(press(&mut s, kb::ACCEPT), Key::Edit);
+    s.edit_text();
+    assert_eq!(s.work.name, "Viaje a Cádiz");
+    assert_eq!(s.nav.page(), Page::Name);
+    assert!(s.work.request.is_none());
+    assert_eq!(press(&mut s, kb::FIRST + kb::COUNT - 1), Key::Done);
+    s.write(false);
+    assert!(s.board.is_none());
+    assert!(s.work.named_operation().is_some());
+    assert!(s.work.request.is_none());
+    assert!(!s.work.busy);
+}
+
+#[test]
+fn losing_the_keyboard_drops_unreviewed_words_and_selection() {
+    use legion_panel::keyboard::{Cap, EditKey, Voice};
+    let mut s = ui::State::default();
+    s.search("música");
+    s.show_keyboard();
+    let board = s.board.as_mut().unwrap();
+    board.edit(EditKey::SelectAll);
+    board.apply(Cap::Voice);
+    board.recognized(Ok("desconocido".to_owned()));
+    s.write(false);
+    s.show_keyboard();
+    let board = s.board.as_ref().unwrap();
+    assert_eq!(board.voice, Voice::Idle);
+    assert!(!board.all_selected());
+    assert_eq!(board.text, "música");
+    assert_eq!(s.query, "música");
 }
 
 #[test]

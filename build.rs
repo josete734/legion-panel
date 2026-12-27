@@ -1,3 +1,6 @@
+#[path = "resources/mark.rs"]
+mod mark;
+
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
@@ -40,7 +43,7 @@ fn main() {
 }
 
 fn compile_resources(name: &str, out: &std::path::Path) {
-    fs::write(out.join("panel.ico"), icon(name == "practicar")).unwrap();
+    fs::write(out.join("panel.ico"), icon(name)).unwrap();
     let msvc = env::var("CARGO_CFG_TARGET_ENV").unwrap() == "msvc";
     let file = if msvc { "panel.res" } else { "panel.o" };
     let mut rc = if msvc {
@@ -66,9 +69,9 @@ fn compile_resources(name: &str, out: &std::path::Path) {
     );
 }
 
-// Multi-resolution BGRA icon with a directional pad and a pair of buttons.
-fn icon(practice: bool) -> Vec<u8> {
-    let sizes = [16u32, 32, 48, 64, 128];
+// Multi-resolution DIBs for Explorer, title bars, the taskbar and tray.
+fn icon(name: &str) -> Vec<u8> {
+    let sizes = [16u32, 20, 24, 32, 40, 48, 64, 96, 128, 256];
     let mut header = vec![0, 0, 1, 0, sizes.len() as u8, 0];
     let mut data = vec![];
     for n in sizes {
@@ -81,39 +84,18 @@ fn icon(practice: bool) -> Vec<u8> {
         for v in [40, n, 2 * n, 0x200001, 0, 4 * n * n, 0, 0, 0, 0] {
             data.extend(v.to_le_bytes())
         }
+        let mut transparent = vec![0u8; mask as usize];
         for row in (0..n).rev() {
             for col in 0..n {
-                let x = (col as f32 + 0.5) / n as f32;
-                let y = (row as f32 + 0.5) / n as f32;
-                let a = ((x - 0.5).abs() - 0.25).max(0.);
-                let b = ((y - 0.5).abs() - 0.25).max(0.);
-                let alpha = ((0.23 - a.hypot(b)) * n as f32 + 0.5).clamp(0., 1.);
-                let u = (x - 0.31).abs();
-                let v = (y - 0.5).abs();
-                let rgb = if u.min(v) < 0.048 && u.max(v) < 0.155 {
-                    [248, 247, 226]
-                } else if (x - 0.63).hypot(y - 0.57) < 0.069 {
-                    [170, 245, 162]
-                } else if (x - 0.76).hypot(y - 0.42) < 0.069 {
-                    [251, 215, 120]
-                } else if practice {
-                    [
-                        (61. - 29. * y) as u8,
-                        (155. - 72. * y) as u8,
-                        (23. - 14. * y) as u8,
-                    ]
-                } else {
-                    [
-                        (130. - 80. * y) as u8,
-                        (80. - 58. * y) as u8,
-                        (41. - 34. * y) as u8,
-                    ]
-                };
-                data.extend(rgb);
-                data.push((alpha * 255.) as u8);
+                let pixel = mark::pixel(name, n, col, row);
+                if pixel[3] == 0 {
+                    let byte = (n - 1 - row) * n.div_ceil(32) * 4 + col / 8;
+                    transparent[byte as usize] |= 0x80 >> (col % 8);
+                }
+                data.extend(pixel);
             }
         }
-        data.resize(data.len() + mask as usize, 0);
+        data.extend(transparent);
     }
     header.extend(data);
     header

@@ -94,7 +94,11 @@ fn exclusions_clear(
 }
 
 #[cfg(windows)]
-pub use native::{activate, allowed, foreground, is_foreground, list, running, valid};
+pub(crate) use native::executable;
+#[cfg(windows)]
+pub use native::{
+    activate, allowed, foreground, foreground_target, is_foreground, list, running, valid,
+};
 
 #[cfg(windows)]
 mod native {
@@ -205,7 +209,7 @@ mod native {
             .then_some(id)
     }
 
-    fn executable(pid: u32) -> Option<String> {
+    pub(crate) fn executable(pid: u32) -> Option<String> {
         // SAFETY: only query the process image. len is measured in UTF-16
         // code units, including space for a terminator on input.
         let mut out = [0u16; 32768];
@@ -297,6 +301,19 @@ mod native {
             },
             exe,
         })
+    }
+
+    /// Identify an input destination without reading a window title.
+    pub fn foreground_target() -> Option<Window> {
+        let hwnd = unsafe { GetForegroundWindow() };
+        let pid = process_id(hwnd)?;
+        let w = Window {
+            hwnd: hwnd as isize,
+            pid,
+            title: String::new(),
+            exe: executable(pid)?,
+        };
+        is_foreground(&w).then_some(w)
     }
 
     pub fn foreground() -> Option<Window> {

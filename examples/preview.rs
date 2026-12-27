@@ -1,5 +1,6 @@
 //! Renders the panel on the Mac with the code the console runs.
 //! cargo run --release --example preview -- <material> <output> [film | part of a name]
+//! cargo run --release --example preview -- --gallery <output> [icon directory] (stills only)
 //! cargo run --release --example preview -- --demo <output> [icon directory]  (no material required)
 #[cfg(windows)]
 fn main() {}
@@ -9,11 +10,14 @@ fn main() {
     let mut args = std::env::args_os().skip(1).map(std::path::PathBuf::from);
     let (Some(from), Some(to)) = (args.next(), args.next()) else {
         eprintln!(
-            "preview <material> <output> [film | part of a name]\npreview --demo <output> [icon directory]"
+            "preview <material> <output> [film | part of a name]\npreview --demo <output> [icon directory]\npreview --gallery <output> [icon directory]"
         );
         std::process::exit(2);
     };
     std::fs::create_dir_all(&to).unwrap();
+    if from == std::path::Path::new("--gallery") {
+        return mac::gallery(&to, args.next().as_deref());
+    }
     if from == std::path::Path::new("--demo") {
         return mac::demo(&to, args.next().as_deref());
     }
@@ -91,15 +95,126 @@ mod mac {
     const SIZE: (i32, i32) = (1920, 1200);
     const FPS: u32 = 60;
 
+    // Original sample icons for a redistributable demo. Real installations
+    // use Windows icons and never call this renderer.
+    fn demo_icon(glyph: char, top: u32, bottom: u32) -> Image {
+        use legion_panel::{canvas::mix, icons};
+        let mut img = Image::new(192, 192, 0);
+        let mut c = img.canvas();
+        let tile = Shape::new(4., 4., 184., 184., 46.);
+        c.fill(tile, top);
+        for y in 4..188 {
+            let weight = ((y - 4) * 255 / 183) as u32;
+            for x in 4..188 {
+                let value = &mut c.row(y, x, x + 1)[0];
+                if *value >> 24 == 255 {
+                    *value = mix(top, bottom, weight);
+                }
+            }
+        }
+        let white = 0xfffe_ffff;
+        match glyph {
+            icons::PENCIL => {
+                c.fill(Shape::new(4., 4., 184., 84., 46.), 0xffff_c53e);
+                c.fill(Shape::new(4., 47., 184., 40., 0.), 0xffff_ba29);
+                c.fill(Shape::new(4., 59., 184., 32., 0.), white);
+                for i in 0..4 {
+                    c.fill(
+                        Shape::new(22., 79. + i as f32 * 25., 148., 3., 1.),
+                        0xffb3_c4d0,
+                    );
+                }
+                c.fill(Shape::new(45., 59., 3., 121., 1.), 0xffec_9c99);
+            }
+            icons::CLOCK => {
+                c.fill(Shape::circle(96., 96., 79.), white);
+                for i in 0..12 {
+                    let a = i as f32 * std::f32::consts::TAU / 12.;
+                    c.fill(
+                        Shape::circle(
+                            96. + a.cos() * 65.,
+                            96. + a.sin() * 65.,
+                            if i % 3 == 0 { 4. } else { 2. },
+                        ),
+                        0xff29_3953,
+                    );
+                }
+                for (angle, length, radius, color) in [
+                    (-2.44f32, 36, 5., 0xff14_253f),
+                    (-0.88, 52, 4., 0xff14_253f),
+                    (1.72, 57, 1.8, 0xffef_671e),
+                ] {
+                    for d in 0..=length {
+                        c.fill(
+                            Shape::circle(
+                                96. + angle.cos() * d as f32,
+                                96. + angle.sin() * d as f32,
+                                radius,
+                            ),
+                            color,
+                        );
+                    }
+                }
+                c.fill(Shape::circle(96., 96., 6.), 0xffff_802e);
+            }
+            icons::FOLDER => {
+                c.fill(Shape::new(20., 43., 71., 40., 12.), 0xfff3_9420);
+                c.fill(Shape::new(20., 57., 152., 85., 13.), 0xfff3_9420);
+                c.fill(Shape::new(29., 67., 134., 75., 8.), white);
+                c.fill(Shape::new(19., 79., 154., 74., 12.), 0xffff_d76c);
+                c.fill(Shape::new(36., 97., 54., 7., 3.), 0xffca_7d22);
+            }
+            icons::IMAGE => {
+                c.fill(Shape::circle(130., 55., 24.), 0xffff_df82);
+                for x in 15..177 {
+                    let hill = (105. + 19. * ((x as f32 - 85.) / 27.).sin()).round();
+                    let rise = (135. + 14. * ((x as f32 - 10.) / 29.).sin()).round();
+                    for (edge, tone) in [(hill, 0xff6e_d6aa), (rise, 0xff24_928d)] {
+                        c.within(Rect::new(x, edge as i32, 1, 190));
+                        c.fill(tile, tone);
+                    }
+                }
+                c.within(Rect::new(0, 0, 192, 192));
+            }
+            icons::TERMINAL => {
+                c.fill(Shape::new(20., 29., 152., 134., 18.), 0xff0a_1726);
+                for (i, color) in [0xffed_8163, 0xffff_cf51, 0xff6c_d9a5]
+                    .into_iter()
+                    .enumerate()
+                {
+                    c.fill(Shape::circle(36. + i as f32 * 15., 44., 4.7), color);
+                }
+                c.icon(glyph, 96., 94., 99., 0xff97_f3d3);
+            }
+            icons::SUN => {
+                c.fill(Shape::circle(96., 91., 39.), 0xffff_f1ad);
+                c.icon(glyph, 132., 96., 91., 0xffff_e19b);
+                for (x, y, r) in [(91., 139., 17.), (117., 128., 28.), (145., 138., 18.)] {
+                    c.fill(Shape::circle(x, y, r), white);
+                }
+                c.fill(Shape::new(90., 138., 56., 18., 0.), white);
+            }
+            _ => c.icon(glyph, 112., 96., 96., white),
+        }
+        c.stroke(tile, 2., 0x4cff_ffff);
+        img
+    }
+
     fn demo_state(from: Option<&Path>) -> State {
         use legion_panel::icons;
         let apps = [
-            ("Notas", icons::PENCIL, 0xffffce7b),
-            ("Galería", icons::IMAGE, 0xffa4bcff),
-            ("Terminal", icons::TERMINAL, 0xff71e2c0),
-            ("Mapas", icons::GLOBE, 0xff86d5ff),
-            ("Carpetas", icons::FOLDER, 0xffffa176),
-            ("Reloj", icons::CLOCK, 0xffd5aafa),
+            ("Notas", icons::PENCIL, 0xffff_ffff, 0xffea_f2fa),
+            ("Galería", icons::IMAGE, 0xff3d_90f5, 0xffbf_eaff),
+            ("Terminal", icons::TERMINAL, 0xff5d_718a, 0xff1a_2536),
+            ("Navegador", icons::GLOBE, 0xff52_cbf9, 0xff05_58d8),
+            ("Archivos", icons::FOLDER, 0xffff_f5da, 0xffee_aa42),
+            ("Reloj", icons::CLOCK, 0xff48_5062, 0xff10_1725),
+            ("Música", icons::MUSIC, 0xfffd_8784, 0xffde_2957),
+            ("Tiempo", icons::SUN, 0xff32_91fa, 0xff47_cbf6),
+            ("Reproductor", icons::PLAY, 0xffb6_8dec, 0xff62_44bf),
+            ("Llamadas", icons::HEADPHONES, 0xff76_ded7, 0xff12_8da5),
+            ("Documentos", icons::FILE_TEXT, 0xff93_b8fd, 0xff29_59c9),
+            ("Descargas", icons::DOWNLOAD, 0xff5d_d597, 0xff17_9767),
         ];
         // Optional local fixtures only. Do not load desktops, cover art,
         // personal names, preferences or launch commands from this directory.
@@ -122,7 +237,7 @@ mod mac {
         let names: Vec<_> = if from.is_some() {
             fixtures.iter().map(|(name, _)| *name).collect()
         } else {
-            apps.iter().map(|(name, _, _)| *name).collect()
+            apps.iter().map(|(name, ..)| *name).collect()
         };
         let mut catalog = launch::catalog(
             names
@@ -139,6 +254,16 @@ mod mac {
         catalog.retain(|app| app.id.starts_with("demo!"));
         catalog.sort_by(|a, b| a.id.cmp(&b.id));
         assert_eq!(catalog.len(), names.len());
+        if from.is_none() {
+            for (i, exe) in [
+                (3, "browser.exe"),
+                (6, "music.exe"),
+                (8, "player.exe"),
+                (9, "call.exe"),
+            ] {
+                catalog[i].exe = exe.into();
+            }
+        }
         let mut area = legion_panel::area::demo();
         let icons: Vec<_> = if let Some(dir) = from {
             if let legion_panel::area::Listing::Ready(entries) = &mut area {
@@ -157,13 +282,7 @@ mod mac {
                 .collect()
         } else {
             apps.iter()
-                .map(|&(_, glyph, color)| {
-                    let mut img = Image::new(160, 160, 0);
-                    let mut c = img.canvas();
-                    c.fill(Shape::new(0., 0., 160., 160., 42.), color);
-                    c.icon(glyph, 96., 80., 80., 0xff111c35);
-                    Some(Rc::new(img))
-                })
+                .map(|&(_, glyph, a, b)| Some(Rc::new(demo_icon(glyph, a, b))))
                 .collect()
         };
         let titles = if from.is_some() {
@@ -208,6 +327,7 @@ mod mac {
                 },
             },
             area,
+            mixer: legion_panel::mixer::Listing::demo(),
             online: true,
             pad: Pad::Ready,
             clock: Clock {
@@ -338,10 +458,199 @@ mod mac {
         }
     }
 
+    fn still_png(path: &Path, image: &Image) {
+        let mut png = ffmpeg(
+            (image.w as i32, image.h as i32),
+            1,
+            path,
+            &["-frames:v", "1", "-update", "1"],
+        );
+        send(&mut png, image);
+        assert!(png.wait().unwrap().success());
+    }
+
+    fn panel_still(s: &State, size: (i32, i32)) -> Image {
+        let (w, h) = size;
+        let desk = Desk::new(home::wallpaper(w, h, s.clock, s.prefs.theme), h);
+        let mut screen = Image::new(w, h, 0);
+        let frame = ui::frame(s, w, h);
+        let mut stage = Stage::new(0., true);
+        stage.aim(&frame, 0.);
+        stage.draw(&mut screen.canvas(), &Ground::Desktop(&desk), 1.);
+        screen
+    }
+
+    pub fn gallery(to: &Path, from: Option<&Path>) {
+        use legion_panel::{
+            dock::Status,
+            keyboard::{self as kb, Cap, Field, Keyboard, Voice},
+        };
+        let mut s = demo_state(from);
+        s.home_open = home::usage(&s, &s.windows);
+        let high = Palette::system(0xff00_0000, 0xffff_ffff, 0xffff_e434, 0xff00_0000);
+        let save = |name: &str, image: &Image| still_png(&to.join(format!("{name}.png")), image);
+        let show = |name: &str, s: &State| save(name, &panel_still(s, SIZE));
+        let (w, h) = SIZE;
+        let p = s.prefs.theme.palette(s.clock.hour);
+        let status = Status {
+            width: w,
+            height: h,
+            palette: p,
+            battery: s.battery,
+            folded: false,
+            clock: s.clock,
+            signals: legion_panel::tray::Signals {
+                link: s.tray.link,
+                sound: s.volume,
+            },
+        };
+        let mut wall =
+            home::themed(w, h, s.clock, None, None, &home::pins(&s), s.prefs.theme).image;
+        let strip = status.draw_on_desktop(None);
+        let (sw, sh) = (strip.image.w as i32, strip.image.h as i32);
+        wall.canvas().image(
+            &strip.image,
+            Shape::of(Rect::new((w - sw) / 2, h - sh - sh / 10, sw, sh), 0.),
+        );
+        save("desktop", &wall);
+        let pins = s
+            .favorites
+            .iter()
+            .take(3)
+            .map(|&i| (i, s.icons[i].clone().unwrap()))
+            .collect::<Vec<_>>();
+        let mut working = home::wallpaper(w, h, s.clock, s.prefs.theme);
+        let run = [0, 1, 2].map(|i| legion_panel::dock::Running {
+            icon: s.looks[i].icon.clone(),
+            active: i == 0,
+        });
+        let bar = status.draw_with_running(None, &pins, &run);
+        let (bw, bh) = (bar.image.w as i32, bar.image.h as i32);
+        working.canvas().image(
+            &bar.image,
+            Shape::of(Rect::new((w - bw) / 2, h - bh - bh / 10, bw, bh), 0.),
+        );
+        save("bar", &working);
+        s.nav.tab(3);
+        s.nav.push(Page::Tray);
+        show("tray", &s);
+        s.nav.push(Page::Mixer);
+        show("mixer", &s);
+        s.nav.tab(3);
+        s.nav.push(Page::Options);
+        s.nav.push(Page::Dock);
+        s.nav.select(2);
+        show("bar-settings", &s);
+        s.nav.tab(1);
+        s.search("");
+        show("library", &s);
+        s.show_keyboard();
+        show("keyboard", &s);
+        s.pad = Pad::Missing;
+        show("keyboard-touch", &s);
+        save("keyboard-portrait", &panel_still(&s, (800, 1280)));
+        s.board.as_mut().unwrap().apply(Cap::Numbers);
+        show("numbers", &s);
+        s.board.as_mut().unwrap().apply(Cap::Letters);
+        s.board.as_mut().unwrap().apply(Cap::Voice);
+        s.board.as_mut().unwrap().voice = Voice::Listening;
+        show("listening", &s);
+        s.board.as_mut().unwrap().recognized(Ok("Música".into()));
+        show("voice", &s);
+        s.board.as_mut().unwrap().press(kb::ACCEPT);
+        s.edit_text();
+        show("inserted", &s);
+        s.write(false);
+        s.nav.tab(1);
+        s.nav.push(Page::Files);
+        s.files.enter(1);
+        s.files
+            .finish(Some(legion_panel::files::Listing::sample_documents()), None);
+        s.pad = Pad::Ready;
+        show("files", &s);
+        s.show_keyboard();
+        s.board.as_mut().unwrap().apply(Cap::Char('m'));
+        s.edit_text();
+        show("file-search", &s);
+        s.palette = Some(high);
+        show("keyboard-contrast", &s);
+        s.palette = None;
+        s.write(false);
+        s.nav.push(Page::Name);
+        s.show_keyboard();
+        let board = s.board.as_mut().unwrap();
+        board.apply(Cap::Voice);
+        board.recognized(Ok("W".repeat(120)));
+        save("voice-long", &panel_still(&s, (800, 1280)));
+        let external = Keyboard::new(Field::External, "");
+        let face = ui::keyboard_ui::floating(&external, w, h, &p, false);
+        let image = face.surface(None, &p);
+        let (kw, kh) = (image.w as i32, image.h as i32);
+        let mut work = home::wallpaper(w, h, s.clock, s.prefs.theme);
+        work.canvas().image(
+            &image,
+            Shape::of(Rect::new((w - kw) / 2, h - kh - kh / 22, kw, kh), 0.),
+        );
+        save("floating", &work);
+    }
+
+    fn demo_floating(out: &mut std::process::Child, s: &State, to: &Path) {
+        use legion_panel::keyboard::{self as kb, Field, Keyboard};
+        let (w, h) = SIZE;
+        let p = s.prefs.theme.palette(s.clock.hour);
+        let mut board = Keyboard::new(Field::External, "");
+        let work = home::wallpaper(w, h, s.clock, s.prefs.theme);
+        for (frame, key) in [
+            (0, None),
+            (64, Some(kb::FIRST + 30)),
+            (116, Some(kb::FIRST + 30)),
+            (162, Some(kb::POSITION)),
+        ] {
+            if let Some(id) = key {
+                board.press(id);
+            }
+            let top = frame == 162;
+            let face = ui::keyboard_ui::floating(&board, w, h, &p, top);
+            let surface = face.surface(None, &p);
+            let (kw, kh) = (surface.w as i32, surface.h as i32);
+            let edge = if top { kh / 22 } else { h - kh - kh / 22 };
+            let mut shown = work.clone();
+            for n in 0..match frame {
+                0 => 64,
+                64 => 52,
+                116 => 46,
+                _ => 58,
+            } {
+                let ms = if frame == 0 || top {
+                    n * 1000 / u64::from(FPS)
+                } else {
+                    kb::REVEAL_MS
+                };
+                if n == 0 || ms < kb::REVEAL_MS + 17 {
+                    let (dy, alpha) = kb::reveal(ms, kh, top);
+                    let mut image = work.clone();
+                    let area = Shape::of(Rect::new((w - kw) / 2, edge + dy, kw, kh), 0.);
+                    image.canvas().image(&surface, area);
+                    if alpha < 255 {
+                        for (pixel, &base) in image.px.iter_mut().zip(&work.px) {
+                            *pixel = legion_panel::canvas::mix(base, *pixel, u32::from(alpha));
+                        }
+                    }
+                    shown = image;
+                }
+                if frame == 0 && n == 36 {
+                    still_png(&to.join("floating.png"), &shown);
+                }
+                send(out, &shown);
+            }
+        }
+    }
+
     pub fn demo(to: &Path, from: Option<&Path>) {
         use legion_panel::{
             files::Listing,
             icons,
+            keyboard::{self as kb, Cap, Voice},
             tasks::{Menu, Request},
         };
         let path = to.join(format!(
@@ -433,6 +742,18 @@ mod mac {
                 stage.draw(&mut screen.canvas(), &Ground::Desktop(&desk), time(tick));
                 if i + 8 == frames {
                     let still = match s.nav.page() {
+                        Page::Name if s.board.is_some() => match &s.board.as_ref().unwrap().voice {
+                            Voice::Review(_) => Some("dictation-review"),
+                            Voice::Listening => Some("listening"),
+                            _ => None,
+                        },
+                        Page::Library if s.board.is_some() => match s.query.as_str() {
+                            "" => Some("keyboard"),
+                            "ter" => Some("keyboard-results"),
+                            _ => None,
+                        },
+                        Page::Mixer if s.nav.selected() == 0 => Some("mixer"),
+                        Page::Dock if s.nav.selected() == 2 => Some("bar-settings"),
                         Page::Library
                             if s.nav.grid() && s.notice.is_empty() && s.nav.selected() == 0 =>
                         {
@@ -482,6 +803,21 @@ mod mac {
         hold(&s, 25, None);
         s.nav.select(6);
         hold(&s, 32, Some(ui::CARD + 6));
+        s.nav.push(Page::Mixer);
+        hold(&s, 64, Some(ui::MORE));
+        if let legion_panel::mixer::Listing::Ready(channels) = &mut s.mixer {
+            channels[0].level += 5;
+        }
+        hold(&s, 31, None);
+        s.nav.select(1);
+        hold(&s, 34, Some(ui::CARD + 1));
+        if let legion_panel::mixer::Listing::Ready(channels) = &mut s.mixer {
+            channels[1].muted = true;
+        }
+        hold(&s, 54, Some(ui::HEADER_BACK));
+        s.nav.back();
+        s.nav.select(7);
+        hold(&s, 38, Some(ui::CARD + 7));
         s.nav.push(Page::TrayIcons);
         hold(&s, 62, None);
         s.nav.select(1);
@@ -523,7 +859,24 @@ mod mac {
             hold(&s, 62, Some(ui::PREV_PAGE));
             s.nav.act(legion_panel::input::Action::PrevPage, s.items());
         }
-        hold(&s, 81, Some(ui::EXTRA));
+        hold(&s, 54, Some(ui::FIND));
+        s.show_keyboard();
+        hold(&s, 60, None);
+        for ch in "ter".chars() {
+            let b = s.board.as_ref().unwrap();
+            let index = (0..kb::COUNT)
+                .find(|&i| b.cap(i) == Some(Cap::Char(ch)))
+                .unwrap();
+            hold(&s, 18, Some(kb::FIRST + index));
+            s.board.as_mut().unwrap().press(kb::FIRST + index);
+            s.edit_text();
+        }
+        hold(&s, 65, Some(kb::CLEAR));
+        s.board.as_mut().unwrap().press(kb::CLEAR);
+        s.edit_text();
+        hold(&s, 32, Some(kb::CLOSE));
+        s.write(false);
+        hold(&s, 60, Some(ui::EXTRA));
         s.nav.push(Page::LibraryOptions);
         s.nav.select(1);
         hold(&s, 44, Some(ui::CARD + 1));
@@ -608,13 +961,22 @@ mod mac {
         hold(&s, 72, Some(ui::CARD));
         s.work.begin_name(None);
         s.nav.push(Page::Name);
-        hold(&s, 33, None);
+        s.show_keyboard();
         let name = entries[2].label();
-        for c in name.chars() {
-            s.work.type_char(c);
-            hold(&s, 6, None);
-        }
-        hold(&s, 36, Some(ui::CARD));
+        hold(&s, 55, Some(kb::FIRST + kb::MICROPHONE));
+        // Synthetic events only. The renderer never opens a microphone.
+        let b = s.board.as_mut().unwrap();
+        b.press(kb::FIRST + kb::MICROPHONE);
+        b.voice = Voice::Listening;
+        hold(&s, 60, None);
+        s.board.as_mut().unwrap().recognized(Ok(name.clone()));
+        hold(&s, 52, None);
+        s.board.as_mut().unwrap().pad(Action::Right);
+        hold(&s, 47, Some(kb::ACCEPT));
+        s.board.as_mut().unwrap().press(kb::ACCEPT);
+        s.edit_text();
+        hold(&s, 45, Some(kb::FIRST + 37));
+        s.write(false);
         s.work.request = Some(Request::Change(s.work.named_operation().unwrap()));
         s.nav.push(Page::Confirm);
         hold(&s, 62, None);
@@ -647,6 +1009,17 @@ mod mac {
         s.nav.push(Page::Options);
         hold(&s, 45, None);
         s.nav.select(4);
+        hold(&s, 34, Some(ui::CARD + 4));
+        s.nav.push(Page::Dock);
+        s.nav.select(2);
+        hold(&s, 61, None);
+        s.nav.select(5);
+        for _ in 0..2 {
+            hold(&s, 42, Some(ui::CARD + 5));
+            s.prefs.modules.toggle(legion_panel::dock::Modules::MUSIC);
+        }
+        hold(&s, 33, Some(ui::HEADER_BACK));
+        s.nav.back();
         hold(&s, 54, Some(ui::EXTRA));
         for _ in 0..4 {
             s.prefs.theme = s.prefs.theme.next();
@@ -664,6 +1037,7 @@ mod mac {
         )
         .image;
         demo_bar(&mut out, &updated, &mut s, true);
+        demo_floating(&mut out, &s, to);
         drop(out.stdin.take());
         assert!(out.wait().unwrap().success());
         println!("{}", path.display());

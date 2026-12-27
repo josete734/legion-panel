@@ -9,19 +9,21 @@ use windows::{
 
 /// Only a request. This is the one that also works from the pad and the mouse:
 /// InputPane.TryShow shows nothing unless a finger was the last thing used.
-pub fn ask(on: bool, pad: bool) {
+pub fn ask(on: bool, pad: bool) -> bool {
     let kind = if pad {
         CoreInputViewKind::Gamepad
     } else {
         CoreInputViewKind::Keyboard
     };
-    let _ = CoreInputView::GetForCurrentView().and_then(|view| {
-        if on {
-            view.TryShowWithKind(kind)
-        } else {
-            view.TryHide()
-        }
-    });
+    CoreInputView::GetForCurrentView()
+        .and_then(|view| {
+            if on {
+                view.TryShowWithKind(kind)
+            } else {
+                view.TryHide()
+            }
+        })
+        .unwrap_or(false)
 }
 
 /// Whether it is taking up a part of the screen.

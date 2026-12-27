@@ -493,6 +493,13 @@ pub fn measure(face: Face, size: f32, s: &str) -> f32 {
     layout(face, size, s, |_, _| true)
 }
 
+/// A speech confirmation must be able to display every character that
+/// will be inserted. Never silently omit a missing glyph in a review.
+pub(crate) fn can_review(s: &str) -> bool {
+    let font = font(Face::Medium);
+    s.chars().all(|c| c == ' ' || font.glyph_id(c).0 != 0)
+}
+
 /// Whether anything of `s` can be drawn.
 pub fn legible(s: &str) -> bool {
     let font = font(Face::Medium);

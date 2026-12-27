@@ -18,7 +18,7 @@ use windows_sys::Win32::UI::Shell::{
 const TIMER: usize = 35;
 const MOTION: usize = 36;
 const BAR_MESSAGE: u32 = WM_APP + 36;
-const INVOKE: u32 = WM_APP + 37;
+pub(super) const INVOKE: u32 = WM_APP + 37;
 const CLASS: *const u16 = w!("LegionPanel.Strip.v1");
 const INTERVAL: u32 = 500;
 
@@ -116,6 +116,36 @@ unsafe extern "system" fn button_proc(
             }
             _ => DefSubclassProc(hwnd, msg, w, l),
         }
+    }
+}
+
+/// Native, named accessibility provider for a control painted by a layered
+/// window. It must leave the foreground and all pointer input to the owner.
+pub(super) fn named_button(parent: HWND, id: usize, label: &str, r: Rect) -> Option<HWND> {
+    unsafe {
+        let button = CreateWindowExW(
+            WS_EX_NOACTIVATE,
+            w!("BUTTON"),
+            wide(&label.replace('&', "&&")).as_ptr(),
+            WS_CHILD | BS_OWNERDRAW as u32,
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            parent,
+            id as HMENU,
+            GetModuleHandleW(null()),
+            null(),
+        );
+        if button.is_null() {
+            return None;
+        }
+        if SetWindowSubclass(button, Some(button_proc), id, 0) == 0 {
+            DestroyWindow(button);
+            return None;
+        }
+        ShowWindow(button, SW_SHOWNOACTIVATE);
+        Some(button)
     }
 }
 
@@ -254,6 +284,7 @@ pub(super) struct Dock {
     home: bool,
     at_home: bool,
     theme: legion_panel::home::Theme,
+    modules: legion_panel::dock::Modules,
     timer: bool,
     last_release: u64,
     next_check: u64,
@@ -351,6 +382,7 @@ impl Dock {
     /// create the strip must not take away the hotkey or the desktop.
     pub fn enable(&mut self, shell: &super::Shell, at_home: bool) -> bool {
         self.theme = shell.home_state().prefs.theme;
+        self.modules = shell.home_state().prefs.modules;
         if self.reserved != shell.dock_reserved() {
             self.pause();
             self.reserved = shell.dock_reserved();
@@ -380,7 +412,11 @@ impl Dock {
     }
     fn set_pins(&mut self, shell: &super::Shell) -> bool {
         self.signals = shell.signals();
-        let next = shell.pins();
+        let next = if self.modules.visible(legion_panel::dock::Modules::FAVORITES) {
+            shell.pins()
+        } else {
+            vec![]
+        };
         let mut labels: Vec<_> = next
             .iter()
             .filter_map(|(id, _)| {
@@ -467,13 +503,14 @@ impl Dock {
         self.paint(status, slot);
     }
     fn draw(&self, status: Status, pressed: Option<Shortcut>) -> Strip {
-        if self.at_home {
-            status.draw_on_desktop(pressed)
-        } else if self.home {
-            status.draw_with_running(pressed, &self.pins, &self.running)
-        } else {
-            status.draw(pressed, &self.pins)
-        }
+        status.render(
+            pressed,
+            &self.pins,
+            self.home && !self.at_home,
+            &self.running,
+            self.at_home,
+            self.modules,
+        )
     }
     fn paint(&mut self, status: Status, slot: Rect) {
         self.finish_motion();
@@ -591,33 +628,12 @@ impl Dock {
             let name = self.labels.iter().find(|(j, _)| action == *j);
             let label = action.label(name.map(|(_, s)| s.as_str()), self.folded);
             let id = i + 1;
-            // SAFETY: a real, visible child control per shortcut. Its hit
-            // testing defers to the parent's per-pixel shape, not a bounding box.
-            unsafe {
-                let button = CreateWindowExW(
-                    WS_EX_NOACTIVATE,
-                    w!("BUTTON"),
-                    wide(&label.replace('&', "&&")).as_ptr(),
-                    WS_CHILD | BS_OWNERDRAW as u32,
-                    x + r.x,
-                    y + r.y,
-                    r.w,
-                    r.h,
-                    self.hwnd,
-                    id as HMENU,
-                    GetModuleHandleW(null()),
-                    null(),
-                );
-                if button.is_null() || SetWindowSubclass(button, Some(button_proc), id, 0) == 0 {
-                    if !button.is_null() {
-                        DestroyWindow(button);
-                    }
-                    self.clear_buttons();
-                    return;
-                }
-                self.buttons.push(button);
-                ShowWindow(button, SW_SHOWNOACTIVATE);
-            }
+            let area = Rect::new(x + r.x, y + r.y, r.w, r.h);
+            let Some(button) = named_button(self.hwnd, id, &label, area) else {
+                self.clear_buttons();
+                return;
+            };
+            self.buttons.push(button);
         }
     }
 

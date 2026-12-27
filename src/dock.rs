@@ -15,6 +15,8 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Shortcut {
     Home,
+    Search,
+    Keyboard,
     Open(Page),
     Favorite(usize),
     Running(usize),
@@ -32,6 +34,8 @@ impl Shortcut {
     pub fn label(self, pin: Option<&str>, folded: bool) -> String {
         match self {
             Self::Home => "Mostrar escritorio".into(),
+            Self::Search => "Buscar aplicaciones".into(),
+            Self::Keyboard => "Teclado flotante".into(),
             Self::Open(page) => page.title().into(),
             Self::Favorite(_) => pin.unwrap_or("Favorito").into(),
             Self::Running(_) => match pin.filter(|name| !name.trim().is_empty()) {
@@ -41,6 +45,42 @@ impl Shortcut {
             Self::Fold if folded => "Desplegar barra".into(),
             Self::Fold => "Plegar barra".into(),
         }
+    }
+}
+
+/// Only optional entries are configurable. The panel, tray and collapse
+/// control always remain reachable, even with an empty set of modules.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Modules(u8);
+impl Modules {
+    pub const SEARCH: usize = 0;
+    pub const KEYBOARD: usize = 1;
+    pub const FAVORITES: usize = 2;
+    pub const FILES: usize = 3;
+    pub const MUSIC: usize = 4;
+    pub const CLOCK: usize = 5;
+    pub const COUNT: usize = 6;
+    const ALL: u8 = (1 << Self::COUNT) - 1;
+
+    pub fn from_code(value: u8) -> Option<Self> {
+        (value <= Self::ALL).then_some(Self(value))
+    }
+    pub fn code(self) -> u8 {
+        self.0
+    }
+    pub fn visible(self, slot: usize) -> bool {
+        slot < Self::COUNT && self.0 & (1 << slot) != 0
+    }
+    pub fn toggle(&mut self, slot: usize) {
+        if slot < Self::COUNT {
+            self.0 ^= 1 << slot;
+        }
+    }
+}
+
+impl Default for Modules {
+    fn default() -> Self {
+        Self(Self::ALL)
     }
 }
 
@@ -222,7 +262,7 @@ impl Status {
         pins: &[(usize, std::rc::Rc<Image>)],
         home: bool,
     ) -> Strip {
-        self.render(pressed, pins, home, &[], false)
+        self.render(pressed, pins, home, &[], false, Modules::default())
     }
 
     /// The rehearsal desktop can also switch to an open window directly.
@@ -232,38 +272,44 @@ impl Status {
         pins: &[(usize, std::rc::Rc<Image>)],
         running: &[Running],
     ) -> Strip {
-        self.render(pressed, pins, true, running, false)
+        self.render(pressed, pins, true, running, false, Modules::default())
     }
 
     /// Home already supplies the clock, favorites and the primary navigation.
     pub fn draw_on_desktop(self, pressed: Option<Shortcut>) -> Strip {
-        self.render(pressed, &[], false, &[], true)
+        self.render(pressed, &[], false, &[], true, Modules::default())
     }
 
-    fn render(
+    pub fn render(
         self,
         pressed: Option<Shortcut>,
         pins: &[(usize, std::rc::Rc<Image>)],
         home: bool,
         running: &[Running],
         desktop: bool,
+        modules: Modules,
     ) -> Strip {
         use Shortcut::*;
         let p = self.palette;
-        let unit = unit(self.width, self.height)
-            .min(self.width / if home { 10 } else { 9 })
-            .max(1);
+        let unit = unit(self.width, self.height).min(self.width / 10).max(1);
         let u = unit as f32;
         let mut gap = (0.12 * u).round() as i32;
-        let h = (0.9 * u).round() as i32;
+        let h = ((0.9 * u).round() as i32)
+            .min(self.width / if home { 11 } else { 10 })
+            .max(1);
         let time = tabular(&format!("{:02}:{:02}", self.clock.hour, self.clock.minute));
         let level = self
             .battery
             .map(|(n, _)| tabular(&format!("{n} %")))
             .unwrap_or_default();
-        let short = self.width < unit * 13;
+        let short = self.width < unit * 15;
         let indicators = self.width >= unit * 18;
-        let folder = if short { "" } else { "Archivos" };
+        let compact = self.width < unit * 12;
+        let folder = if short || home && !pins.is_empty() {
+            ""
+        } else {
+            "Archivos"
+        };
         let power = if short { "" } else { &level };
         let blue = if p.high { p.text } else { p.blue };
         let plug = self.battery.is_some_and(|(_, charging)| charging);
@@ -272,12 +318,54 @@ impl Status {
             Some((0..=15, false)) if !p.high => 0xffff_8e80,
             _ => p.text,
         };
-        let mut buttons = vec![
-            (Open(Page::Windows), icons::APP_WINDOW, p.text, ""),
-            (Open(Page::Apps), icons::LAYOUT_GRID, p.text, ""),
-            (Open(Page::Files), icons::FOLDER, p.text, folder),
-            (Open(Page::Music), icons::AUDIO_LINES, p.text, ""),
-            (
+        let show = |slot| modules.visible(slot);
+        let mut buttons = vec![];
+        if self.folded {
+            buttons.push((
+                Fold,
+                icons::CHEVRON_UP,
+                blue,
+                if desktop || !show(Modules::CLOCK) {
+                    ""
+                } else {
+                    time.as_str()
+                },
+            ));
+        } else {
+            if home {
+                buttons.push((
+                    Home,
+                    icons::MONITOR,
+                    blue,
+                    if self.width >= unit * 21 {
+                        "Inicio"
+                    } else {
+                        ""
+                    },
+                ));
+            }
+            if !desktop {
+                buttons.push((Open(Page::Windows), icons::APP_WINDOW, p.text, ""));
+                buttons.push((Open(Page::Apps), icons::LAYOUT_GRID, p.text, ""));
+                if show(Modules::FAVORITES) && self.width >= unit * 17 {
+                    for (slot, _) in pins.iter().take(3) {
+                        buttons.push((Favorite(*slot), icons::STAR, p.text, ""));
+                    }
+                }
+            }
+            if show(Modules::SEARCH) {
+                buttons.push((Search, icons::SEARCH, p.text, ""));
+            }
+            if !desktop && show(Modules::FILES) {
+                buttons.push((Open(Page::Files), icons::FOLDER, p.text, folder));
+            }
+            if !desktop && show(Modules::KEYBOARD) {
+                buttons.push((Keyboard, icons::KEYBOARD, p.text, ""));
+            }
+            if show(Modules::MUSIC) {
+                buttons.push((Open(Page::Music), icons::AUDIO_LINES, p.text, ""));
+            }
+            buttons.push((
                 Open(Page::Tray),
                 if plug && !short {
                     icons::BATTERY_CHARGING
@@ -286,32 +374,18 @@ impl Status {
                 },
                 state,
                 power,
-            ),
-            (Open(Page::Help), icons::CLOCK, p.dim, &time),
-            (Fold, icons::CHEVRON_DOWN, p.dim, ""),
-        ];
-        if self.folded {
-            buttons = vec![(
-                Fold,
-                icons::CHEVRON_UP,
-                blue,
-                if desktop { "" } else { &time },
-            )]
-        } else if desktop {
-            buttons.drain(..3);
-            buttons[2] = (Open(Page::Help), icons::INFO, p.text, "");
-        } else if self.width >= unit * 16 {
-            for (slot, _) in pins.iter().take(3).rev() {
-                buttons.insert(2, (Favorite(*slot), icons::STAR, p.text, ""));
+            ));
+            if desktop {
+                buttons.push((Open(Page::Help), icons::INFO, p.text, ""));
+            } else if show(Modules::CLOCK) {
+                buttons.push((
+                    Open(Page::Help),
+                    icons::CLOCK,
+                    p.dim,
+                    if compact { "" } else { time.as_str() },
+                ));
             }
-        }
-        if home && !self.folded {
-            let title = if self.width >= unit * 18 {
-                "Inicio"
-            } else {
-                ""
-            };
-            buttons.insert(0, (Home, icons::MONITOR, blue, title));
+            buttons.push((Fold, icons::CHEVRON_DOWN, p.dim, ""));
         }
         // Never move the controls under a finger as the battery or clock changes.
         let width = |action: Shortcut, text: &str| {
@@ -331,16 +405,21 @@ impl Status {
             .count() as i32;
         let gaps = buttons.len() as i32 - 1 - (pinned - 1).max(0);
         let mut w = buttons.iter().map(|b| width(b.0, b.3)).sum::<i32>() + gaps * gap;
+        if w > self.width && gaps > 0 {
+            let content = w - gaps * gap;
+            gap = ((self.width - content) / gaps).max(0);
+            w = content + gaps * gap;
+        }
         // Keep the existing pins and full-sized touch areas. On intermediate
         // widths the folder can give up its caption before we drop a window.
         let mut visible = 0;
-        if !self.folded && !running.is_empty() {
+        if !self.folded && !desktop && !running.is_empty() {
             let wanted = running.len().min(3) as i32;
             let at = buttons
                 .iter()
-                .position(|b| b.0 == Open(Page::Files))
-                .unwrap();
-            if w + gap + wanted * h > self.width {
+                .position(|b| !matches!(b.0, Home | Favorite(_) | Open(Page::Windows | Page::Apps)))
+                .unwrap_or(buttons.len() - 1);
+            if w + gap + wanted * h > self.width && buttons[at].0 == Open(Page::Files) {
                 w -= width(buttons[at].0, buttons[at].3) - h;
                 buttons[at].3 = "";
             }
@@ -441,7 +520,7 @@ impl Status {
             } else {
                 center
             };
-            let time_only = action == Open(Page::Help) && !p.high && !desktop;
+            let time_only = action == Open(Page::Help) && !p.high && !label.is_empty();
             if let Some(img) = artwork {
                 let d = u * if held { 0.45 } else { 0.50 };
                 c.image(img, Shape::new(cx - d / 2., cy - d / 2., d, d, d * 0.18));
@@ -490,6 +569,70 @@ mod tests {
     use crate::ui::DARK;
 
     #[test]
+    fn all_module_combinations_preserve_hit_boxes_and_recovery() {
+        use Shortcut::*;
+        assert_eq!(Modules::from_code(64), None);
+        let pins = [0, 1, 2].map(|i| (i, std::rc::Rc::new(Image::new(8, 8, 0xff55_aa66))));
+        let tasks = vec![super::Running::default(); 3];
+        for (width, height) in [
+            (320, 900),
+            (600, 1440),
+            (800, 1280),
+            (1200, 1920),
+            (1150, 1440),
+            (1280, 800),
+            (2560, 1600),
+        ] {
+            let status = Status {
+                width,
+                height,
+                palette: DARK,
+                clock: Clock::default(),
+                battery: Some((100, true)),
+                signals: Default::default(),
+                folded: false,
+            };
+            for code in 0..=Modules::ALL {
+                let modules = Modules::from_code(code).unwrap();
+                for home in [true, false] {
+                    let running: &[_] = if home { &tasks } else { &[] };
+                    let strip = status.render(None, &pins, home, running, false, modules);
+                    assert!(
+                        strip.image.w <= width as usize,
+                        "{width}x{height} {code} {home} got {}",
+                        strip.image.w
+                    );
+                    let shown = |key| strip.targets.iter().any(|(_, a)| *a == key);
+                    for key in [
+                        Open(Page::Apps),
+                        Open(Page::Tray),
+                        Open(Page::Windows),
+                        Fold,
+                    ] {
+                        assert!(shown(key));
+                    }
+                    for (n, key) in [
+                        (Modules::SEARCH, Search),
+                        (Modules::KEYBOARD, Keyboard),
+                        (Modules::FILES, Open(Page::Files)),
+                        (Modules::MUSIC, Open(Page::Music)),
+                        (Modules::CLOCK, Open(Page::Help)),
+                    ] {
+                        assert_eq!(shown(key), modules.visible(n));
+                    }
+                    if !modules.visible(Modules::FAVORITES) {
+                        assert!(!shown(Favorite(0)));
+                    }
+                    for (r, action) in &strip.targets {
+                        assert_eq!(strip.hit(r.x + r.w / 2, r.h / 2), Some(*action));
+                        assert!(r.right() <= width);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn home_shows_only_complementary_actions_and_preserves_folding() {
         for (width, height) in [(800, 1280), (1280, 800), (1920, 1200), (2560, 1600)] {
             let status = Status {
@@ -512,6 +655,7 @@ mod tests {
             assert_eq!(
                 actions,
                 [
+                    Shortcut::Search,
                     Shortcut::Open(Page::Music),
                     Shortcut::Open(Page::Tray),
                     Shortcut::Open(Page::Help),
@@ -920,7 +1064,7 @@ mod tests {
                 };
                 let strip = status.draw(None, &[]);
                 assert!(strip.image.w <= width as usize);
-                assert_eq!(strip.targets.len(), if folded { 1 } else { 7 });
+                assert_eq!(strip.targets.len(), if folded { 1 } else { 9 });
                 assert_eq!(strip.hit(0, 0), None);
                 let row = &strip.image.px[strip.image.w * (strip.image.h / 2)..][..strip.image.w];
                 assert!(row.iter().all(|px| px >> 24 == 255));
@@ -972,7 +1116,7 @@ mod pin_tests {
         }
         .draw(None, &pins);
         assert_eq!(night.targets, full.targets);
-        assert_eq!(night.targets.len(), 10);
+        assert_eq!(night.targets.len(), 12);
         assert!(night.image.w < start.width as usize);
         for (i, id) in [9, 2, 43].into_iter().enumerate() {
             let (r, action) = night.targets[2 + i];

@@ -9,7 +9,9 @@ digest=b4351e7d29b9b0a706802a29e9006b0c617e06608d8d781d521d463c783bf46c
 export PATH="$tools/$toolchain/bin:$PATH"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
 # The Legion Go is Zen 4. AVX2 helps to draw every picture in time.
-export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-C target-cpu=x86-64-v3"
+# Keep the account name and absolute Cargo paths out of portable executables.
+# Apply only to the Windows target, not the build script or the host tests.
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-C target-cpu=x86-64-v3 -C link-arg=-Wl,--no-insert-timestamp --remap-path-prefix=$HOME=build --remap-path-prefix=$HOME/.cargo/registry/src=crates --remap-path-prefix=$PWD=."
 export CARGO_TARGET_DIR="$PWD/target"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 if [[ "${1:-}" = --prepare ]]; then

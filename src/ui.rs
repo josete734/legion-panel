@@ -18,6 +18,9 @@ use crate::{
 };
 use std::{rc::Rc, time::Duration};
 
+#[path = "keyboard_ui.rs"]
+pub mod keyboard_ui;
+
 pub const BACK: usize = 4;
 pub const ACCEPT: usize = 5;
 pub const PREV: usize = 6;
@@ -35,7 +38,7 @@ pub const FILES: usize = 19;
 pub const CARD: usize = 20;
 pub const LESS: usize = 40;
 pub const MORE: usize = 60;
-pub const LIMIT: usize = 80;
+pub const LIMIT: usize = crate::keyboard::LIMIT;
 
 /// How an app or window looks, as far as Windows has told.
 #[derive(Clone, Debug, Default)]
@@ -78,6 +81,7 @@ pub struct Preferences {
     pub no_pad: bool,
     pub dock: bool,
     pub reserved: bool,
+    pub modules: crate::dock::Modules,
     pub left: i32,
     pub right: i32,
 }
@@ -90,6 +94,7 @@ impl Default for Preferences {
             no_pad: false,
             dock: false,
             reserved: true,
+            modules: crate::dock::Modules::default(),
             left: 0,
             right: 0,
         }
@@ -273,6 +278,7 @@ pub struct State {
     /// The query is being written on the touch keyboard, or at least it was
     /// asked for.
     pub typing: bool,
+    pub board: Option<crate::keyboard::Keyboard>,
     /// The pad is of that keyboard and not of the panel.
     pub keys: bool,
     pub game: Option<Game>,
@@ -286,6 +292,7 @@ pub struct State {
     pub online: bool,
     pub tray: crate::tray::Details,
     pub area: crate::area::Listing,
+    pub mixer: crate::mixer::Listing,
     pub pad: Pad,
     pub prefs: Preferences,
     pub notice: String,
@@ -319,18 +326,21 @@ impl State {
             Page::Music => MUSIC,
             Page::Controls => CONTROLS - usize::from(self.rehearsal),
             Page::Tray => crate::panel::TRAY,
+            Page::Mixer => self.mixer.count(),
             Page::TrayIcons => match &self.area {
                 crate::area::Listing::Ready(entries) => entries.len().max(1),
                 crate::area::Listing::Loading => 0,
                 _ => 1,
             },
             Page::Options => OPTIONS,
+            Page::Dock => crate::dock::Modules::COUNT + 1,
             Page::Help => HELP.len(),
             Page::Game => 2,
         }
     }
     /// The touch keyboard takes half of the screen and the pad, or gives them back.
     pub fn write(&mut self, on: bool) {
+        self.board = None;
         if on && !self.typing {
             self.nav.select(0);
         }
@@ -340,6 +350,34 @@ impl State {
                 .set_grid(!on && self.query.is_empty() && !self.library.list);
         }
     }
+    pub fn show_keyboard(&mut self) {
+        use crate::keyboard::{Field, Keyboard};
+        let keyboard = match self.nav.page() {
+            Page::Library => Keyboard::new(Field::Library, &self.query),
+            Page::Files if self.files.searchable() => {
+                Keyboard::new(Field::Files, &self.files.query)
+            }
+            Page::Name => Keyboard::new(Field::Name, &self.work.name),
+            _ => return,
+        };
+        self.write(true);
+        self.keys = false;
+        self.board = Some(keyboard);
+    }
+
+    pub fn edit_text(&mut self) {
+        let Some(board) = &self.board else { return };
+        match self.nav.page() {
+            Page::Name => self.work.name.clone_from(&board.text),
+            Page::Files => {
+                self.files.filter(&board.text, 0);
+                self.nav.select(0);
+            }
+            Page::Library => self.search(&board.text.clone()),
+            _ => {}
+        }
+    }
+
     /// Shows the applications that match, or all. What a search found is still
     /// the chosen one when its text is gone, unless only the first ones are seen.
     pub fn search(&mut self, query: &str) {
@@ -541,6 +579,7 @@ pub(crate) struct Mark(Option<Rc<Image>>, char);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     Tab(usize),
+    Keyboard,
     Left,
     Right,
     Toast,
@@ -725,6 +764,9 @@ pub fn frame(s: &State, w: i32, h: i32) -> Frame {
         _ => s.notice.clone(),
     };
     let mut l = Layout::build(w, h, touch);
+    if let Some(board) = &s.board {
+        return keyboard_ui::panel(s, board, &l, &notice);
+    }
     if s.typing {
         // The text and what it finds, over the touch keyboard and under a notice.
         let room = if notice.is_empty() { 0 } else { l.pill + l.gap };
@@ -2211,6 +2253,11 @@ impl<'a> Pen<'a> {
         );
         let rows = [
             Row {
+                mark: Lead::Glyph(icons::AUDIO_LINES, p.text),
+                title: "Mezclador de volumen".into(),
+                tail: Tail::Glyph(icons::CHEVRON_RIGHT, p.dim),
+            },
+            Row {
                 mark: Lead::Glyph(icons::LAYOUT_GRID, p.blue),
                 title: "Iconos de Windows".into(),
                 tail: Tail::Glyph(icons::CHEVRON_RIGHT, p.dim),
@@ -2223,6 +2270,166 @@ impl<'a> Pen<'a> {
         ];
         let end = self.list(top + self.px(2. * ROW) + gap, 6, &rows);
         self.legend(s, end)
+    }
+
+    fn mixer(&mut self, s: &State) -> f32 {
+        use crate::mixer::Listing;
+        let y = self.header(
+            s,
+            "Mezclador",
+            "",
+            &[(EXTRA, icons::REFRESH_CW, "Actualizar aplicaciones de audio")],
+        );
+        let (p, pad) = (*self.p, self.px(PAD));
+        let channels = s.mixer.channels();
+        if channels.is_empty() {
+            let (title, note) = match s.mixer {
+                Listing::Loading => (
+                    "Buscando aplicaciones…",
+                    "Consultando la salida de audio actual.",
+                ),
+                Listing::Unavailable => (
+                    "Audio no disponible",
+                    "Comprueba la salida de audio y vuelve a intentarlo.",
+                ),
+                _ => (
+                    "Sin aplicaciones de audio",
+                    "Reproduce algo en otra aplicación y pulsa Actualizar.",
+                ),
+            };
+            let mut end = self.empty(y, icons::AUDIO_LINES, title, note);
+            if s.items() > 0 {
+                end = self.list(
+                    end + self.px(0.13),
+                    0,
+                    &[Row {
+                        mark: Lead::Glyph(icons::REFRESH_CW, p.blue),
+                        title: "Actualizar".into(),
+                        tail: Tail::Text(String::new()),
+                    }],
+                );
+            }
+            return self.legend(s, end);
+        }
+        let rows = &channels[s.nav.start()..channels.len().min(s.nav.start() + s.nav.per_page())];
+        let h = self.px(1.20);
+        let width = self.w - 2. * pad;
+        let total = rows.len() as f32 * h;
+        self.plate(Shape::new(pad, y, width, total, self.px(ROUND)), p.inner);
+        for (i, ch) in rows.iter().enumerate() {
+            let top = y + i as f32 * h;
+            let cy = top + h / 2.;
+            let x = pad + self.px(1.02);
+            let right = self.w - pad - self.px(0.59);
+            let more = self.step(MORE + i, icons::PLUS, right, cy, &ch.name);
+            let less = self.step(LESS + i, icons::MINUS, more - self.px(0.48), cy, &ch.name);
+            let end = less - self.px(0.20);
+            if i > 0 {
+                self.c.fill(
+                    Shape::new(x, top, right - x + self.px(0.34), self.hair(), 0.),
+                    p.line,
+                );
+            }
+            let icon = ch
+                .window_icon(&s.windows)
+                .and_then(|i| s.looks.get(i)?.icon.clone())
+                .or_else(|| {
+                    ch.catalog_icon(&s.catalog)
+                        .and_then(|i| s.icons.get(i).cloned().flatten())
+                });
+            let tint = if ch.muted && !p.high {
+                p.red
+            } else if ch.playing {
+                p.blue
+            } else {
+                p.dim
+            };
+            let cx = pad + self.px(0.53);
+            if let Some(icon) = icon.filter(|_| !ch.muted) {
+                self.mark(&Mark(Some(icon), icons::VOLUME_2), 0.61, cx, cy);
+            } else {
+                self.icon(
+                    if ch.muted {
+                        icons::VOLUME_X
+                    } else if ch.playing {
+                        icons::AUDIO_LINES
+                    } else {
+                        icons::VOLUME_1
+                    },
+                    0.41,
+                    cx,
+                    cy,
+                    tint,
+                );
+            }
+            let value = tabular(&format!("{} %", ch.level));
+            let amount = measure(Semi, self.u * 0.25, &value);
+            let label_y = cy - self.px(0.13);
+            self.text(
+                Medium,
+                0.29,
+                x,
+                label_y,
+                end - x - amount - self.px(0.20),
+                if ch.muted { p.dim } else { p.text },
+                &ch.name,
+            );
+            self.c.text(
+                Semi,
+                self.u * 0.25,
+                end - amount,
+                label_y,
+                if ch.muted { tint } else { p.text },
+                &value,
+            );
+            let depth = self.px(0.09).max(3.);
+            let track = Shape::new(x, cy + self.px(0.17), (end - x).max(1.), depth, depth / 2.);
+            self.c.fill(track, p.tick);
+            if ch.level > 0 {
+                let w = (track.w * f32::from(ch.level.min(100)) / 100.).max(1.);
+                self.c.fill(
+                    Shape {
+                        w,
+                        r: depth.min(w) / 2.,
+                        ..track
+                    },
+                    if ch.muted {
+                        p.dim
+                    } else if p.high {
+                        p.text
+                    } else {
+                        p.blue
+                    },
+                );
+            }
+            if p.high {
+                self.c.stroke(track, 1., p.text);
+            }
+            let area = Shape::new(
+                pad + self.px(0.07),
+                top + self.px(0.07),
+                width - self.px(0.14),
+                h - self.px(0.14),
+                self.px(ROUND - 0.07),
+            );
+            self.target(
+                CARD + i,
+                Shape {
+                    w: less - area.x - self.px(0.04),
+                    ..area
+                },
+                format!(
+                    "{} {}, {} %",
+                    if ch.muted { "Activar" } else { "Silenciar" },
+                    ch.name,
+                    ch.level
+                ),
+            );
+            if i == self.at {
+                self.focus = Some(area);
+            }
+        }
+        self.legend(s, y + total)
     }
 
     fn tray_icons(&mut self, s: &State) -> f32 {
@@ -2445,7 +2652,11 @@ impl<'a> Pen<'a> {
                 p.previews,
             ),
             switch(icons::PANEL_BOTTOM, "Barra de escritorio", p.dock),
-            switch(icons::LAYERS, "Reservar espacio para la barra", p.reserved),
+            Row {
+                mark: Lead::Glyph(icons::LAYERS, text),
+                title: "Personalizar la barra".into(),
+                tail: Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim),
+            },
         ];
         const { assert!(PAD_SETTING == 0) };
         let y = self.list(y, 0, &rows);
@@ -2464,6 +2675,79 @@ impl<'a> Pen<'a> {
         };
         let rows = [height("Izquierda", -p.left), height("Derecha", -p.right)];
         let y = self.list(y, 5, &rows);
+        self.legend(s, y)
+    }
+
+    fn modules(&mut self, s: &State) -> f32 {
+        use crate::dock::{Modules, Status};
+        let modules = s.prefs.modules;
+        let y = self.header(
+            s,
+            "Barra de escritorio",
+            if s.prefs.dock { "" } else { "Desactivada" },
+            &[(EXTRA, icons::ROTATE_CCW, "Restablecer accesos de la barra")],
+        );
+        let pins: Vec<_> = s
+            .favorites
+            .iter()
+            .take(3)
+            .filter_map(|&i| Some((i, s.app_mark(i).0?)))
+            .collect();
+        let strip = Status {
+            clock: s.clock,
+            battery: s.battery,
+            signals: crate::tray::Signals {
+                link: s.tray.link,
+                sound: s.volume,
+            },
+            palette: *self.p,
+            folded: false,
+            width: 1520,
+            height: 950,
+        }
+        .render(None, &pins, s.rehearsal, &[], false, modules);
+        let width = (self.w - self.px(0.65)).min(strip.image.w as f32 * self.u / 140.);
+        let height = width * strip.image.h as f32 / strip.image.w as f32;
+        let preview = Shape::new(
+            (self.w - width) / 2.,
+            y + (self.px(0.53) - height) / 2.,
+            width,
+            height,
+            height * 0.43,
+        );
+        self.c.image(&strip.image, preview);
+        self.c.stroke(preview, self.hair(), self.p.line);
+        let switch = |icon, title: &str, on| Row {
+            mark: Lead::Glyph(icon, self.p.text),
+            title: title.into(),
+            tail: Tail::Check(on),
+        };
+        let rows = [
+            switch(icons::LAYERS, "Reservar espacio", s.prefs.reserved),
+            switch(
+                icons::SEARCH,
+                "Buscar aplicaciones",
+                modules.visible(Modules::SEARCH),
+            ),
+            switch(
+                icons::KEYBOARD,
+                "Teclado flotante",
+                modules.visible(Modules::KEYBOARD),
+            ),
+            switch(
+                icons::STAR,
+                "Favoritos",
+                modules.visible(Modules::FAVORITES),
+            ),
+            switch(icons::FOLDER, "Archivos", modules.visible(Modules::FILES)),
+            switch(
+                icons::AUDIO_LINES,
+                "Música",
+                modules.visible(Modules::MUSIC),
+            ),
+            switch(icons::CLOCK, "Reloj", modules.visible(Modules::CLOCK)),
+        ];
+        let y = self.list(y + self.px(0.66), 0, &rows);
         self.legend(s, y)
     }
 
@@ -2829,6 +3113,7 @@ fn card(s: &State, p: &Palette, l: &Layout) -> Sheet {
             },
             Page::Controls => pen.controls(s),
             Page::Tray => pen.tray(s),
+            Page::Mixer => pen.mixer(s),
             Page::TrayIcons => pen.tray_icons(s),
             Page::Help => pen.help(s),
             Page::Library | Page::Edit | Page::Visibility => pen.library(s),
@@ -2836,6 +3121,7 @@ fn card(s: &State, p: &Palette, l: &Layout) -> Sheet {
             Page::Replace => pen.replace(s),
             Page::Game => pen.game(s),
             Page::Options => pen.options(s),
+            Page::Dock => pen.modules(s),
         }
     })
 }
@@ -2970,7 +3256,21 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
         Page::Edit => vec![("A", "Marcar"), b, ("X", "Guardar")],
         Page::Replace => vec![("A", "Sustituir"), b],
         Page::Options => vec![("A", "Cambiar"), b, ("X", "Tema")],
+        Page::Dock => vec![("A", "Cambiar"), b, ("X", "Restablecer")],
         Page::Controls => vec![("A", "Elegir"), b, ("X", "Bandeja")],
+        Page::Mixer if s.items() == 0 => vec![b],
+        Page::Mixer => {
+            if let Some(ch) = s.mixer.at(s.nav.selected()) {
+                vec![
+                    ("← →", "Ajustar"),
+                    ("A", if ch.muted { "Activar" } else { "Silenciar" }),
+                    b,
+                    ("X", "Actualizar"),
+                ]
+            } else {
+                vec![("A", "Actualizar"), b]
+            }
+        }
         Page::TrayIcons if s.items() == 0 => vec![b],
         Page::Tray if s.nav.page().slides(s.nav.selected()) => {
             let action = if s.nav.selected() == 5 {
@@ -3501,7 +3801,7 @@ pub(crate) const fn topic(icon: char, title: &'static str, text: &'static str) -
     }
 }
 
-pub const HELP: [Topic; 17] = [
+pub const HELP: [Topic; 20] = [
     topic(
         icons::POWER,
         "Encender o apagar un mando",
@@ -3524,7 +3824,7 @@ pub const HELP: [Topic; 17] = [
     ),
     topic(
         icons::KEYBOARD,
-        "Teclado en pantalla",
+        "Teclado de Windows",
         "Dentro de cualquier aplicación, pulsa Legion\u{a0}L\u{a0}+\u{a0}B.",
     ),
     topic(
@@ -3557,7 +3857,7 @@ pub const HELP: [Topic; 17] = [
     topic(
         icons::SEARCH,
         "Buscar una aplicación",
-        "En «Biblioteca», pulsa Y, toca la lupa o escribe con un teclado físico.",
+        "Toca la lupa o pulsa Y en Biblioteca. RT muestra la lista completa.",
     ),
     topic(
         icons::LOG_OUT,
@@ -3567,8 +3867,8 @@ pub const HELP: [Topic; 17] = [
     Topic {
         icon: icons::PANEL_BOTTOM,
         title: "Barra de escritorio",
-        text: "En Preferencias puedes reservarle espacio o dejarla flotante. Toca la flecha para plegarla.",
-        link: Some(Page::Options),
+        text: "Elige los accesos y si la barra ocupa espacio. X recupera los accesos.",
+        link: Some(Page::Dock),
     },
     Topic {
         icon: icons::FOLDER,
@@ -3592,6 +3892,22 @@ pub const HELP: [Topic; 17] = [
         text: "Toca la batería o pulsa X en Inicio o Ajustes. En la bandeja, X actualiza los datos.",
         link: Some(Page::Tray),
     },
+    Topic {
+        icon: icons::AUDIO_LINES,
+        title: "Volumen de cada aplicación",
+        text: "A silencia la aplicación. Usa ← y → para ajustar el nivel. X actualiza.",
+        link: Some(Page::Mixer),
+    },
+    topic(
+        icons::KEYBOARD,
+        "Escribir en otra aplicación",
+        "Toca un campo y pulsa Ctrl + Mayús + F8. Repite el atajo para cerrar.",
+    ),
+    topic(
+        icons::AUDIO_LINES,
+        "Dictar una frase",
+        "Pulsa el micrófono. Revisa la frase y elige Insertar o Descartar.",
+    ),
 ];
 
 #[cfg(test)]
@@ -3606,7 +3922,9 @@ pub(crate) mod tests {
     };
     use std::{collections::HashMap, sync::Arc};
 
-    const PAGES: [Page; 20] = [
+    const PAGES: [Page; 22] = [
+        Page::Mixer,
+        Page::Dock,
         Page::Tray,
         Page::TrayIcons,
         Page::Actions,
@@ -3676,6 +3994,7 @@ pub(crate) mod tests {
         s.editor.toggle(7);
         s.game = Some(Game::App(0));
         s.area = crate::area::demo();
+        s.mixer = crate::mixer::Listing::demo();
         s.tray.output = Some("Altavoces de la consola".into());
         match page {
             Page::Actions => {
@@ -3769,6 +4088,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn mixer_absence_and_pages_do_not_alias_volume_controls() {
+        use crate::mixer::Listing;
+        let mut s = state(Page::Mixer, 1);
+        let channels: Vec<_> = Listing::demo()
+            .channels()
+            .iter()
+            .cloned()
+            .cycle()
+            .take(17)
+            .collect();
+        for (w, h) in SCREENS {
+            for pad in [Pad::Ready, Pad::Missing] {
+                s.pad = pad;
+                for status in [
+                    Listing::Loading,
+                    Listing::Unavailable,
+                    Listing::Ready(vec![]),
+                ] {
+                    s.mixer = status;
+                    s.nav.select(0);
+                    let f = frame(&s, w, h);
+                    check(&f, "blank mixer");
+                    assert!(f.target(MORE).is_none());
+                    assert!(f.target(LESS).is_none());
+                    assert!(f.target(EXTRA).is_some());
+                }
+                s.mixer = Listing::Ready(channels.clone());
+                for at in [0, 6, 16] {
+                    s.nav.select(at);
+                    let f = frame(&s, w, h);
+                    check(&f, "mixer");
+                    assert!(hints(&s).contains(&("← →", "Ajustar")));
+                    for (i, ch) in channels.iter().skip(s.nav.start()).take(6).enumerate() {
+                        assert!(f.target(CARD + i).unwrap().name.contains(&ch.name));
+                        assert!(f.target(MORE + i).unwrap().name.starts_with("Subir"));
+                        assert!(f.target(LESS + i).unwrap().name.starts_with("Bajar"));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn tray_and_icon_pages_keep_distinct_touch_targets_with_or_without_a_pad() {
         use crate::area::Listing;
         let Listing::Ready(demo) = crate::area::demo() else {
@@ -3789,7 +4151,8 @@ pub(crate) mod tests {
                     assert_eq!(f.target(LESS + 4).unwrap().name, "Bajar volumen");
                     assert_eq!(f.target(MORE + 5).unwrap().name, "Subir brillo");
                     assert_eq!(f.target(LESS + 5).unwrap().name, "Bajar brillo");
-                    assert_eq!(f.target(CARD + 6).unwrap().name, "Iconos de Windows");
+                    assert_eq!(f.target(CARD + 6).unwrap().name, "Mezclador de volumen");
+                    assert_eq!(f.target(CARD + 7).unwrap().name, "Iconos de Windows");
                 }
                 s.nav.push(Page::TrayIcons);
                 for listing in [
@@ -4027,6 +4390,121 @@ pub(crate) mod tests {
             let mut s = state(Page::Apps, 0);
             (s.favorites, s.catalog) = (vec![], vec![]);
             check(&frame(&s, w, h), "nothing installed");
+        }
+    }
+
+    #[test]
+    fn typing_and_dictation_fit_every_panel_and_offer_only_safe_targets() {
+        use crate::keyboard::{self as kb, Cap, Voice};
+        for page in [Page::Library, Page::Files, Page::Name] {
+            let mut s = state(page, 2);
+            if page == Page::Files {
+                assert!(s.files.enter(0));
+                s.files
+                    .finish(Some(crate::files::Listing::sample_documents()), None);
+            }
+            s.show_keyboard();
+            assert!(s.typing && !s.keys && s.board.is_some());
+            for (w, h) in SCREENS {
+                for pad in [Pad::Ready, Pad::Missing] {
+                    s.pad = pad;
+                    let what = format!("keyboard {page:?} {w}x{h} {pad:?}");
+                    let f = frame(&s, w, h);
+                    check(&f, &what);
+                    for i in 0..kb::COUNT {
+                        assert!(f.target(kb::FIRST + i).is_some());
+                    }
+                    for id in [kb::CLOSE, kb::SYSTEM, kb::FIRST + kb::MICROPHONE] {
+                        assert!(f.target(id).is_some());
+                    }
+                    assert_eq!(f.target(CARD).is_some(), page != Page::Name);
+                    s.board.as_mut().unwrap().apply(Cap::Voice);
+                    let f = frame(&s, w, h);
+                    check(&f, &what);
+                    assert_eq!(f.targets.len(), 1);
+                    assert!(f.target(kb::DISCARD).is_some());
+                    let phrase = if page == Page::Name {
+                        "Á".repeat(120)
+                    } else {
+                        "música".into()
+                    };
+                    s.board.as_mut().unwrap().recognized(Ok(phrase));
+                    let f = frame(&s, w, h);
+                    check(&f, &what);
+                    assert_eq!(f.targets.len(), 2);
+                    assert!(f.target(kb::ACCEPT).is_some() && f.target(kb::DISCARD).is_some());
+                    s.board.as_mut().unwrap().voice = Voice::Idle;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn floating_keys_are_inside_the_surface_and_match_real_taps() {
+        use crate::keyboard::{self as kb, Field, Keyboard, Voice};
+        let mut b = Keyboard::new(Field::External, "");
+        let p = state(Page::Apps, 1).colors();
+        for (w, h) in SCREENS {
+            for voice in [
+                Voice::Idle,
+                Voice::Listening,
+                Voice::Review("corazón".into()),
+            ] {
+                b.voice = voice;
+                let face = keyboard_ui::floating(&b, w, h, &p, true);
+                let image = face.surface(None, &p);
+                assert!(image.w <= w as usize && image.h <= h as usize);
+                assert_eq!(image.px[0], 0);
+                assert_eq!(face.hit(-1, -1), None);
+                assert_eq!(
+                    face.targets.len(),
+                    match b.voice {
+                        Voice::Idle => kb::COUNT + 3,
+                        Voice::Review(_) => 2,
+                        _ => 1,
+                    }
+                );
+                for (i, t) in face.targets.iter().enumerate() {
+                    let r = t.area;
+                    assert_eq!(face.hit(r.x + r.w / 2, r.y + r.h / 2), Some(t.id));
+                    assert_eq!(
+                        r.intersect(Rect::new(0, 0, image.w as i32, image.h as i32)),
+                        r
+                    );
+                    assert!(
+                        face.targets[..i]
+                            .iter()
+                            .all(|o| o.id != t.id && o.area.intersect(r).w == 0)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn keyboard_edits_reach_each_field_without_changing_the_action() {
+        use crate::keyboard::{Cap, Effect};
+        for page in [Page::Library, Page::Files, Page::Name] {
+            let mut s = state(page, 1);
+            if page == Page::Files {
+                s.files.enter(0);
+                s.files
+                    .finish(Some(crate::files::Listing::sample_documents()), None);
+            }
+            s.show_keyboard();
+            let board = s.board.as_mut().unwrap();
+            assert_eq!(board.apply(Cap::Char('ú')), Effect::Edit);
+            s.edit_text();
+            assert_eq!(s.nav.page(), page);
+            let value = match page {
+                Page::Library => &s.query,
+                Page::Files => &s.files.query,
+                _ => &s.work.name,
+            };
+            assert!(value.ends_with('ú'));
+            assert!(s.work.request.is_none());
+            s.write(false);
+            assert!(s.board.is_none() && !s.typing && !s.keys);
         }
     }
 

@@ -2,19 +2,19 @@
 //! thread and keep the apartment alive until the operation returns.
 //! Each operation opens the current output device and releases it before returning.
 
-trait Endpoint {
+pub(crate) trait Endpoint {
     fn sample(&self) -> Option<(f32, bool)>;
     fn set_level(&self, value: f32) -> Option<()>;
     fn set_muted(&self, muted: bool) -> Option<()>;
 }
 
-enum Command {
+pub(crate) enum Command {
     Read,
     Step(i8),
     Toggle,
 }
 
-fn status(device: &impl Endpoint) -> Option<(u8, bool)> {
+pub(crate) fn status(device: &impl Endpoint) -> Option<(u8, bool)> {
     let (value, muted) = device.sample()?;
     if !(0.0..=1.0).contains(&value) {
         return None;
@@ -22,7 +22,7 @@ fn status(device: &impl Endpoint) -> Option<(u8, bool)> {
     Some(((value * 100.0).round() as u8, muted))
 }
 
-fn apply(
+pub(crate) fn apply(
     device: Option<impl Endpoint>,
     command: Command,
     permitted: impl FnOnce() -> bool,
@@ -52,7 +52,7 @@ fn apply(
     status(&device)
 }
 
-fn output_label(text: &str) -> Option<String> {
+pub(crate) fn output_label(text: &str) -> Option<String> {
     let text: String = text
         .chars()
         .filter(|c| {
@@ -95,7 +95,7 @@ mod system {
         },
     };
 
-    fn default_device() -> Option<IMMDevice> {
+    pub(crate) fn default_device() -> Option<IMMDevice> {
         // SAFETY: the calling thread owns the COM apartment. All returned
         // interfaces are owned windows-rs values local to this operation.
         unsafe {
@@ -154,6 +154,8 @@ mod system {
     }
 }
 
+#[cfg(windows)]
+pub(crate) use system::default_device;
 #[cfg(windows)]
 pub use system::output_name;
 

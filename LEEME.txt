@@ -1,4 +1,4 @@
-LEGION PANEL 0.12.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
+LEGION PANEL 0.13.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
 
 ANTES DE EMPEZAR
 
@@ -68,7 +68,7 @@ biblioteca se conservan. Explorer y el inicio de sesión siguen como estaban.
   cambia a las 6, 10, 18 y 21 h locales. Se respeta el alto contraste.
   Para conservar el tema al salir, elígelo desde el panel normal.
   Los cambios hechos durante el ensayo son temporales.
-• Con Inicio delante, la barra ofrece Música, Bandeja, Ayuda y plegado.
+• Con Inicio delante, la barra ofrece Buscar, Música, Bandeja, Ayuda y plegado.
   Los demás accesos están en el escritorio. Al abrir un panel desde
   Inicio, se usa el fondo del tema sin el reloj ni los accesos.
 • Toca Inicio en la barra o usa Ctrl + Mayús + F9 si está disponible.
@@ -105,12 +105,19 @@ En Ajustes → Preferencias activa «Barra de escritorio». Oculta el panel
 con B o toca fuera. La barra aparece junto a la de Windows. En el modo
 normal empieza apagada si no la habías activado.
 
-• «Reservar espacio para la barra» pide a Windows que deje sitio al
+• En «Personalizar la barra» elige si quieres ver Buscar, Teclado,
+  Favoritos, Archivos, Música y Reloj. La vista previa muestra el cambio.
+  X o la flecha circular recupera los seis accesos. La barra conserva
+  los controles de Ventanas, Favoritos (la sección), Bandeja y plegado
+  cuando trabajas en otra aplicación.
+• «Reservar espacio» pide a Windows que deje sitio al
   maximizar otras ventanas. Si Windows no lo concede, la barra flota.
   Desactiva la reserva si prefieres aprovechar toda la pantalla.
   El espacio se libera al desactivar la barra o salir. La preferencia
   flotante de la 0.4.0 se conserva.
 
+• La lupa abre la búsqueda de aplicaciones. El teclado permite escribir
+  en otra aplicación sin cambiar de ventana.
 • Toca Ventanas, Favoritos, Archivos, Música, la batería o el reloj.
   La batería abre la bandeja. Si hay espacio verás también red y sonido.
   Con la barra estrecha usa el botón de los reguladores, junto al reloj.
@@ -130,7 +137,7 @@ normal empieza apagada si no la habías activado.
 
 BANDEJA DEL SISTEMA
 
-La prueba «Bandeja sin Explorer» de la versión 0.12.0 se distribuye
+La prueba «Bandeja sin Explorer» de la versión 0.13.0 se distribuye
 por separado en Legion-Bandeja. No hace falta instalarla para usar
 el panel. El receptor de prueba nunca se inicia desde el panel.
 
@@ -146,6 +153,13 @@ Si entras desde la barra, B o la flecha te llevan a Ajustes.
   sonido. En brillo, A abre la configuración de pantalla. Un guion indica
   que el panel no ha podido leer el nivel.
   «Ajustes de notificaciones» abre la configuración de los avisos.
+• «Mezclador de volumen» muestra las sesiones de las aplicaciones en
+  la salida multimedia predeterminada. Toca el nombre o pulsa A para
+  silenciar o reactivar una sesión. Los botones − y + y las flechas
+  cambian su volumen en cinco puntos sin modificar el silencio.
+  Puede haber varias entradas de una misma aplicación. Si cambias de
+  auriculares, abres otra aplicación o cierras una, pulsa X, F2 o
+  Actualizar. Una fila antigua nunca se reutiliza para otra sesión.
 • «Iconos de Windows» busca botones visibles compatibles de Explorer.
   Si el nombre completo coincide con una sola aplicación, puede aparecer
   su icono del catálogo. No muestra cambios de estado ni contadores.
@@ -261,16 +275,10 @@ TRABAJO
   en primer lugar toca su flecha hacia arriba o selecciónalo y pulsa Y
   o F1. Los demás conservan su orden. X guarda y B descarta los cambios.
   Al ocultar el panel se pierde lo que no hayas guardado.
-• Buscar. En «Biblioteca», pulsa Y o toca la lupa. Sale el
-  teclado de Windows y la tarjeta sube, con los tres mejores resultados,
-  para que no la tape. Si no aparece, ábrelo con Legion L + B. Un teclado
-  físico sirve sin abrir nada.
-  Mientras está fuera, el mando es del teclado: la cruceta recorre las
-  letras, A las escribe, X borra, LB y RB cambian de resultado y Menú (≡)
-  lo abre. B cierra el teclado y sigues en la lista completa. Otra B borra
-  lo escrito y la siguiente vuelve. La flecha de arriba vuelve siempre.
-  Al ocultar el panel, el teclado se va con él. Si ya estaba fuera al
-  abrirlo, se quita para no tapar los botones.
+• Buscar. En Biblioteca toca la lupa o pulsa Y. Arriba verás hasta tres
+  resultados. Toca uno para abrirlo o pulsa «Listo» para ver todos.
+  B cierra el teclado, otra B borra el filtro y la siguiente vuelve.
+  También puedes escribir con un teclado físico.
 • Juegos. Los juegos y sus tiendas (Steam, Playnite, Xbox, Battle.net) piden
   confirmación y cierran el panel del todo. Para volver, abre otra vez
   legion-panel.exe.
@@ -286,12 +294,60 @@ TRABAJO
   de las ventanas y la altura de los botones de los lados.
 • Legion L + B abre el teclado de Windows. En T3 y Edge puedes probar
   Ctrl + Tab y Ctrl + Mayús + Tab para cambiar de hilo o pestaña.
-  El dictado se hace en T3. El panel no lee ni envía conversaciones.
+  El dictado propio de cada aplicación sigue disponible.
 • Teclado físico. Flechas para moverte, Intro para elegir, Esc para volver,
   Re Pág y Av Pág para cambiar de sección, F1 para la ayuda y F2 para la
   acción X. F5 actualiza Ventanas o la carpeta abierta. Mayús + Re Pág
   o Av Pág cambia de página. Tab recorre los
   botones. Alt + F4 cierra la aplicación.
+
+TECLADO Y DICTADO
+
+• En Biblioteca, en una carpeta o al escribir un nombre, toca la lupa
+  o el teclado. También puedes pulsar Y mientras estás en el campo.
+  «á» cambia las vocales para la siguiente letra. La flecha hacia arriba
+  cambia las mayúsculas. 123 y #+= abren números y símbolos. Si borras
+  el campo con la cruz, la flecha circular recupera el texto hasta que
+  empieces a escribir otra vez. Las flechas mueven el cursor.
+• Con teclado físico, Ctrl + F abre la búsqueda desde Ventanas,
+  Favoritos, Biblioteca o una carpeta. Con el teclado del panel visible,
+  Ctrl + A selecciona todo. Inicio, Fin y Supr editan el campo.
+  Ctrl + Z recupera el último borrado completo si aún no has escrito.
+• Con el mando, la cruceta o el stick cambian de tecla, A escribe,
+  X borra, Y añade un espacio y LT cambia las mayúsculas. LB y RB eligen
+  un resultado. RT acepta el texto. En un nombre, «Listo» lleva a la
+  confirmación de la operación. No crea ni renombra nada por sí solo.
+• Para escribir en otra aplicación, coloca el cursor donde quieras
+  escribir y pulsa Ctrl + Mayús + F8 o toca el teclado de la barra.
+  El atajo depende de que esté libre. Usa el tacto o el ratón.
+  Si Windows indica dónde está el cursor de texto y el teclado lo
+  taparía, se abre arriba. Las teclas se quedan quietas al escribir.
+  La flecha vertical alterna arriba y abajo. La cruz o el mismo atajo
+  cierran el teclado. Se oculta al perder la ventana o el control de
+  destino. Abre otra vez el teclado si cambias de campo.
+• Se envían las teclas que pulsas, sin leer el texto del destino ni
+  usar el portapapeles. No hay reintentos automáticos. Windows puede
+  rechazar la entrada en ventanas elevadas o protegidas. Algunos juegos,
+  terminales y aplicaciones no admiten esta entrada Unicode. Una vista
+  web puede compartir un solo control nativo entre varios campos.
+  Comprueba el cursor antes de escribir. No lo uses para contraseñas.
+• El icono de teclado abre el de Windows si está disponible. También
+  puedes usar Legion L + B. No se sustituye el teclado del sistema.
+
+El dictado solo empieza al pulsar el micrófono. Espera a «Escuchando»,
+di una frase y espera la vista previa. El límite de 15 segundos incluye
+la preparación. Pulsa «Insertar» o «Descartar». En el panel, B cancela.
+El mando empieza sobre «Descartar». La inserción no envía Intro, no
+abre un resultado y no confirma operaciones de archivo. El límite es
+de 32 caracteres en búsquedas y 120 en nombres y en el teclado flotante.
+
+El panel usa un motor SAPI instalado, con preferencia por español de
+España, y el micrófono predeterminado. No instala modelos, conserva
+grabaciones ni incorpora un servicio de transcripción en la nube.
+El motor instalado puede tener sus propias condiciones de privacidad.
+Si falta el motor de voz compatible o el acceso al micrófono, continúa
+escribiendo o usa el teclado de Windows. Al cancelar, cerrar, cambiar de
+ventana o bloquear, se descarta la escucha y su resultado.
 
 LO QUE HAY DETRÁS DE LAS ISLAS ES UNA IMAGEN
 
@@ -329,7 +385,8 @@ retira la carpeta extraída. Los favoritos y las preferencias están en
 el panel cerrado cambia el nombre de library.txt. Se conserva favorites.txt.
 
 Compilado desde macOS para el procesador de la Legion Go (x86-64-v3).
-La 0.12.0 está pendiente de prueba interactiva en la Legion, incluidos
-mandos, tacto y recuperación del escritorio.
+La 0.13.0 está pendiente de prueba interactiva en la Legion, incluidos
+mandos, tacto, mezclador, dictado, entrada en otras aplicaciones y
+recuperación del escritorio.
 Guía del modelo 8APU1 de Lenovo
 https://download.lenovo.com/pccbbs/pubs/legion_go_8apu1/user_guide/es/index.html

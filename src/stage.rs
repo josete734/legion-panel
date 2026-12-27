@@ -145,7 +145,7 @@ impl Piece {
         match self.key {
             Key::Tab(_) if !self.scene.2 => 0,
             Key::Left | Key::Right => 1,
-            Key::Tab(_) => 2,
+            Key::Tab(_) | Key::Keyboard => 2,
             Key::Toast => 3,
         }
     }
@@ -1089,6 +1089,45 @@ mod tests {
                 if calm { cell } else { Rect::default() }
             );
             assert_eq!(stage.control_area(cell, 1.6), cell);
+        }
+    }
+
+    #[test]
+    fn keyboard_cannot_reuse_a_tap_across_a_recording_or_a_review() {
+        use crate::keyboard as kb;
+        let mut s = state(Page::Library, 0);
+        let list = ui::frame(&s, 1280, 800);
+        s.show_keyboard();
+        let keys = ui::frame(&s, 1280, 800);
+        let mic = keys.target(kb::FIRST + kb::MICROPHONE).unwrap().area;
+        s.board.as_mut().unwrap().apply(kb::Cap::Voice);
+        let recording = ui::frame(&s, 1280, 800);
+        let cancel = recording.target(kb::DISCARD).unwrap().area;
+        s.board.as_mut().unwrap().recognized(Ok("Música".into()));
+        let review = ui::frame(&s, 1280, 800);
+        let use_it = review.target(kb::ACCEPT).unwrap().area;
+        for calm in [false, true] {
+            let mut stage = Stage::new(0., calm);
+            stage.aim(&list, 0.);
+            for (frame, key, now) in [
+                (&keys, mic, 1.),
+                (&recording, cancel, 2.),
+                (&review, use_it, 3.),
+                (&keys, mic, 4.),
+            ] {
+                stage.aim(frame, now);
+                if calm {
+                    assert_eq!(stage.control_area(key, now), key);
+                    assert!(!stage.busy(now));
+                } else {
+                    assert_eq!(stage.control_area(key, now + 0.020), Rect::default());
+                }
+                assert_eq!(stage.control_area(key, now + 0.6), key);
+                stage.mark(Some(Shape::of(key, 5.)), None, now + 0.6);
+            }
+            stage.aim(&list, 4.7);
+            assert!(stage.pressed.is_none());
+            assert!(stage.released.is_none());
         }
     }
 

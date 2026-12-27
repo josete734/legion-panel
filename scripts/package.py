@@ -27,7 +27,7 @@ def licenses() -> bytes:
         for file in sorted(folder.iterdir()):
             if file.name.lower() in {"license", "license-mit", "license-unicode"}:
                 grouped.setdefault(file.read_text(), []).append(f"{package['name']} {package['version']}")
-    # The fonts and icons inside both programs.
+    # Include the font and icon notices with each distribution.
     for file in sorted((ROOT / "assets").glob("LICENSE-*.txt")):
         grouped.setdefault(file.read_text(), []).append(file.stem.split("-")[1])
     notes = ["\n".join(names) + "\n\n" + text for text, names in grouped.items()]
@@ -36,6 +36,9 @@ def licenses() -> bytes:
 
 def executable(exe: Path, version: str) -> bytes:
     binary = exe.read_bytes()
+    home = str(Path.home())
+    if len(home) > 1 and any(home.encode(codec) in binary for codec in ("utf-8", "utf-16le")):
+        raise SystemExit(f"Local build path in {exe.name}. Build with scripts/windows.sh.")
     console = exe.name in {"laboratorio.exe", "bandeja.exe"}
     if len(binary) < 64:
         raise SystemExit("Truncated executable")
@@ -58,11 +61,22 @@ def executable(exe: Path, version: str) -> bytes:
             or (version + "\0").encode("utf-16le") not in binary
             or (identity + "\0").encode("utf-16le") not in binary):
         raise SystemExit(f"Unexpected version or application identity in {exe.name}")
+    # The resource compiler emits one 32-bit DIB per scale, with a second
+    # image-height for the 1-bit mask. Width 256 is encoded as zero only in
+    # the icon directory, not in the DIB itself.
+    for side in (16, 20, 24, 32, 40, 48, 64, 96, 128, 256):
+        dib = struct.pack("<IIIHHII", 40, side, side * 2, 1, 32, 0, 4 * side * side)
+        if dib not in binary:
+            raise SystemExit(f"Missing {side}px Windows icon in {exe.name}")
     # The supervisor must still work when the panel is missing. It has no
     # controller input, file operations or desktop rendering code of its own.
     imports = {line.split()[-1] for line in output("llvm-objdump", "-p", str(exe)).splitlines()
                if line.strip()}
-    live_apis = {"ShellExecuteW", "SHOpenFolderAndSelectItems", "UpdateLayeredWindow",
+    clipboard = {"OpenClipboard", "EmptyClipboard", "GetClipboardData", "SetClipboardData",
+                 "OleGetClipboard", "OleSetClipboard"}
+    if imports & clipboard:
+        raise SystemExit(f"Unexpected clipboard API in {exe.name}")
+    live_apis = {"SendInput", "GetGUIThreadInfo", "ShellExecuteW", "SHOpenFolderAndSelectItems", "UpdateLayeredWindow",
                  "SHAppBarMessage", "CopyFileExW", "Shell_NotifyIconW", "GetIfTable2", "FreeMibTable"}
     input_apis = {"XInputGetState"}
     rescue_apis = {"RegisterHotKey", "GetShellWindow"}
@@ -142,7 +156,10 @@ def write_archive(name: str, files: dict[str, bytes]) -> None:
     archive = OUT / (name + ".zip")
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for path, data in files.items():
-            z.writestr(f"{name}/{path}", data)
+            # A fixed ZIP epoch keeps a repack of the same files byte-identical.
+            entry = zipfile.ZipInfo(f"{name}/{path}")
+            entry.external_attr = 0o100644 << 16
+            z.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
     with zipfile.ZipFile(archive) as z:
         if z.testzip() is not None:
             raise SystemExit("ZIP validation failed")

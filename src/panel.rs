@@ -10,6 +10,7 @@ pub enum Page {
     Controls,
     Tray,
     TrayIcons,
+    Mixer,
     Help,
     Library,
     LibraryOptions,
@@ -20,6 +21,7 @@ pub enum Page {
     Matches,
     Game,
     Options,
+    Dock,
     Files,
     Actions,
     Name,
@@ -39,6 +41,7 @@ impl Page {
             Self::Controls => "Ajustes",
             Self::Tray => "Bandeja del sistema",
             Self::TrayIcons => "Iconos de Windows",
+            Self::Mixer => "Mezclador de volumen",
             Self::Help => "Mandos y ayuda",
             Self::Library => "Biblioteca",
             Self::LibraryOptions => "Personalizar",
@@ -49,6 +52,7 @@ impl Page {
             Self::Matches => "Elige la ventana",
             Self::Game => "Antes de jugar",
             Self::Options => "Preferencias",
+            Self::Dock => "Barra de escritorio",
             Self::Files => "Archivos",
             Self::Actions => "Acciones",
             Self::Name => "Nombre",
@@ -73,7 +77,12 @@ impl Page {
             | Self::Matches
             | Self::Game => 1,
             Self::Music => 2,
-            Self::Controls | Self::Options | Self::Tray | Self::TrayIcons => 3,
+            Self::Controls
+            | Self::Options
+            | Self::Dock
+            | Self::Tray
+            | Self::TrayIcons
+            | Self::Mixer => 3,
             Self::Help => 4,
         }
     }
@@ -83,7 +92,7 @@ impl Page {
         match self {
             Self::Windows | Self::Matches | Self::Replace | Self::Files => 6,
             Self::Library | Self::Edit | Self::Visibility => 7,
-            Self::Actions | Self::TrayIcons => 6,
+            Self::Actions | Self::TrayIcons | Self::Mixer => 6,
             Self::Help => 4,
             // The rest always fit whole.
             _ => 16,
@@ -106,7 +115,7 @@ impl Page {
             Self::Music => rows_of(4, count),
             Self::Controls if count == CONTROLS => vec![1, 1, 5, 1, 1, 1],
             Self::Controls if count == CONTROLS - 1 => vec![1, 1, 5, 1, 1],
-            Self::Tray if count == TRAY => vec![2, 2, 1, 1, 1, 1],
+            Self::Tray if count == TRAY => vec![2, 2, 1, 1, 1, 1, 1],
             _ => vec![1; count],
         }
     }
@@ -116,6 +125,7 @@ impl Page {
         match self {
             Self::Controls => index < 2,
             Self::Tray => matches!(index, 4 | 5),
+            Self::Mixer => true,
             Self::Options => matches!(index, 5 | 6),
             _ => false,
         }
@@ -124,7 +134,7 @@ impl Page {
 
 pub const MUSIC: usize = 7;
 pub const CONTROLS: usize = 10;
-pub const TRAY: usize = 8;
+pub const TRAY: usize = 9;
 pub const OPTIONS: usize = 7;
 /// The switch for reading the pad, on the options page.
 pub const PAD_SETTING: usize = 0;
@@ -497,6 +507,8 @@ mod tests {
             (Page::Music, MUSIC),
             (Page::Controls, CONTROLS),
             (Page::Tray, TRAY),
+            (Page::Mixer, 19),
+            (Page::Dock, 7),
             (Page::TrayIcons, 13),
             (Page::Options, OPTIONS),
             (Page::Library, 17),

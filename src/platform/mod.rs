@@ -1,4 +1,5 @@
 mod dock;
+mod floating;
 mod home;
 mod icons;
 mod keyboard;
@@ -6,6 +7,7 @@ mod notification;
 mod practice;
 mod shell;
 mod view;
+mod voice;
 mod win;
 use self::shell::Shell;
 use self::win::*;
@@ -41,6 +43,7 @@ const NEWS: u32 = WM_APP + 15;
 /// Marks the control id of a CLICK.
 const AGAIN: usize = 1 << 15;
 const HOTKEY: i32 = 648;
+const KEYBOARD_KEY: i32 = 649;
 const HOME_KEY: i32 = 650;
 const INPUT_TIMER: usize = 11;
 const VERIFY_TIMER: usize = 12;
@@ -179,6 +182,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isiz
 fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
     use notification::Event;
     let mut dock = dock::Dock::default();
+    let mut floating: Option<floating::Floating> = None;
     let mut shell = Shell::new(hwnd, hotkey);
     // The guest desktop has its own strip. Never register the client
     // with an alternate shell or in the isolated practice mode.
@@ -220,7 +224,34 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
     while !shell.exit {
         let was_visible = shell.visible();
         let mut resize = false;
-        match next(&mut msg, shell.view.moving()) {
+        let next_message = next(&mut msg, shell.view.moving());
+        if floating.is_some()
+            && next_message == Some(true)
+            && ((msg.hwnd == hwnd && matches!(msg.message, INVOKE | RESIZE))
+                || (msg.message == WM_HOTKEY && msg.wParam != KEYBOARD_KEY as usize))
+        {
+            floating = None;
+        }
+        match next_message {
+            Some(true) if floating.as_ref().is_some_and(|k| k.owns(&msg)) => {
+                if !floating.as_mut().is_some_and(|k| k.handle(&msg)) {
+                    floating = None;
+                }
+            }
+            Some(true)
+                if msg.hwnd == hwnd
+                    && msg.message == WM_HOTKEY
+                    && msg.wParam == KEYBOARD_KEY as usize =>
+            {
+                if floating.take().is_none() && available_session() {
+                    if shell.active() {
+                        shell.toggle_keyboard();
+                    } else if !shell.visible() {
+                        dock.conceal();
+                        floating = floating::Floating::open(shell.home_state());
+                    }
+                }
+            }
             Some(true) if let Some(event) = icon.as_ref().and_then(|i| i.event(&msg)) => {
                 match event {
                     Event::Restart => {
@@ -229,6 +260,7 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
                         }
                     }
                     Event::Open | Event::Tray if available_session() && !shell.active() => {
+                        floating = None;
                         dock.before_capture();
                         shell.open_at(
                             (event == Event::Tray).then_some(legion_panel::panel::Page::Tray),
@@ -246,6 +278,7 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
                 if let Some(action) = home.as_mut().and_then(|h| h.handle(&msg))
                     && available_session()
                 {
+                    floating = None;
                     match action {
                         HomeAction::Open(page) => {
                             dock.before_capture();
@@ -266,6 +299,12 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
             }
             Some(true) if dock.owns(&msg) && !available_session() => dock.pause(),
             Some(true) if dock.owns(&msg) => match dock.handle(&msg, &mut shell) {
+                Ok(Some(legion_panel::dock::Shortcut::Keyboard)) => {
+                    floating = floating::Floating::open(shell.home_state());
+                    if floating.is_none() && home.as_ref().is_some_and(home::Home::active) {
+                        shell.shortcut(legion_panel::dock::Shortcut::Search);
+                    }
+                }
                 Ok(Some(legion_panel::dock::Shortcut::Home)) => {
                     if let Some(home) = &mut home {
                         shell.show_home(home);
@@ -329,11 +368,11 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
             home.summon();
         }
         previous = current;
-        if shell.visible()
-            && shell.dock_enabled()
-            && shell.dock_reserved()
-            && !shell.exit
-            && available_session()
+        if !current.0 || shell.visible() {
+            floating = None;
+        }
+        if floating.is_some()
+            || (shell.visible() && shell.dock_enabled() && shell.dock_reserved() && current.0)
         {
             dock.conceal();
         } else if shell.visible() || !shell.dock_enabled() || shell.exit || !available_session() {
@@ -342,6 +381,7 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
             shell.dock_failed();
         }
     }
+    drop(floating);
     dock.pause();
     shell.exit = true;
     shell.hide();
@@ -399,6 +439,28 @@ fn handle(shell: &mut Shell, hwnd: HWND, msg: &MSG) {
         }
         WM_KEYDOWN if shell.active() => {
             let v = w as u16;
+            if !down(VK_MENU) && !down(VK_LWIN) && !down(VK_RWIN) {
+                use legion_panel::keyboard::EditKey;
+                let control = down(VK_CONTROL);
+                if control && v == VK_F && !down(VK_SHIFT) {
+                    if l & (1 << 30) == 0 {
+                        shell.find();
+                    }
+                    return;
+                }
+                let edit = match (control, v) {
+                    (true, VK_A) => Some(EditKey::SelectAll),
+                    (true, VK_Z) if !down(VK_SHIFT) => Some(EditKey::UndoClear),
+                    (false, VK_HOME) => Some(EditKey::Home),
+                    (false, VK_END) => Some(EditKey::End),
+                    (false, VK_DELETE) => Some(EditKey::Delete),
+                    _ => None,
+                };
+                if let Some(key) = edit {
+                    shell.board_edit(key);
+                    return;
+                }
+            }
             if v == VK_F5 {
                 if l & (1 << 30) == 0 {
                     shell.reload();
@@ -538,6 +600,13 @@ pub fn run<const PRACTICE: bool>(guardian: Option<&Guardian>) -> bool {
                     MOD_NOREPEAT | MOD_CONTROL | MOD_SHIFT,
                     VK_F10 as u32,
                 ) != 0;
+            let keyboard_key = !PRACTICE
+                && RegisterHotKey(
+                    hwnd,
+                    KEYBOARD_KEY,
+                    MOD_NOREPEAT | MOD_CONTROL | MOD_SHIFT,
+                    VK_F8 as u32,
+                ) != 0;
             let registered = WTSRegisterSessionNotification(hwnd, 0) != 0;
             let home_key = guardian.is_some()
                 && RegisterHotKey(
@@ -564,6 +633,9 @@ pub fn run<const PRACTICE: bool>(guardian: Option<&Guardian>) -> bool {
             }
             if hotkey {
                 UnregisterHotKey(hwnd, HOTKEY);
+            }
+            if keyboard_key {
+                UnregisterHotKey(hwnd, KEYBOARD_KEY);
             }
             if home_key {
                 UnregisterHotKey(hwnd, HOME_KEY);
