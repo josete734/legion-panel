@@ -55,8 +55,11 @@ inicio de sesión siguen como estaban.
 • Una ventana del panel tapa la barra de tareas de Windows y la barra
   del panel ocupa su sitio. Explorer sigue activo debajo. Para verla,
   activa «Ver la barra de Windows» en Ajustes → Preferencias. Si la de
-  Windows está oculta o en otro borde, el panel no la toca.
-• Inicio aparece en Alt + Tab como una ventana más.
+  Windows se oculta sola o está en otro borde, el panel no la toca.
+  Con varias pantallas, Inicio y la barra se quedan en la principal.
+• Inicio aparece en Alt + Tab como una ventana más. Al elegirlo pasa
+  delante de las otras. Win + D también lleva a Inicio. La tecla Windows
+  sola sigue abriendo el menú de Windows.
 • Abrir un juego no cierra el escritorio. El panel se oculta y, al salir
   del juego, el escritorio sigue ahí.
 
@@ -65,8 +68,8 @@ inicio de sesión siguen como estaban.
   los accesos, abre Biblioteca → Personalizar → Editar favoritos.
 • Toca un icono para abrir la aplicación o volver a ella. Si tiene
   varias ventanas podrás elegir una. Los juegos piden confirmación.
-  Con la barra desplegada, un punto indica que se ha detectado una
-  ventana del programa. Los accesos sin icono conservan su sitio.
+  Un punto indica que se ha detectado una ventana del programa. Los
+  accesos sin icono conservan su sitio.
 • Izquierda y derecha recorren una fila. Arriba y abajo cambian de fila.
   Tab y Mayús + Tab o RB y LB recorren todos los botones. Fin lleva a
   «Salir del ensayo». X o F2 abre la bandeja. Y o F1 abre la ayuda.
@@ -84,8 +87,9 @@ inicio de sesión siguen como estaban.
   Muévete con la cruceta, Tab o las flechas. A o Intro abre la selección.
   Desde el escritorio, B o Esc vuelve a dejar las otras ventanas delante.
   Ctrl + Mayús + F10 abre y oculta el panel.
-• Durante el ensayo, Ctrl + Mayús + F7 abre Archivos con el panel
-  oculto si el atajo está libre. «Explorador» se convierte en «Archivos».
+• Durante el ensayo, Ctrl + Mayús + F7 abre Archivos si el atajo está
+  libre, con el panel oculto o a la vista. «Explorador» se convierte en
+  «Archivos».
   Las seis carpetas de la biblioteca se abren en el panel. Las apps de
   Microsoft Store compatibles usan el identificador de Windows.
 • En Ajustes → Estado del escritorio pulsa Actualizar o F5. Comprueba
@@ -141,7 +145,7 @@ ocupa el sitio de la barra de Windows.
   flotante de la 0.4.0 se conserva.
 
 • Mientras hay una copia, el acceso de Archivos muestra su avance
-  con un arco.
+  con un arco, en la barra y en Inicio.
 • La lupa abre la búsqueda de aplicaciones. El teclado permite escribir
   en otra aplicación sin cambiar de ventana.
 • Toca Ventanas, Favoritos, Archivos, Música, la batería o el reloj.
@@ -182,13 +186,13 @@ arriba o abajo. Restaura antes las ventanas minimizadas.
   La autonomía es una estimación de Windows cuando funciona con batería.
 • En volumen y brillo, usa izquierda y derecha o toca − y +. Cada paso
   cambia el nivel en cinco puntos. En volumen, A silencia o reactiva el
-  sonido. En brillo, A abre la configuración de pantalla. Un guion indica
-  que el panel no ha podido leer el nivel.
+  sonido, y subirlo también lo reactiva. En brillo, A abre la configuración
+  de pantalla. Un guion indica que el panel no ha podido leer el nivel.
   «Ajustes de notificaciones» abre la configuración de los avisos.
 • «Mezclador de volumen» muestra las sesiones de las aplicaciones en
   la salida multimedia predeterminada. Toca el nombre o pulsa A para
   silenciar o reactivar una sesión. Los botones − y + y las flechas
-  cambian su volumen en cinco puntos sin modificar el silencio.
+  cambian su volumen en cinco puntos. Subirlo también la reactiva.
   Puede haber varias entradas de una misma aplicación. Si cambias de
   auriculares, abres otra aplicación o cierras una, pulsa X, F2 o
   Actualizar. Una fila antigua nunca se reutiliza para otra sesión.
@@ -222,17 +226,23 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
 
 • Elige Descargas, Documentos, Escritorio, Imágenes, Vídeos o Música.
   Toca «Otra carpeta» para abrir una segunda ubicación. Usa las pestañas,
-  izquierda o derecha con la lista activa o Ctrl + Tab. Al volver se lee
-  la carpeta de nuevo y se intenta recuperar el filtro, el orden y la
-  selección. Si coinciden los nombres, se distinguen con 1 y 2.
-  Salir de Archivos u ocultar el panel cierra las pestañas.
-• En esa misma pantalla toca «Unidades y tarjetas SD» o pulsa X o F2.
-  El panel consulta las unidades locales cuando lo pides. Desde esa
-  vista cada unidad dice su espacio libre, por ejemplo «320,0 GB libres
-  de 511,0 GB». Puedes navegar, abrir archivos y copiar archivos o
-  carpetas a una de las seis carpetas anteriores. El panel no permite
-  pegar, mover, crear ni renombrar dentro de esa vista. Otra aplicación que abra un
-  documento sí podría modificarlo. X o F2 actualiza la lista de unidades.
+  izquierda o derecha con la lista activa o Ctrl + Tab. Si coinciden los
+  nombres, se distinguen con 1 y 2.
+• Para cerrar una de las dos pestañas usa Ctrl + W o «Cerrar pestaña» en
+  Acciones. B también la cierra desde la lista de las seis carpetas. La
+  otra sigue donde estaba.
+• Archivos se abre donde lo dejaste, aunque ocultes el panel o cambies de
+  sección: carpeta, pestañas, filtro, orden, fila y lo que hayas marcado.
+  Se olvida al salir del panel. No se guarda en disco.
+• Si otra aplicación cambia la carpeta que estás viendo, la lista se
+  actualiza sola. En Unidades y tarjetas SD pulsa F5.
+• En la lista de las seis carpetas toca «Unidades y tarjetas SD» o pulsa
+  X o F2. El panel consulta las unidades locales cuando lo pides. Cada
+  una dice su espacio libre, por ejemplo «320,0 GB libres de 511,0 GB».
+  Puedes navegar, abrir archivos y copiar archivos o carpetas a una de
+  las seis carpetas. El panel no permite pegar, mover, crear ni renombrar
+  dentro de esa vista. Otra aplicación que abra un documento sí podría
+  modificarlo. X o F2 actualiza la lista de unidades.
 • A entra en una carpeta o muestra las acciones de un archivo. X o los
   tres puntos abren las acciones del elemento. El botón de ajustes de la
   cabecera muestra las de la carpeta actual, incluso si está vacía.
@@ -252,12 +262,12 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   - Audio: mp3, wav, flac, m4a, ogg, opus, aac y wma.
   - Vídeo: mp4, mkv, mov, webm, avi, m4v y wmv.
   - Comprimidos: zip, 7z, rar, tar y gz.
-• En un exe o un msi la opción es «Abrir programa», con el botón
-  «Ejecutar». Ábrelo solo si sabes de dónde viene. Windows mantiene
-  SmartScreen y el control de cuentas.
-• En un lnk o un url la opción es «Abrir acceso directo». Antes de abrir
-  enseña entero a dónde lleva. Si no cabe entero o lleva a algo que el
-  panel no abre, se niega y tendrás que abrirlo desde el Explorador.
+• En un exe o un msi, «Abrir» lleva a la confirmación «Abrir programa»,
+  con el botón «Ejecutar». Hazlo solo si sabes de dónde viene. Windows
+  mantiene SmartScreen y el control de cuentas.
+• En un lnk o un url, «Abrir» lleva a la confirmación «Abrir acceso
+  directo», que enseña entero a dónde lleva. También está en Información.
+  Si no cabe entero o lleva a algo que el panel no abre, se niega.
 • Los guiones (cmd, ps1, vbs, js y similares) no se abren desde el panel.
 • Para consultar un elemento sin abrirlo usa Espacio o Ctrl + I fuera
   del teclado de búsqueda, o elige Vista previa o Información en Acciones.
@@ -289,19 +299,31 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   «Origen» y «Destino» antes de confirmar. No se usa el portapapeles de
   Windows. No se sobrescribe ningún elemento. Solo se puede mover dentro
   de la misma unidad.
+• Para trabajar con varios elegidos, usa «Seleccionar varios» en Acciones
+  o Ctrl + Espacio. A, Espacio o un toque los marca y desmarca. Ctrl + A
+  marca todo lo que muestra la lista. X abre las acciones de lo marcado:
+  copiar, mover y enviar a la Papelera. B termina la selección. Cada
+  pestaña conserva lo que hayas marcado en ella.
+  Se comprueba todo antes de empezar y se hace por orden. Si uno falla,
+  el panel se detiene ahí y dice cuántos llevaba.
 • Copiar y Duplicar siguen en segundo plano y no tienen límite de tiempo.
   Puedes cambiar de aplicación, ocultar el panel, bloquear la consola o
   apagar la pantalla. Mientras copia, el panel pide a Windows que no se
   suspenda. La pantalla sí puede apagarse.
 • En la pantalla de progreso está seleccionado «Volver», que no cancela.
   Para interrumpir la copia elige «Cancelar copia». El porcentaje indica
-  bytes copiados. La cabecera de Archivos dice, por ejemplo, «Copiando ·
+  bytes copiados. Con varios elegidos, cada uno cuenta por igual y avanza
+  según sus bytes. La cabecera de Archivos dice, por ejemplo, «Copiando ·
   64 %». Para volver al progreso elige Acciones → «Copia en curso». Si
   termina con el panel oculto, verás el aviso al abrirlo.
+• Los demás cambios no siguen en segundo plano. Si ocultas el panel a
+  mitad de un traslado o de un envío a la Papelera, se detiene. Al
+  volver, el panel dice en qué quedó y deja deshacer lo ya hecho.
 • Con una copia en marcha puedes navegar, buscar y abrir archivos, pero
-  no confirmar otro cambio. «Salir del panel», «Salir del ensayo», probar
-  el escritorio y «Salir y abrir» un juego avisan: «Hay una copia en
-  curso. Espera o cancélala antes.»
+  no confirmar otro cambio. «Salir del panel», «Salir del ensayo» y
+  probar el escritorio avisan: «Hay una copia en curso. Espera o
+  cancélala antes.» Fuera del ensayo pasa lo mismo al abrir un juego, o
+  un acceso directo a un juego, porque para eso se cierra el panel.
 • La copia se corta si la cancelas, si abres Cometa o si el panel se
   cierra. Alt + F4 y Ctrl + Mayús + F11 lo cierran sin preguntar.
 • Mientras se copia, el destino muestra «Copia incompleta - …». El nombre
@@ -315,10 +337,10 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   Ctrl + Z o «Deshacer último cambio» en la carpeta afectada: la del
   elemento borrado o renombrado, o el destino del traslado. Confirma.
   No se sustituye ningún archivo si el nombre original está ocupado.
-  Solo se puede deshacer mientras no salgas de Archivos, no ocultes el
-  panel y no hagas otro cambio. Crear o copiar archivos no tiene
-  deshacer. En el teclado de búsqueda, Ctrl + Z se refiere al texto que
-  se acaba de borrar.
+  Si eran varios, vuelven todos, del último al primero. Se puede deshacer
+  hasta que hagas otro cambio o salgas del panel. Crear o copiar archivos
+  no tiene deshacer. En el teclado de búsqueda, Ctrl + Z se refiere al
+  texto que se acaba de borrar.
 • «Copiar a…» admite carpetas vacías y árboles de hasta 2.048 elementos
   en total y 24 niveles contando el destino. Si hay elementos ocultos,
   del sistema, enlaces o nombres no admitidos, se rechaza la copia.
