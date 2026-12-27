@@ -1798,15 +1798,18 @@ impl Shell {
             self.s.files.finish(None, None);
         }
     }
-    fn switch_files(&mut self) {
+    /// To the other tab, that is left alone if this one closes.
+    fn switch_files(&mut self, close: bool) {
         if !self.s.can_switch_files() {
             return;
         }
-        let Some(at) = self
-            .s
-            .file_tabs
-            .switch(&mut self.s.files, self.s.nav.selected())
-        else {
+        let (tabs, files) = (&mut self.s.file_tabs, &mut self.s.files);
+        let there = if close {
+            tabs.close(files)
+        } else {
+            tabs.switch(files, self.s.nav.selected())
+        };
+        let Some(at) = there else {
             return;
         };
         self.unfollow();
@@ -1819,6 +1822,9 @@ impl Shell {
     }
 
     fn parent_folder(&mut self) {
+        if self.s.closes_tab() {
+            return self.switch_files(true);
+        }
         self.unfollow();
         if let Some(cursor) = self.s.files.up() {
             if self.s.files.home() {
@@ -2047,6 +2053,10 @@ impl Shell {
             (Task::CopyStatus, _) if self.s.copy.is_some() => self.show_copy(),
             // It ended with the menu open: the notice has already said how.
             (Task::CopyStatus, _) => self.leave_actions(),
+            (Task::CloseTab, _) => {
+                self.leave_actions();
+                self.switch_files(true);
+            }
             (Task::CancelTransfer, _) => {
                 self.s.work.transfer = None;
                 self.leave_actions();
@@ -3032,7 +3042,7 @@ impl Shell {
             Action::Back if page == Page::Files => self.parent_folder(),
             Action::Left | Action::Right if page == Page::Files && !self.s.typing => {
                 if self.s.file_tabs.second() != (a == Action::Right) {
-                    self.switch_files();
+                    self.switch_files(false);
                 }
             }
             Action::Back if page == Page::Edit => self.end_edit(false),
@@ -3159,7 +3169,7 @@ impl Shell {
                 if !self.permitted() {
                     return true;
                 }
-                self.switch_files();
+                self.switch_files(v == VK_W);
                 self.render();
                 return true;
             }
@@ -3386,7 +3396,7 @@ impl Shell {
             TAB..SORT => self.s.nav.tab(id - TAB),
             FIND => self.typing(true),
             FILES => self.files(None),
-            FILE_TAB => self.switch_files(),
+            FILE_TAB => self.switch_files(false),
             PASTE_HERE => {
                 if let Some(op) = self.s.paste_here() {
                     self.prepare(Request::Change(op.clone()));

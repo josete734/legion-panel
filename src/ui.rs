@@ -362,6 +362,11 @@ impl State {
             && !self.files.loading
     }
 
+    /// From the first screen of a tab, going back closes it if there is another.
+    pub fn closes_tab(&self) -> bool {
+        self.nav.page() == Page::Files && self.files.home() && self.file_tabs.has_other()
+    }
+
     /// The progress screen is the confirmation page with nothing to confirm.
     pub fn showing_copy(&self) -> bool {
         self.nav.page() == Page::Confirm && self.work.request.is_none() && self.copy.is_some()
@@ -436,6 +441,9 @@ impl State {
         }
         if self.copy.is_some() {
             menu.entries.insert(0, Task::CopyStatus);
+        }
+        if self.file_tabs.has_other() && !self.files.selecting() {
+            menu.entries.push(Task::CloseTab);
         }
         Some(if self.rehearsal {
             menu.internal_only()
@@ -1171,7 +1179,9 @@ impl<'a> Pen<'a> {
         if s.nav.nested() && s.nav.page() != Page::Help {
             // Over a search the arrow leaves: the X on the right clears it.
             let choosing = s.nav.page() == Page::Files && s.files.selecting();
-            let (icon, name) = if matches!(s.nav.page(), Page::Library | Page::Files) && !choosing {
+            let (icon, name) = if s.closes_tab() {
+                (icons::X, "Cerrar pestaña")
+            } else if matches!(s.nav.page(), Page::Library | Page::Files) && !choosing {
                 (icons::ARROW_LEFT, "Volver")
             } else {
                 way_out(s)
@@ -4135,7 +4145,11 @@ fn confirmation_lines(face: Face, size: f32, text: &str, width: f32, count: usiz
 }
 
 fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
-    let b = ("B", way_out(s).1);
+    let b = if s.closes_tab() {
+        ("B", "Cerrar pestaña")
+    } else {
+        ("B", way_out(s).1)
+    };
     let mut out = match s.nav.page() {
         Page::Windows if s.windows.is_empty() => vec![b, ("X", "Actualizar")],
         Page::Windows => vec![("A", "Abrir"), b, ("X", "Acciones")],
@@ -4668,6 +4682,7 @@ fn way_out(s: &State) -> (char, &'static str) {
         Page::Library | Page::Files if s.typing => (icons::X, "Cerrar"),
         Page::Files if !s.files.query.is_empty() => (icons::X, "Borrar"),
         Page::Files if s.files.selecting() => (icons::X, "Terminar"),
+        Page::Files if s.closes_tab() => (icons::X, "Cerrar"),
         Page::Library if !s.query.is_empty() => (icons::X, "Borrar"),
         _ if s.nav.nested() => (icons::ARROW_LEFT, "Volver"),
         _ => (icons::X, "Ocultar"),
@@ -5753,6 +5768,32 @@ pub(crate) mod tests {
         assert_eq!(s.readings, 2);
         assert!(!button(&s).contains("09:05"));
         assert!(button(&s).contains("Estado sin confirmar"));
+    }
+
+    #[test]
+    fn going_back_from_the_first_screen_closes_a_tab_only_if_there_is_another() {
+        let mut s = state(Page::Files, 1);
+        let way = |s: &State| {
+            let f = frame(s, 1280, 800);
+            (f.target(HEADER_BACK).unwrap().name.clone(), hints(s)[1].1)
+        };
+        assert_eq!(way(&s), ("Volver".into(), "Volver"));
+        s.file_tabs.switch(&mut s.files, 1).unwrap();
+        assert_eq!(way(&s), ("Cerrar pestaña".into(), "Cerrar pestaña"));
+        assert!(s.files.enter(1));
+        s.files
+            .finish(Some(crate::files::Listing::sample_documents()), None);
+        assert_eq!(way(&s), ("Volver".into(), "Volver"));
+        for row in [None, Some(4)] {
+            let entries = s.file_actions(row).unwrap().entries;
+            assert_eq!(entries.last(), Some(&Task::CloseTab));
+        }
+        s.files.select();
+        let entries = s.file_actions(None).unwrap().entries;
+        assert!(!entries.contains(&Task::CloseTab));
+        s.files.end_selection();
+        assert_eq!(s.file_tabs.close(&mut s.files), Some(1));
+        assert_eq!(way(&s), ("Volver".into(), "Volver"));
     }
 
     #[test]

@@ -37,6 +37,7 @@ pub enum Command {
     Paste,
     CancelTransfer,
     CopyStatus,
+    CloseTab,
 }
 impl Command {
     pub fn label(self) -> (&'static str, char) {
@@ -76,6 +77,7 @@ impl Command {
             Paste => ("Pegar aquí", icons::DOWNLOAD),
             CancelTransfer => ("Cancelar transferencia", icons::X),
             CopyStatus => ("Copia en curso", icons::LAYERS),
+            CloseTab => ("Cerrar pestaña", icons::X),
         }
     }
 }

@@ -793,6 +793,7 @@ mod mac {
             let transfer_file = file.clone();
             s.work.transfer = Some(Operation::Move(file));
             s.file_tabs.switch(&mut s.files, 2).unwrap();
+            show("second-tab", &s);
             assert!(s.files.enter(3));
             s.files.finish(Some(Listing::sample_photos()), None);
             show("folders", &s);

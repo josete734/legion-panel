@@ -336,6 +336,15 @@ impl Tabs {
         Some(next.map_or(0, |next| next.arrive(current)))
     }
 
+    /// The tab on show goes, and the other one is left alone. The caller
+    /// starts the read, as above.
+    pub fn close(&mut self, current: &mut Browser) -> Option<usize> {
+        let next = self.other.take()?;
+        *current = Browser::default();
+        self.second = false;
+        Some(next.arrive(current))
+    }
+
     /// Files closes. Closing it again changes nothing.
     pub fn park(&mut self, current: &mut Browser, index: usize) {
         if self.parked.is_none() {
@@ -1499,6 +1508,34 @@ mod tests {
         tabs.resume(&mut b);
         read(&mut b, 2);
         assert!(!b.selecting() && b.count() > 0);
+    }
+
+    #[test]
+    fn closing_a_tab_leaves_the_other_one_where_it_was() {
+        let (mut b, mut tabs) = (Browser::default(), Tabs::default());
+        assert_eq!(tabs.close(&mut b), None);
+        assert!(b.enter(1));
+        b.finish(Some(Listing::sample_documents()), None);
+        assert_eq!(tabs.close(&mut b), None);
+        assert_eq!(b.title(), "Documentos");
+        let row = b.count() - 1;
+        let name = b.at(row).unwrap().label();
+        tabs.switch(&mut b, row).unwrap();
+        assert!(b.enter(0));
+        b.finish(Some(Listing::sample_documents()), None);
+        assert!(b.select() && b.toggle_mark(0));
+        b.filter("notas", 0);
+        assert_eq!(tabs.close(&mut b), Some(0));
+        assert!(!tabs.second() && !tabs.has_other());
+        assert!(b.loading && !b.selecting());
+        let at = b.finish(Some(Listing::sample_documents()), None);
+        assert_eq!((b.title().as_str(), b.query.as_str()), ("Documentos", ""));
+        assert_eq!(b.at(at).unwrap().label(), name);
+        // Also from the first tab, whose place the other one takes.
+        tabs.switch(&mut b, at).unwrap();
+        tabs.switch(&mut b, 3).unwrap();
+        assert_eq!(tabs.close(&mut b), Some(3));
+        assert!(b.home() && !b.loading && !tabs.second());
     }
 
     #[test]
