@@ -561,8 +561,11 @@ impl Dock {
             },
             copy: self.copy,
         };
+        // At Home a copy brings its own button.
+        let steady = |old: &Status| !self.at_home || old.copy.is_some() == self.copy.is_some();
         if !pins_changed
             && let Some((old, r, _)) = &self.shown
+            && steady(old)
             && (Status {
                 copy: old.copy,
                 ..status

@@ -377,7 +377,8 @@ impl Status {
             if show(Modules::SEARCH) {
                 buttons.push((Search, icons::SEARCH, p.text, ""));
             }
-            if !desktop && show(Modules::FILES) {
+            // Home has its own way in, but does not tell how a copy goes.
+            if show(Modules::FILES) && (!desktop || self.copy.is_some()) {
                 buttons.push((Open(Page::Files), icons::FOLDER, p.text, folder));
             }
             if !desktop && show(Modules::KEYBOARD) {
@@ -1100,6 +1101,20 @@ mod tests {
             modules.toggle(Modules::FILES);
             let draw = |copy| Status { copy, ..idle }.render(None, &[], false, &[], false, modules);
             assert!(draw(Some(40)).image == draw(None).image);
+            // Home has no shortcut to the files, except while they are copied.
+            let actions = |copy| -> Vec<_> {
+                let strip = Status { copy, ..idle }.draw_on_desktop(None);
+                strip
+                    .targets
+                    .into_iter()
+                    .map(|(_, action)| action)
+                    .collect()
+            };
+            let files = Shortcut::Open(Page::Files);
+            let (idle, mut copying) = (actions(None), actions(Some(40)));
+            assert!(!idle.contains(&files) && copying.contains(&files));
+            copying.retain(|action| *action != files);
+            assert_eq!(copying, idle);
         }
     }
 
