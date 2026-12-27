@@ -3518,7 +3518,7 @@ mod tests {
         assert!(b.selecting() && marked(&b).is_empty());
         b.mark_all();
         assert_eq!(b.mark_count(), 3);
-        // Another folder forgets them, and so does another tab.
+        // Another folder forgets them. Another tab does not have them.
         b.up().unwrap();
         assert!(!b.selecting());
         refresh(&mut b);
@@ -3528,10 +3528,10 @@ mod tests {
         assert!(b.select());
         let mut tabs = crate::files::Tabs::default();
         tabs.switch(&mut b, 0).unwrap();
-        tabs.switch(&mut b, 0).unwrap();
         assert!(!b.selecting());
+        tabs.switch(&mut b, 0).unwrap();
         refresh(&mut b);
-        assert!(b.select());
+        assert!(b.selecting());
         b.finish(None, None);
         assert!(!b.selecting());
     }

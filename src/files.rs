@@ -245,6 +245,10 @@ impl Sort {
     }
 }
 
+/// By name, with the entry that was marked, so that a reread only keeps the
+/// same one.
+type Marks = HashMap<OsString, Entry>;
+
 /// Only keep navigation data in the background. Discarding the listing
 /// avoids retaining two large folders and prevents acting on stale rows.
 #[derive(Debug)]
@@ -252,6 +256,7 @@ struct Bookmark {
     location: Location,
     sort: Sort,
     focus: Focus,
+    marks: Option<Marks>,
 }
 
 #[derive(Debug)]
@@ -273,6 +278,7 @@ impl Bookmark {
             location: left.location,
             sort: left.sort,
             focus,
+            marks: left.marks,
         }
     }
     /// The caller starts a read if it is in a folder.
@@ -284,6 +290,7 @@ impl Bookmark {
         }
         current.pending();
         current.restore = Some(self.focus);
+        current.marks = self.marks;
         0
     }
 }
@@ -351,9 +358,8 @@ pub struct Browser {
     results: Vec<usize>,
     sort: Sort,
     restore: Option<Focus>,
-    /// Set while several items are being chosen. By name, with the entry that
-    /// was marked, so that a reread only keeps the same one.
-    marks: Option<HashMap<OsString, Entry>>,
+    /// Set while several items are being chosen.
+    marks: Option<Marks>,
 }
 
 impl Default for Browser {
@@ -669,9 +675,14 @@ impl Browser {
         self.results.clear();
         self.query.clear();
         self.failed = listing.is_none();
-        self.loading = false;
+        let returning = std::mem::take(&mut self.loading) && self.restore.is_some();
         self.list = listing.unwrap_or_default();
+        let marked = self.mark_count();
         self.keep_marks();
+        // Nothing is left here of what was being chosen.
+        if returning && marked > 0 && self.mark_count() == 0 {
+            self.end_selection();
+        }
         // The worker already supplies ordinary listings in name order.
         if self.sort != Sort::Name && self.searchable() {
             self.sort.apply(&mut self.list.entries);
@@ -1454,6 +1465,40 @@ mod tests {
         tabs.switch(&mut b, 0).unwrap();
         b.up().unwrap();
         assert!(b.home() && b.query.is_empty() && !b.loading);
+    }
+
+    #[test]
+    fn a_tab_keeps_what_was_marked_while_it_is_still_the_same() {
+        let (mut b, mut tabs) = (Browser::default(), Tabs::default());
+        let read = |b: &mut Browser, gone: usize| {
+            let mut listing = Listing::sample_documents();
+            listing.entries.drain(..gone);
+            b.finish(Some(listing), None);
+        };
+        assert!(b.enter(1));
+        read(&mut b, 0);
+        assert!(b.select() && b.toggle_mark(0) && b.toggle_mark(1));
+        let second = b.at(1).unwrap().label();
+        tabs.switch(&mut b, 0).unwrap();
+        assert!(!b.selecting());
+        tabs.switch(&mut b, 0).unwrap();
+        // Closing Files on the way changes nothing.
+        tabs.park(&mut b, 0);
+        tabs.resume(&mut b);
+        read(&mut b, 1);
+        assert_eq!(b.marked_items().len(), 1);
+        assert_eq!(b.marked_items()[0].label(), second);
+        // A selection that is still empty is not over. One that lost it all is.
+        assert!(b.toggle_mark(0) && b.selecting());
+        tabs.park(&mut b, 0);
+        tabs.resume(&mut b);
+        read(&mut b, 1);
+        assert!(b.selecting() && b.mark_count() == 0);
+        assert!(b.toggle_mark(0));
+        tabs.park(&mut b, 0);
+        tabs.resume(&mut b);
+        read(&mut b, 2);
+        assert!(!b.selecting() && b.count() > 0);
     }
 
     #[test]
