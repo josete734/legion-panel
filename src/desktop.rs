@@ -163,7 +163,7 @@ pub(crate) use native::session_executable;
 #[cfg(windows)]
 pub use native::{
     activate, allowed, flight, foreground, foreground_target, is_foreground, list, process_start,
-    running, valid,
+    running, shows_beside, valid,
 };
 
 #[cfg(windows)]
@@ -195,11 +195,11 @@ mod native {
             UI::{
                 Input::KeyboardAndMouse::IsWindowEnabled,
                 WindowsAndMessaging::{
-                    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow,
-                    GetLastActivePopup, GetWindow, GetWindowLongW, GetWindowTextW,
-                    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE,
-                    SetForegroundWindow, ShowWindowAsync, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-                    WS_EX_TOOLWINDOW,
+                    EnumWindows, GW_HWNDNEXT, GW_HWNDPREV, GW_OWNER, GWL_EXSTYLE, GetClassNameW,
+                    GetForegroundWindow, GetLastActivePopup, GetWindow, GetWindowLongW,
+                    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+                    SW_RESTORE, SetForegroundWindow, ShowWindowAsync, WS_EX_APPWINDOW,
+                    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
                 },
             },
         },
@@ -431,6 +431,29 @@ mod native {
     pub fn foreground() -> Option<Window> {
         // SAFETY: current desktop, no retained references.
         describe(unsafe { GetForegroundWindow() })
+    }
+
+    /// Whether some application shows above that window, or below it.
+    pub fn shows_beside(hwnd: isize, above: bool) -> bool {
+        let way = if above { GW_HWNDPREV } else { GW_HWNDNEXT };
+        let mut at = hwnd as HWND;
+        // Windows that move meanwhile could make this go round for ever.
+        for _ in 0..1024 {
+            // SAFETY: read-only queries on handles that can go at any moment.
+            at = unsafe { GetWindow(at, way) };
+            if at.is_null() {
+                break;
+            }
+            if switchable(at)
+                && unsafe { IsIconic(at) } == 0
+                && process_id(at)
+                    .and_then(executable)
+                    .is_some_and(|exe| running_image(&exe))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     fn handles() -> Vec<HWND> {

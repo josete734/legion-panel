@@ -10,17 +10,59 @@ use legion_panel::{
     panel::{Guard, Page},
     ui::{Clock, Palette, State},
 };
+use std::cell::Cell;
+use windows_sys::Win32::{
+    System::Threading::GetCurrentThreadId,
+    UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
+};
 
 const CLASS: *const u16 = w!("LegionPanel.Home.v1");
 const INVOKE: u32 = WM_APP + 51;
 const REFRESH: u32 = WM_APP + 52;
 const EXIT: u32 = WM_APP + 53;
 const LOWER: u32 = WM_APP + 54;
+const RAISE: u32 = WM_APP + 55;
+const COVERED: u32 = WM_APP + 56;
 /// The class reserves a single word for the explicit Show Desktop request.
 const SUMMONED: i32 = 0;
 const MINUTE: usize = 1;
 const PAD: usize = 2;
 const ICON: usize = 3;
+
+thread_local! {
+    /// Who has to know that the desktop of Windows has come forward.
+    static HOME: Cell<HWND> = const { Cell::new(null_mut()) };
+}
+
+/// With Win + D Explorer puts its desktop in front of every window.
+unsafe extern "system" fn came_forward(
+    _: HWINEVENTHOOK,
+    _: u32,
+    hwnd: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    if of_windows(hwnd) {
+        // SAFETY: posting to a window that is gone only fails.
+        unsafe { PostMessageW(HOME.get(), COVERED, 0, 0) };
+    }
+}
+
+/// Whether that is the desktop of Windows, icons included.
+fn of_windows(hwnd: HWND) -> bool {
+    let mut class = [0u16; 16];
+    let (mut pid, mut shell) = (0, 0);
+    // SAFETY: only asks about windows, which can go at any moment.
+    let len = unsafe {
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        GetWindowThreadProcessId(GetShellWindow(), &mut shell);
+        GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32)
+    };
+    let class = String::from_utf16_lossy(&class[..len.max(0) as usize]);
+    pid != 0 && pid == shell && matches!(&*class, "Progman" | "WorkerW")
+}
 
 /// User32 can re-enter while setting focus or creating children. It only
 /// sees a borrowed HDC, never a pointer back into the Rust controller.
@@ -91,12 +133,23 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isiz
                 return 0;
             }
             WM_TIMECHANGE | WM_ACTIVATE | WM_DPICHANGED | WM_SYSCOLORCHANGE | WM_DEVICECHANGE => {
-                if msg == WM_ACTIVATE
-                    && w & 0xffff == WA_INACTIVE as usize
-                    && SetWindowLongPtrW(hwnd, SUMMONED, 0) != 0
-                {
-                    // Finish deactivation before changing the Z order again.
-                    PostMessageW(hwnd, LOWER, 0, 0);
+                match (msg, (w & 0xffff) as u32) {
+                    (WM_ACTIVATE, WA_INACTIVE) => {
+                        if SetWindowLongPtrW(hwnd, SUMMONED, 0) != 0 {
+                            // Finish deactivation before changing the Z order again.
+                            PostMessageW(hwnd, LOWER, 0, 0);
+                        }
+                    }
+                    // Chosen with Alt + Tab, or nothing else was left. A touch
+                    // on what shows of it leaves the other windows in front,
+                    // and so does the panel, that gives way to something else.
+                    (WM_ACTIVATE, WA_ACTIVE)
+                        if GetWindowThreadProcessId(l as HWND, null_mut())
+                            != GetCurrentThreadId() =>
+                    {
+                        PostMessageW(hwnd, RAISE, 0, 0);
+                    }
+                    _ => (),
                 }
                 PostMessageW(hwnd, REFRESH, msg as usize, 0);
             }
@@ -163,6 +216,7 @@ impl DisplayWait {
 
 pub(super) struct Home {
     hwnd: HWND,
+    hook: HWINEVENTHOOK,
     surface: Option<Bitmap>,
     frame: Option<Frame>,
     icon: Option<(usize, u64)>,
@@ -219,8 +273,19 @@ impl Home {
             }
             no_gestures(hwnd);
             dwm(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, true);
+            HOME.set(hwnd);
+            let hook = SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                null_mut(),
+                Some(came_forward),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            );
             Some(Self {
                 hwnd,
+                hook,
                 surface: None,
                 frame: None,
                 icon: None,
@@ -557,6 +622,23 @@ impl Home {
         }
     }
 
+    /// Whether the desktop of Windows has the focus where this one should be.
+    /// With another screen it can have it there without covering anything.
+    fn covered(&self) -> bool {
+        let front = unsafe { GetForegroundWindow() };
+        if !of_windows(front) {
+            return false;
+        }
+        // SAFETY: read-only queries on handles that can go at any moment.
+        let screens = unsafe { GetSystemMetrics(SM_CMONITORS) };
+        let mut above = self.hwnd;
+        screens == 1
+            || (0..1024).any(|_| {
+                above = unsafe { GetWindow(above, GW_HWNDPREV) };
+                above == front
+            })
+    }
+
     /// Only the explicit Home command may raise the desktop. An ordinary refresh
     /// or resume must not activate it or change the current foreground app.
     pub fn summon(&mut self) {
@@ -564,6 +646,7 @@ impl Home {
             return;
         }
         self.stop_pad();
+        let covered = self.covered();
         unsafe {
             SetWindowLongPtrW(self.hwnd, SUMMONED, 1);
             if IsIconic(self.hwnd) != 0 {
@@ -579,6 +662,11 @@ impl Home {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
             SetForegroundWindow(self.hwnd);
+            if covered && GetForegroundWindow() != self.hwnd {
+                // The keys were for Explorer, so Windows denies the request
+                // above. This is the way of the task switcher.
+                SwitchToThisWindow(self.hwnd, 1);
+            }
             if GetForegroundWindow() != self.hwnd || !super::available_session() {
                 SetWindowLongPtrW(self.hwnd, SUMMONED, 0);
                 self.lower();
@@ -611,6 +699,12 @@ impl Home {
                     && IsWindowVisible(self.hwnd) != 0
                     && IsIconic(self.hwnd) == 0
             }
+    }
+
+    /// Whether it is what the user sees and uses. An application can open in
+    /// front without taking the focus.
+    pub(super) fn in_front(&self) -> bool {
+        self.active() && !desktop::shows_beside(self.hwnd as isize, true)
     }
 
     fn stop_pad(&mut self) {
@@ -654,7 +748,10 @@ impl Home {
     }
 
     fn navigate(&mut self, key: Key) -> Option<Action> {
-        if key == Key::Back && unsafe { SetWindowLongPtrW(self.hwnd, SUMMONED, 0) } != 0 {
+        // Without anything to go back to, Windows would give the keys to its
+        // own desktop, out of sight.
+        let back = key == Key::Back && desktop::shows_beside(self.hwnd as isize, false);
+        if back && unsafe { SetWindowLongPtrW(self.hwnd, SUMMONED, 0) } != 0 {
             // Merely lowering the foreground window would leave keyboard and
             // controller input trapped behind the apps. SW_HIDE lets Windows
             // choose the next active window. Re-show at the bottom, inactive.
@@ -687,6 +784,13 @@ impl Home {
                     self.lower();
                 }
             }
+            // The focus can have gone somewhere else meanwhile.
+            RAISE => {
+                if self.active() && unsafe { GetWindowLongPtrW(self.hwnd, SUMMONED) } == 0 {
+                    self.summon();
+                }
+            }
+            COVERED if self.covered() => self.summon(),
             WM_TIMER if msg.hwnd == self.hwnd && msg.wParam == PAD => return self.poll_pad(),
             WM_TIMER if msg.hwnd == self.hwnd && msg.wParam == ICON => self.step_icon(),
             REFRESH | WM_TIMER if msg.hwnd == self.hwnd => {
@@ -752,7 +856,12 @@ impl Home {
 impl Drop for Home {
     fn drop(&mut self) {
         self.hide();
-        unsafe { DestroyWindow(self.hwnd) };
+        HOME.set(null_mut());
+        // SAFETY: both are ours, and end once on the thread that made them.
+        unsafe {
+            UnhookWinEvent(self.hook);
+            DestroyWindow(self.hwnd);
+        }
     }
 }
 

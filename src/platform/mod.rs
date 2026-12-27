@@ -286,7 +286,7 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
         && !shell.exit
         && !shell.visible()
         && shell.dock_enabled()
-        && !dock.enable(&shell, home.as_ref().is_some_and(home::Home::active))
+        && !dock.enable(&shell, home.as_ref().is_some_and(home::Home::in_front))
     {
         shell.dock_failed();
     }
@@ -483,7 +483,7 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
             dock.conceal();
         } else if shell.visible() || !shell.dock_enabled() || shell.exit || !available_session() {
             dock.pause();
-        } else if !dock.enable(&shell, home.as_ref().is_some_and(home::Home::active)) {
+        } else if !dock.enable(&shell, home.as_ref().is_some_and(home::Home::in_front)) {
             shell.dock_failed();
         }
     }
