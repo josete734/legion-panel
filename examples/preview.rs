@@ -576,8 +576,8 @@ mod mac {
         let theme = s.prefs.theme;
         let mut wall = home::themed(w, area, h, s.clock, None, None, &pins, theme).image;
         let foot = home::foot(w, h, area, s.clock.hour, theme, p);
-        wall.px.extend(foot.px);
-        wall.h += foot.h;
+        wall.canvas()
+            .image(&foot, Shape::of(Rect::new(0, area, w, h - area), 0.));
         let strip = status.draw_on_desktop(None);
         let (sw, sh) = (strip.image.w as i32, strip.image.h as i32);
         wall.canvas().image(

@@ -4,6 +4,7 @@ use super::win::*;
 use legion_panel::{
     canvas::Canvas,
     desktop,
+    dock::reserved_height,
     home::{self, Action, Pin},
     input::{Action as Key, Input},
     layout::Rect,
@@ -163,9 +164,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isiz
     }
 }
 
-/// The place for Home and how tall its landscape is: the whole screen, unless
-/// something takes a part of it other than the foot.
-fn work_area() -> Option<(Rect, i32)> {
+/// The place for Home and how much of it is left above the bar. It goes down
+/// to the foot of the screen in any case, and what it shows never moves: the
+/// bar gives its space back when folded, and Windows takes a while to say so.
+fn place(taskbar: bool) -> Option<(Rect, i32)> {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -177,9 +179,11 @@ fn work_area() -> Option<(Rect, i32)> {
         }
     }
     let screen = from_rect(info.rcMonitor);
-    let area = clipped_area(info.rcMonitor, info.rcWork)?;
-    let foot = (area.x, area.y, area.w) == (screen.x, screen.y, screen.w);
-    Some((area, if foot { screen.h } else { area.h }))
+    let work = clipped_area(info.rcMonitor, info.rcWork)?;
+    let area = Rect::new(work.x, work.y, work.w, screen.bottom() - work.y);
+    let shown = taskbar.then(|| super::cover::taskbar(screen)).flatten();
+    let bars = reserved_height(screen.w, screen.h) + shown.map_or(0, |(_, h)| h);
+    Some((area, area.h - bars))
 }
 
 fn clipped_area(screen: RECT, work: RECT) -> Option<Rect> {
@@ -192,7 +196,8 @@ fn clipped_area(screen: RECT, work: RECT) -> Option<Rect> {
 #[derive(PartialEq, Eq)]
 struct Frame {
     area: Rect,
-    floor: i32,
+    /// The rows above the bar.
+    room: i32,
     clock: Clock,
     palette: Option<Palette>,
     focus: Option<usize>,
@@ -223,6 +228,8 @@ pub(super) struct Home {
     lift: Option<home::Lift>,
     pins: Vec<Pin>,
     theme: home::Theme,
+    /// Whether the one of Windows is in sight, below the bar.
+    taskbar: bool,
     pins_changed: bool,
     restore_focus: Option<Action>,
     last: Option<Action>,
@@ -273,6 +280,8 @@ impl Home {
             }
             no_gestures(hwnd);
             dwm(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, true);
+            // As tall as the screen, but not a full screen application.
+            SetPropW(hwnd, w!("NonRudeHWND"), 1 as HANDLE);
             HOME.set(hwnd);
             let hook = SetWinEventHook(
                 EVENT_SYSTEM_FOREGROUND,
@@ -292,6 +301,7 @@ impl Home {
                 lift: None,
                 pins: Vec::new(),
                 theme: home::Theme::Auto,
+                taskbar: false,
                 pins_changed: false,
                 restore_focus: None,
                 last: None,
@@ -325,8 +335,9 @@ impl Home {
     }
 
     pub fn refresh_pins(&mut self, state: &State) -> bool {
-        let changed = self.theme != state.prefs.theme;
-        self.theme = state.prefs.theme;
+        let look = (state.prefs.theme, state.prefs.taskbar);
+        let changed = (self.theme, self.taskbar) != look;
+        (self.theme, self.taskbar) = look;
         self.pins_changed |= changed;
         if home::current(&self.pins, state) {
             return changed;
@@ -427,8 +438,8 @@ impl Home {
         }
         let output = home::themed(
             w,
+            frame.room,
             h,
-            frame.floor,
             frame.clock,
             frame.palette,
             frame.focus,
@@ -518,10 +529,10 @@ impl Home {
         home::clear_cache();
     }
 
-    fn update(&mut self, (area, floor): (Rect, i32)) -> Option<()> {
+    fn update(&mut self, (area, room): (Rect, i32)) -> Option<()> {
         let frame = Frame {
             area,
-            floor,
+            room,
             clock: clock(),
             palette: system_palette(),
             focus: if self.active() { self.focus() } else { None },
@@ -553,11 +564,12 @@ impl Home {
                 return None;
             }
             if changed {
+                // At once: buttons that moved are already in their new place.
                 RedrawWindow(
                     self.hwnd,
                     null(),
                     null_mut(),
-                    RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE,
+                    RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE | RDW_UPDATENOW,
                 );
             }
             // Align with the next minute, including after a system clock change.
@@ -579,7 +591,7 @@ impl Home {
             }
             return;
         }
-        let Some(area) = work_area() else {
+        let Some(area) = place(self.taskbar) else {
             // Rotation and resume can temporarily leave no usable monitor.
             self.hide();
             self.available = true;
@@ -860,6 +872,7 @@ impl Drop for Home {
         // SAFETY: both are ours, and end once on the thread that made them.
         unsafe {
             UnhookWinEvent(self.hook);
+            RemovePropW(self.hwnd, w!("NonRudeHWND"));
             DestroyWindow(self.hwnd);
         }
     }
@@ -922,7 +935,7 @@ mod tests {
         for (w, h) in [(1280, 720), (720, 1280)] {
             home.render(Frame {
                 area: Rect::new(0, 0, w, h),
-                floor: h,
+                room: h - h / 11,
                 clock: Clock::default(),
                 palette: None,
                 focus: None,
@@ -955,7 +968,7 @@ mod tests {
         let render = |home: &mut Home| {
             home.render(Frame {
                 area: Rect::new(0, 0, 1280, 720),
-                floor: 720,
+                room: 660,
                 clock: Clock::default(),
                 palette: None,
                 focus: Some(4),

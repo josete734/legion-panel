@@ -1,7 +1,7 @@
 //! Takes the landscape of Home to the foot of the screen, behind the bar and
 //! over the Windows taskbar. No setting changes: the window goes with its
 //! process, and the taskbar is there.
-use super::{dock::TIMER, win::*};
+use super::{dock::LIFT, win::*};
 use legion_panel::{
     home::{self, Theme},
     layout::Rect,
@@ -11,7 +11,7 @@ use std::cell::Cell;
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 
 thread_local! {
-    /// The strip whose timer looks at everything again. Asked once each time.
+    /// The strip that goes over the taskbar again. Asked once each time.
     pub(super) static WAKE: Cell<HWND> = const { Cell::new(null_mut()) };
 }
 
@@ -21,7 +21,7 @@ unsafe extern "system" fn moved(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i3
     let strip = WAKE.replace(null_mut());
     if !strip.is_null() {
         // SAFETY: posting to a window that is gone only fails.
-        unsafe { PostMessageW(strip, WM_TIMER, TIMER, 0) };
+        unsafe { PostMessageW(strip, LIFT, 0, 0) };
     }
 }
 

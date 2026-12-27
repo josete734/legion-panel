@@ -492,12 +492,12 @@ pub fn wallpaper(w: i32, h: i32, clock: Clock, theme: Theme) -> Image {
     background(w, h, 0..h, DARK, theme.light(clock.hour))
 }
 
-/// The rows of the same landscape that Home leaves below its own window.
+/// The rows of the same landscape that the bar and the taskbar would cover.
 pub fn foot(w: i32, h: i32, top: i32, hour: u16, theme: Theme, palette: Palette) -> Image {
     background(w, h, top..h, palette, theme.light(hour))
 }
 
-/// The landscape can go on below the window, as far as the `floor`.
+/// Everything but the landscape stays in the first `h` rows of `floor`.
 #[allow(clippy::too_many_arguments)]
 pub fn themed(
     w: i32,
@@ -510,7 +510,7 @@ pub fn themed(
     theme: Theme,
 ) -> Home {
     let palette = palette.unwrap_or_else(|| theme.palette(clock.hour));
-    let mut image = background(w, floor, 0..h, palette, theme.light(clock.hour));
+    let mut image = background(w, floor, 0..floor, palette, theme.light(clock.hour));
     let mut targets = Vec::with_capacity(9);
     let mut lift = None;
     if w < 32 || h < 32 {
@@ -1005,15 +1005,16 @@ mod tests {
     }
 
     #[test]
-    fn the_landscape_goes_on_below_the_window() {
+    fn the_landscape_goes_on_behind_the_bar() {
         let (c, theme) = (clock(), Theme::Ember);
         let wall = wallpaper(640, 480, c, theme);
         let home = themed(640, 400, 480, c, None, None, &[], theme);
         let foot = |palette| foot(640, 480, 400, c.hour, theme, palette);
-        assert_eq!((home.image.h, foot(DARK).h), (400, 80));
-        // The last rows of Home have nothing of their own: no seam shows.
-        assert_eq!(home.image.px[390 * 640..], wall.px[390 * 640..400 * 640]);
+        assert_eq!((home.image.h, foot(DARK).h), (480, 80));
+        // Nothing of its own near the bar: what covers it leaves no seam.
+        assert_eq!(home.image.px[390 * 640..], wall.px[390 * 640..]);
         assert_eq!(foot(DARK).px, wall.px[400 * 640..]);
+        assert_eq!(home.targets, draw(640, 400, c, None, None, &[]).targets);
         assert!(foot(high()).px.iter().all(|&p| p == high().island));
     }
 

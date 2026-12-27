@@ -20,10 +20,11 @@ use windows_sys::Win32::UI::Shell::{
     SHQueryUserNotificationState, SetWindowSubclass,
 };
 
-pub(super) const TIMER: usize = 35;
+const TIMER: usize = 35;
 const MOTION: usize = 36;
 const BAR_MESSAGE: u32 = WM_APP + 36;
 pub(super) const INVOKE: u32 = WM_APP + 37;
+pub(super) const LIFT: u32 = WM_APP + 38;
 const CLASS: *const u16 = w!("LegionPanel.Strip.v1");
 const INTERVAL: u32 = 500;
 
@@ -851,6 +852,13 @@ impl Dock {
     pub fn handle(&mut self, msg: &MSG, shell: &mut super::Shell) -> Result<Option<Shortcut>, ()> {
         if msg.message == WM_TIMER && msg.wParam == MOTION {
             self.step();
+            return Ok(None);
+        }
+        if msg.message == LIFT {
+            // Only the cover, and now: the taskbar is already in sight.
+            if self.timer {
+                self.refresh(false);
+            }
             return Ok(None);
         }
         if msg.message == WM_TIMER && msg.wParam == TIMER {
