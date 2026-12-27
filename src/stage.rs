@@ -154,7 +154,15 @@ impl Piece {
         let t = now - self.changed;
         let weight = self.before.as_ref().map_or(0, |f| f.weight);
         let old = weight as f64 * (1. - smooth(t / LEAVE));
-        let new = 256. * smooth((t - ENTER.0) / ENTER.1);
+        // A card that is still opening would cut the words at both sides.
+        let (body, _, still) = self.body.state(now);
+        let open = f64::from(body[2]) / self.face.image.w as f64;
+        let room = if still {
+            1.
+        } else {
+            smooth((open - 0.8) / 0.2)
+        };
+        let new = 256. * smooth((t - ENTER.0) / ENTER.1).min(room);
         (old.round() as u32, new.round() as u32)
     }
 
@@ -982,6 +990,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_words_of_a_card_wait_until_they_fit_in_it() {
+        let mut stage = Stage::new(0., false);
+        stage.aim(&ui::frame(&state(Page::Windows, 4), 1280, 800), 0.);
+        let card = stage.pieces.iter().find(|p| p.scene.2).unwrap();
+        for ms in 0..400 {
+            let now = f64::from(ms) / 1000.;
+            let open = card.body.state(now).0[2] / card.face.image.w as f32;
+            let (_, seen) = card.fade(now);
+            assert!(seen == 0 || open > 0.8, "{ms} {open}");
+            assert!(seen < 128 || open > 0.9, "{ms} {open}");
+        }
+        // And still they are there at once.
+        assert!(card.fade(0.2).1 > 230, "{:?}", card.fade(0.2));
+        assert_eq!(card.fade(0.4).1, 256);
     }
 
     #[test]
