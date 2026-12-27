@@ -1555,9 +1555,10 @@ impl Shell {
                 self.rearm_pad();
             }
             (Task::ShowFolder, Subject::Directory) => self.explore(None),
-            (Task::Open, Subject::Entry(item, _)) if item.can_open() => {
-                self.prepare(Request::Open(item))
-            }
+            (Task::Open, Subject::Entry(item, _)) if item.can_open() => match item.leads_to() {
+                Ok(target) => self.prepare(Request::Open(item, target)),
+                Err(why) => self.tell(why),
+            },
             (Task::OpenWith, Subject::Entry(item, _)) if item.can_open_with() => {
                 self.prepare(Request::OpenWith(item))
             }
@@ -1651,15 +1652,19 @@ impl Shell {
             return;
         };
         let choose = matches!(request, Request::OpenWith(_));
+        let game = matches!(&request, Request::Open(_, Some(to)) if launch::is_game_link(to));
         match request {
             Request::Rehearse => {
                 self.start_rehearsal = !self.s.rehearsal;
                 self.exit = true;
             }
-            Request::Open(item) | Request::OpenWith(item) => {
+            Request::Open(item, _) | Request::OpenWith(item) => {
                 self.cancel_jobs();
                 if item.open(choose, || self.may_write()) {
-                    self.hide()
+                    self.hide();
+                    if game {
+                        self.leave_for_game();
+                    }
                 } else {
                     self.tell("No se pudo abrir. Comprueba el archivo y su aplicación.")
                 }

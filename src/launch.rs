@@ -194,7 +194,7 @@ pub(crate) fn flight_app(s: &str) -> bool {
     s.contains("cometa") || s.contains("ally-neo")
 }
 
-fn is_game_link(s: &str) -> bool {
+pub fn is_game_link(s: &str) -> bool {
     GAMES.iter().any(|link| s.starts_with(link))
 }
 
@@ -207,15 +207,19 @@ fn command(id: &str) -> String {
     }
 }
 
-/// Shell links can also point at servers and game protocols. Only ask for a
-/// second image from a drive-qualified executable, never a URL or UNC path.
-fn local_icon_path(path: &str) -> bool {
+/// Drive-qualified, never a URL or UNC path.
+pub(crate) fn local_path(path: &str) -> bool {
     matches!(
         path.as_bytes(),
         [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\', ..]
     ) && !path[2..].contains([':', '/', '"'])
         && !path.contains(char::is_control)
-        && path.to_ascii_lowercase().ends_with(".exe")
+}
+
+/// Shell links can also point at servers and game protocols. Only ask for a
+/// second image from a local executable.
+fn local_icon_path(path: &str) -> bool {
+    local_path(path) && path.to_ascii_lowercase().ends_with(".exe")
 }
 
 /// Intentionally conservative. Other IDs keep their original Start behavior.

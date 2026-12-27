@@ -71,6 +71,19 @@ const SCRIPTS: &[&str] = &[
     "wsf",
     "wsh",
 ];
+/// With options, any of these is one more script.
+const INTERPRETERS: &[&str] = &[
+    "cmd.exe",
+    "conhost.exe",
+    "cscript.exe",
+    "msiexec.exe",
+    "mshta.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "regsvr32.exe",
+    "rundll32.exe",
+    "wscript.exe",
+];
 /// A folder that takes longer to count is given as «more than».
 const COUNTING: Duration = Duration::from_secs(3);
 
@@ -105,6 +118,42 @@ fn excerpt(bytes: &[u8], truncated: bool) -> Option<String> {
 enum PreviewKind {
     Text,
     Photo,
+}
+
+/// Windows knows of more types that run code than the list does.
+fn script(ext: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Shell::AssocIsDangerous;
+        let dotted = os::wide(Path::new(&format!(".{ext}")));
+        // SAFETY: the string is NUL-terminated and outlives the call.
+        if unsafe { AssocIsDangerous(dotted.as_ptr()) } != 0 {
+            return true;
+        }
+    }
+    SCRIPTS.contains(&ext)
+}
+
+/// What a shortcut says that it opens, if it can be followed from here. It is
+/// read before confirming, so nothing that cannot be shown gets through.
+fn follow(url: bool, target: &str, options: &str) -> Option<String> {
+    use crate::launch::{flight_app, is_game_link, local_path};
+    let shown = format!("{target} {options}").trim().to_owned();
+    if flight_app(&shown) || !crate::canvas::can_review(&shown) {
+        return None;
+    }
+    let low = target.to_lowercase();
+    let allowed = if url {
+        low.starts_with("https://") || low.starts_with("http://") || is_game_link(&low)
+    } else {
+        let file = low.rsplit('\\').next().unwrap_or_default();
+        let ext = file.rsplit_once('.').map_or("", |(_, ext)| ext);
+        let program = matches!(ext, "exe" | "msi");
+        local_path(target)
+            && (program || !script(ext))
+            && (options.is_empty() || !INTERPRETERS.contains(&file))
+    };
+    allowed.then_some(shown)
 }
 
 fn thousands(n: u64) -> String {
@@ -634,9 +683,26 @@ impl Item {
 
     pub fn can_open_with(&self) -> bool {
         self.extension().is_some_and(|ext| {
-            !matches!(ext.as_str(), "exe" | "msi" | "lnk" | "url")
-                && !SCRIPTS.contains(&ext.as_str())
+            !matches!(ext.as_str(), "exe" | "msi" | "lnk" | "url") && !script(&ext)
         })
+    }
+
+    /// Where a shortcut leads, to say it before following it. Nothing for any
+    /// other file.
+    pub fn leads_to(&self) -> Result<Option<String>, &'static str> {
+        if self.opening() != Some(Opening::Shortcut) {
+            return Ok(None);
+        }
+        let _quiet = super::media::Quiet::begin().ok_or(STALE)?;
+        let (_parent, path, _file) = self.locked(false)?;
+        #[cfg(windows)]
+        let read = bin::link(&path);
+        #[cfg(not(windows))]
+        let read = None::<[String; 2]>.filter(|_| path.exists());
+        let url = self.extension().is_some_and(|ext| ext == "url");
+        read.and_then(|[target, options]| follow(url, &target, &options))
+            .map(Some)
+            .ok_or(UNFOLLOWED)
     }
 
     /// Invoke only in response to an explicit confirmation. The argument is an
@@ -762,6 +828,7 @@ const TOO_MANY: &str = "Más de 2048 elementos. Copia por partes.";
 const OMITTED: &str = "Hay elementos ocultos, enlaces o nombres no admitidos.";
 const NESTED: &str = "No puedes copiar una carpeta dentro de sí misma.";
 const INCOMPLETE: &str = "Copia sin terminar. Revisa «Copia incompleta» en el destino.";
+const UNFOLLOWED: &str = "Este acceso directo solo se abre desde el Explorador.";
 const EMPTIED: &str = "Ya no está en la Papelera.";
 #[cfg(windows)]
 const UNFIT: &str = "No cabe en la Papelera o está desactivada. No se borró.";
@@ -1385,7 +1452,12 @@ mod bin {
     use std::os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle};
     use windows::{
         Win32::{
-            System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
+            Storage::EnhancedStorage::{
+                PKEY_Link_Arguments, PKEY_Link_TargetParsingPath, PKEY_Link_TargetUrl,
+            },
+            System::Com::{
+                COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+            },
             UI::Shell::*,
         },
         core::{HRESULT, PCWSTR, Result as Shell},
@@ -1430,6 +1502,35 @@ mod bin {
                 step(&source, &item).map(drop)
             });
         Ok((object, done))
+    }
+
+    /// Where a shortcut leads and with which options, as Windows reads it.
+    pub fn link(path: &Path) -> Option<[String; 2]> {
+        let target = if path.extension()?.eq_ignore_ascii_case("url") {
+            &PKEY_Link_TargetUrl
+        } else {
+            &PKEY_Link_TargetParsingPath
+        };
+        let name = os::wide(path);
+        // SAFETY: balanced by the guard, which outlives the interface.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+            .ok()
+            .ok()?;
+        let _apartment = Apartment;
+        // SAFETY: the name is NUL-terminated and outlives the call.
+        let item: IShellItem2 =
+            unsafe { SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None) }.ok()?;
+        // SAFETY: each string is ours, read once and then freed.
+        let text = |key| unsafe {
+            let raw = item.GetString(key).ok()?;
+            let text = raw.to_string().ok();
+            CoTaskMemFree(Some(raw.0.cast()));
+            text
+        };
+        Some([
+            text(target)?,
+            text(&PKEY_Link_Arguments).unwrap_or_default(),
+        ])
     }
 
     /// `RecycleItem` never deletes. `IFileOperation` would do it with whatever
@@ -2106,6 +2207,112 @@ mod tests {
             assert_eq!(item.opening(), opening, "{name}");
             assert_eq!(item.can_open_with(), choose, "{name}");
         }
+    }
+
+    #[test]
+    fn a_shortcut_is_only_followed_if_it_can_say_where_it_leads() {
+        let opens = |url, target, options| follow(url, target, options);
+        for (target, options, shown) in [
+            (r"C:\Juegos\Demo.exe", "", r"C:\Juegos\Demo.exe"),
+            (r"C:\a\b.exe", "-x 1", r"C:\a\b.exe -x 1"),
+            (r"D:\Notas\nota.txt", "", r"D:\Notas\nota.txt"),
+            (
+                r"C:\Windows\System32\cmd.exe",
+                "",
+                r"C:\Windows\System32\cmd.exe",
+            ),
+            (r"C:\Fotos", "", r"C:\Fotos"),
+        ] {
+            assert_eq!(opens(false, target, options).as_deref(), Some(shown));
+        }
+        for (target, options) in [
+            ("", ""),
+            ("Descargas", ""),
+            (r"\\servidor\a.exe", ""),
+            ("https://example.com", ""),
+            (r"C:\a\run.ps1", ""),
+            (r"C:\a\run.cmd", ""),
+            (r"C:\Windows\System32\CMD.EXE", "/c echo"),
+            (r"C:\a\powershell.exe", "-enc AAAA"),
+            (r"C:\a\Cometa.exe", ""),
+            (r"C:\a\python.exe", r"C:\ally-neo\main.py"),
+            (r"C:\a\b.exe", "uno\ndos"),
+            ("C:\\a\\b\u{202e}txt.exe", ""),
+        ] {
+            assert_eq!(opens(false, target, options), None, "{target} {options}");
+        }
+        for (target, allowed) in [
+            ("https://example.com/a?b=1", true),
+            ("HTTP://example.com", true),
+            ("steam://rungameid/730", true),
+            ("file:///C:/Windows/System32/calc.exe", false),
+            ("ms-settings:display", false),
+            (r"C:\a\b.exe", false),
+            ("", false),
+        ] {
+            assert_eq!(opens(true, target, "").is_some(), allowed, "{target}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_says_where_each_shortcut_leads() {
+        use windows::{
+            Win32::{
+                System::Com::*,
+                UI::Shell::{IShellLinkW, ShellLink},
+            },
+            core::{Interface, PCWSTR},
+        };
+        let f = Fixture::new();
+        let text = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
+        let system = std::env::var("WINDIR").unwrap();
+        // SAFETY: every string is NUL-terminated and outlives its call.
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            for (name, target, options) in [
+                ("a.lnk", "notepad.exe", ""),
+                ("b.lnk", "notepad.exe", r"C:\con espacio.txt"),
+                ("c.lnk", r"System32\cmd.exe", "/c echo hola"),
+            ] {
+                let link: IShellLinkW =
+                    CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+                let target = text(&format!(r"{system}\{target}"));
+                link.SetPath(PCWSTR(target.as_ptr())).unwrap();
+                link.SetArguments(PCWSTR(text(options).as_ptr())).unwrap();
+                let file = os::wide(&f.0.join(name));
+                let store = link.cast::<IPersistFile>().unwrap();
+                store.Save(PCWSTR(file.as_ptr()), true).unwrap();
+            }
+        }
+        for (name, url) in [
+            ("d.url", "https://example.com/a?b=1"),
+            ("e.url", "steam://rungameid/730"),
+            ("f.url", "file:///C:/Windows/System32/calc.exe"),
+        ] {
+            fs::write(
+                f.0.join(name),
+                format!("[InternetShortcut]\r\nURL={url}\r\n"),
+            )
+            .unwrap();
+        }
+        fs::write(f.0.join("g.url"), "nada").unwrap();
+        fs::write(f.0.join("h.txt"), "nada").unwrap();
+        let b = f.browser();
+        let leads = |i| b.item(i).unwrap().leads_to();
+        let notepad = format!(r"{system}\notepad.exe");
+        assert_eq!(leads(0), Ok(Some(notepad.clone())));
+        assert_eq!(leads(1), Ok(Some(format!(r"{notepad} C:\con espacio.txt"))));
+        assert_eq!(leads(2), Err(UNFOLLOWED));
+        assert_eq!(leads(3), Ok(Some("https://example.com/a?b=1".into())));
+        assert_eq!(leads(4), Ok(Some("steam://rungameid/730".into())));
+        assert_eq!(leads(5), Err(UNFOLLOWED));
+        assert_eq!(leads(6), Err(UNFOLLOWED));
+        assert_eq!(leads(7), Ok(None));
+        // More than the list knows about.
+        assert!(script("wsc") && script("settingcontent-ms") && !script("txt"));
+        // SAFETY: balances the call above, with no interface left.
+        unsafe { CoUninitialize() };
     }
 
     #[cfg(windows)]

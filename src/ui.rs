@@ -5479,7 +5479,8 @@ pub(crate) mod tests {
             let request = if at == 4 {
                 Request::OpenWith(item)
             } else {
-                Request::Open(item)
+                let target = r"C:\Program Files (x86)\Steam\steam.exe -applaunch 730";
+                Request::Open(item, (at == 1).then(|| target.into()))
             };
             let (heading, _, detail, action) = request.detail("Documentos");
             assert_eq!((heading, action), (title, verb));

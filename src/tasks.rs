@@ -190,7 +190,8 @@ impl Menu {
 #[derive(Clone, Debug)]
 pub enum Request {
     Rehearse,
-    Open(Item),
+    /// With what is behind it, if it is a shortcut.
+    Open(Item, Option<String>),
     OpenWith(Item),
     Close(Window),
     Change(Operation),
@@ -220,19 +221,24 @@ impl Request {
                 "Sal con Ctrl + Mayús + F11 o desde Ajustes. El inicio de sesión no cambia.".into(),
                 "Probar",
             ),
-            Self::Open(file) => {
-                let runs = "Se ejecutará en esta consola. Ábrelo solo si sabes de dónde viene.";
-                let (title, detail, verb) = match file.opening() {
-                    Some(Opening::Program) => ("Abrir programa", runs, "Ejecutar"),
-                    Some(Opening::Shortcut) => ("Abrir acceso directo", runs, "Abrir"),
-                    _ => (
-                        "Abrir archivo",
-                        "Se abrirá con su aplicación predeterminada.",
-                        "Abrir",
-                    ),
-                };
-                (title, file.label(), detail.into(), verb)
-            }
+            Self::Open(file, Some(target)) => (
+                "Abrir acceso directo",
+                file.label(),
+                format!("Abre · {target}"),
+                "Abrir",
+            ),
+            Self::Open(file, None) if file.opening() == Some(Opening::Program) => (
+                "Abrir programa",
+                file.label(),
+                "Se ejecutará en esta consola. Ábrelo solo si sabes de dónde viene.".into(),
+                "Ejecutar",
+            ),
+            Self::Open(file, None) => (
+                "Abrir archivo",
+                file.label(),
+                "Se abrirá con su aplicación predeterminada.".into(),
+                "Abrir",
+            ),
             Self::OpenWith(file) => (
                 "Abrir con…",
                 file.label(),
