@@ -681,9 +681,13 @@ pub fn run<const PRACTICE: bool>(guardian: Option<&Guardian>) -> bool {
             lpszClassName: class_name,
             ..Default::default()
         };
+        // As a desktop it goes in front of its own bar and of the taskbar,
+        // covered or not. It has to be born there: Windows says yes to a
+        // later request and leaves the window as it was.
+        let front = if guardian.is_some() { WS_EX_TOPMOST } else { 0 };
         let hwnd = if RegisterClassW(&class) != 0 {
             CreateWindowExW(
-                WS_EX_APPWINDOW,
+                WS_EX_APPWINDOW | front,
                 class_name,
                 title,
                 WS_POPUP,

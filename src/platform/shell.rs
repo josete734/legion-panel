@@ -953,14 +953,9 @@ impl Shell {
         self.s.prefs.dock = true;
         // Only Explorer hands out places for bars.
         self.s.prefs.reserved &= explorer();
-        // In front of the bar and of the Windows taskbar, covered or not.
         // Without the mark Explorer takes the panel for a full screen
         // application, and raises its taskbar each time that it closes.
-        unsafe {
-            SetPropW(self.hwnd, w!("NonRudeHWND"), 1 as HANDLE);
-            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-            SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
-        }
+        unsafe { SetPropW(self.hwnd, w!("NonRudeHWND"), 1 as HANDLE) };
         // The desktop is the first page. Populate the dock without opening
         // an overlay, taking a screenshot or stealing its input focus.
         self.dress();
