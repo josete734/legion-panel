@@ -304,10 +304,15 @@ impl View {
         }
         let before = old.map_or(vec![], |old| old.targets);
         if before != frame.targets {
-            self.cancel_press();
+            let same = frame.same_commands(&before);
+            if !same {
+                self.cancel_press();
+            }
             self.arrange(&before, &frame.targets);
-            // Any click queued before this belongs to the previous picture.
-            advance_generation();
+            if !same {
+                // Any click queued before this belongs to the previous picture.
+                advance_generation();
+            }
         }
         self.frame = Some(frame);
         self.mark();
@@ -369,7 +374,7 @@ impl View {
         }
         for t in new {
             let before = old.iter().find(|o| o.id == t.id);
-            if before != Some(t) {
+            if before.is_none_or(|o| !o.same_command(t)) {
                 // Until the first paint, the reused HWND still occupies the
                 // last command's rectangle. It cannot accept a new press yet.
                 self.areas[t.id] = None;
@@ -379,8 +384,9 @@ impl View {
             }
             let h = self.children[t.id];
             unsafe {
-                if before.is_none_or(|o| o.name != t.name) {
-                    SetWindowTextW(h, button_label(&t.name).as_ptr());
+                let label = t.label();
+                if before.is_none_or(|o| o.label() != label) {
+                    SetWindowTextW(h, button_label(&label).as_ptr());
                 }
             }
         }
@@ -422,6 +428,15 @@ impl View {
         (self.surface, self.back, self.stage) = (None, None, None);
         (self.tabbing, self.dirty) = (false, false);
         forget_glyphs();
+    }
+
+    /// The last presented card has settled. A button release always queues
+    /// paint, even with animation disabled. Its feedback must never consume
+    /// the very click that triggered it.
+    pub fn card_ready(&self) -> bool {
+        self.stage
+            .as_ref()
+            .is_some_and(|s| s.card_ready(self.presented))
     }
 
     /// Whether there is something to draw before the next message.
@@ -662,6 +677,85 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_repaints_without_blocking_a_command_on_the_presented_card() {
+        use legion_panel::{
+            panel::Page,
+            ui::{self, State},
+        };
+        for calm in [false, true] {
+            let mut view = View::new(null_mut());
+            let mut s = State::default();
+            s.nav.push(Page::Files);
+            let frame = ui::frame(&s, 1280, 800);
+            let shape = frame.target(ui::FILE_TAB).unwrap();
+            let mut stage = Stage::new(0., calm);
+            stage.aim(&frame, 0.);
+            stage.mark(Some(Shape::of(shape.area, shape.radius)), None, 1.);
+            view.stage = Some(stage);
+            view.frame = Some(frame);
+            view.presented = 1.;
+            view.press(None);
+            assert!(view.moving());
+            assert!(view.card_ready());
+            s.nav.push(Page::Preview);
+            view.stage
+                .as_mut()
+                .unwrap()
+                .aim(&ui::frame(&s, 1280, 800), 1.01);
+            assert_eq!(view.card_ready(), calm);
+            view.presented = 1.8;
+            assert!(view.card_ready());
+        }
+    }
+
+    #[test]
+    #[ignore = "Checks a pressed BUTTON under a hidden parent"]
+    fn a_reading_that_changes_by_itself_keeps_the_press() {
+        use legion_panel::{
+            panel::Page,
+            ui::{self, State},
+        };
+        let mut s = State::default();
+        s.nav.push(Page::Files);
+        // SAFETY: private unshown window; the creating thread owns and
+        // destroys the parent and every control below it.
+        unsafe {
+            let parent = CreateWindowExW(
+                0,
+                w!("STATIC"),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                640,
+                480,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            assert!(!parent.is_null());
+            let mut view = View::new(parent);
+            view.show(ui::frame(&s, 1280, 800), false);
+            let pressed = view.children[ui::FILE_TAB];
+            view.areas[ui::FILE_TAB] = Some(Rect::new(0, 0, 80, 80));
+            let queued = generation();
+            SendMessageW(pressed, WM_LBUTTONDOWN, 1, 0);
+            assert_eq!(GetCapture(), pressed);
+            s.clock.minute += 1;
+            view.show(ui::frame(&s, 1280, 800), false);
+            assert_eq!(GetCapture(), pressed, "the clock took the press away");
+            assert_eq!(generation(), queued, "the clock dropped the click");
+            assert!(view.areas[ui::FILE_TAB].is_some());
+            s.nav.push(Page::Preview);
+            view.show(ui::frame(&s, 1280, 800), false);
+            assert!(GetCapture().is_null());
+            assert_ne!(generation(), queued);
+            DestroyWindow(parent);
+        }
+    }
 
     #[test]
     #[ignore = "Checks Windows hit rectangles under a hidden parent"]

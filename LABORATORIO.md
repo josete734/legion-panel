@@ -31,9 +31,9 @@ La medida **equipo** solo lee la arquitectura, la edición, la compilación y la
 | Tras elegir «Salir del ensayo» | `.\Laboratorio.exe base` | Explorer responde y ya no hay ventanas del panel. |
 | Repite el ensayo y sal con Ctrl + Mayús + F11 | `.\Laboratorio.exe base` | El mismo resultado. Prueba también Inicio y una carpeta de Windows. |
 
-Durante el ensayo, **Ajustes → Estado del escritorio** muestra dos lecturas del panel. Pulsa Actualizar para repetirlas. Esta vista comprueba si el proceso supervisor sigue vivo. Para comprobar la propia salida de emergencia hay que utilizar el atajo.
+Durante el ensayo, **Ajustes → Estado del escritorio** contrasta dos muestras del sistema. Pulsa Actualizar o F5 para repetir la consulta. Cada resultado confirmado muestra el número de lectura y la hora. Una consulta fallida oculta la hora anterior. Esta vista comprueba si el proceso supervisor sigue vivo. Para comprobar la propia salida de emergencia hay que utilizar el atajo.
 
-En la medida de bandeja se comparan la identidad, el nombre y el orden de los botones en memoria. Solo se imprimen recuentos. Un resultado sin botones de aplicaciones demuestra acceso a controles de Windows. Para probar una aplicación hace falta activarla por separado. La prueba de recepción independiente se explica en [Bandeja](https://github.com/josete734/legion-panel/blob/v0.14.0/BANDEJA.md).
+En la medida de bandeja se comparan la identidad, el nombre y el orden de los botones en memoria. Solo se imprimen recuentos. Un resultado sin botones de aplicaciones demuestra acceso a controles de Windows. Para probar una aplicación hace falta activarla por separado. La prueba de recepción independiente se explica en [Bandeja](https://github.com/josete734/legion-panel/blob/v0.14.1/BANDEJA.md).
 
 ## Cómo interpretar las medidas
 

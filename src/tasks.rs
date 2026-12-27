@@ -112,7 +112,7 @@ impl Menu {
         use Command::*;
         if let Some(halves) = area.and_then(Half::choices)
             && matches!(self.target, Target::Window(_))
-            && !self.entries.contains(&Restore)
+            && self.entries.contains(&Minimize)
             && let Some(i) = self.entries.iter().position(|&e| e == Close)
         {
             self.entries.splice(i..i, halves.map(Place));
@@ -409,7 +409,7 @@ mod tests {
         assert!(!menu(false, true, false).contains(&Minimize));
     }
     #[test]
-    fn only_a_normal_resizable_application_offers_positioning() {
+    fn resizable_windows_can_tile_directly_from_maximized_but_never_minimized() {
         use Command::Place;
         let menu = |max, min, game, work| {
             Menu::window(sample(), "Test".into(), max, min, game)
@@ -419,9 +419,12 @@ mod tests {
         let area = Some([0, 0, 1600, 960]);
         let items = menu(false, false, false, area);
         assert!(items.contains(&Place(Half::Left)) && items.contains(&Place(Half::Right)));
+        let zoomed = menu(true, false, false, area);
+        assert!(zoomed.contains(&Command::Restore));
+        assert!(zoomed.contains(&Place(Half::Left)) && zoomed.contains(&Place(Half::Right)));
         for m in [
             menu(false, false, true, area),
-            menu(true, false, false, area),
+            menu(true, false, false, None),
             menu(false, true, false, area),
             menu(false, false, false, None),
         ] {

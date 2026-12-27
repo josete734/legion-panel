@@ -4,17 +4,17 @@
 
 La interfaz está escrita en Rust. El mismo código calcula el diseño, dibuja cada pantalla y determina sus zonas táctiles en la aplicación, la demo y las pruebas. Windows se encarga de las ventanas, el audio, las miniaturas en vivo y los controles nativos.
 
-## Estado de 0.14.0
+## Estado de 0.14.1
 
 | Comprobación | Resultado antes de publicar |
 |---|---|
-| Rust 1.100.1 en Apple Silicon | 354 pruebas superadas, incluidas las dos mediciones de dibujo |
+| Rust 1.100.1 en Apple Silicon | 359 pruebas superadas, incluidas las dos mediciones de dibujo |
 | Recorridos de integración | 17 en macOS y 18 en Windows, incluidos en los totales |
 | Formato y Clippy | Correctos para el anfitrión y el destino Windows x64, con advertencias tratadas como errores |
-| Windows 11 x64 en Legion Go | 424 pruebas superadas en los 8 ejecutables de prueba. Se incluyeron las mediciones y las consultas de solo lectura al equipo |
+| Windows 11 x64 en Legion Go | 435 pruebas superadas en los 8 ejecutables de prueba. Se incluyeron las mediciones y las consultas de solo lectura al equipo |
 | ZIP principal | 11 archivos verificados con el manifiesto, incluidos 4 ejecutables |
 | ZIP de bandeja | 5 archivos verificados con el manifiesto, incluido 1 ejecutable |
-| Demostración de la 0.14.0 | 5.645 fotogramas de vídeo H.264 a 1920 × 1200 y 60 fps, sin pista de audio |
+| Demostración de la 0.14.1 | 5.645 fotogramas de vídeo H.264 a 1920 × 1200 y 60 fps, sin pista de audio |
 
 Las pruebas del Mac cubren navegación, almacenamiento y representación de la interfaz, además de lógica de audio, entrada, dictado y recuperación con datos controlados. El vídeo simula las respuestas del sistema. Ni la compilación ni la simulación confirman la latencia táctil, el reconocimiento de voz o la recuperación real en Windows.
 
@@ -78,6 +78,16 @@ El [estado del teclado](src/keyboard.rs) y las [teclas visibles](src/keyboard_ui
 
 ## Pruebas en la Legion Go
 
+### 0.14.1 · Pruebas en pantalla
+
+Se utilizaron clics y teclas remotos con Explorer activo y una carpeta creada para la prueba. El resultado se leyó en el árbol de accesibilidad y en el disco, sin capturas. No se midió el aspecto visual ni el tacto.
+
+- **Cancelar una copia.** En la primera candidata, pulsar «Cancelar copia» al 18 % no detuvo una copia de 12 GB, que terminó completa. El porcentaje formaba parte del nombre del botón y cada cambio de nombre descartaba la pulsación en curso. El reloj, la batería, el volumen y el brillo tenían el mismo problema. Las lecturas que cambian solas se comparan ahora aparte de la orden. Una [prueba nativa](src/platform/view.rs) reproduce el fallo con el código anterior. En la versión publicada se cancelaron una carpeta y un archivo con el ratón, con una pulsación de 150 ms y con Esc. El origen conservó su tamaño y el destino quedó sin el archivo. Al cancelar la carpeta queda en el destino una «Copia incompleta», que el panel pide revisar.
+- **Archivos.** Anterior y Siguiente cambiaron de foto y de texto. Se duplicó una foto, con el mismo SHA-256. Se movió un archivo a la otra pestaña, se copió una carpeta con su contenido y se renombró un documento con el teclado del panel. Ctrl + Z deshizo el traslado y el cambio de nombre.
+- **Ventanas.** Con una ventana maximizada, sus acciones ofrecieron las dos mitades. La aplicación de prueba confirmó que sus bordes coincidían con cada mitad del área útil.
+- **Diagnóstico.** «Estado del escritorio» numeró tres lecturas seguidas, con el botón Actualizar y con F5.
+- **Supervisor.** Sin `legion-panel.exe` mostró un aviso y devolvió 14. Explorer conservó el mismo proceso. En todas las salidas volvió a quedar delante la ventana inicial y `Laboratorio.exe base` devolvió 0.
+
 ### 0.14.0 · Sin pantalla
 
 Se utilizaron Windows 11 Pro x64, compilación 26300, con la consola bloqueada, y una conexión de pruebas en la sesión 0. Explorer se mantuvo activo. Se trabajó con archivos creados para las pruebas.
@@ -97,7 +107,13 @@ Con el perfil de lanzamiento se midió el dibujo de Inicio en memoria. Cada orie
 
 La prueba de [transiciones](src/stage.rs) recorrió siete pasos a 2560 × 1600. Se conservó el tiempo mínimo de cada fotograma en cinco pasadas. El promedio de dibujo por transición estuvo entre 0,2 y 1,9 ms por fotograma. Esta medida excluye la construcción de la vista, la presentación en pantalla y la latencia táctil.
 
-Falta probar en pantalla esta versión, incluida la activación directa de aplicaciones, la distribución de ventanas, el teclado y el uso de dos carpetas. El recorrido de una sesión iniciada sin Explorer sigue pendiente.
+### 0.14.0 · Pruebas en pantalla
+
+Se utilizaron clics y teclas remotos con Explorer activo. `Laboratorio.exe` validó el paquete, el equipo, el estado inicial, tres botones compatibles de bandeja y la sesión supervisada. Se abrió Archivos con Ctrl + Mayús + F7. La salida desde Inicio y Ctrl + Mayús + F11 cerraron el panel y el supervisor. Explorer conservó el mismo proceso. En una pasada quedó delante el escritorio en vez de la ventana original.
+
+El teclado flotante escribió «añ» en una aplicación de prueba y mostró la tecla de dictado. La prueba dejó el micrófono apagado. Tras restaurar la ventana maximizada, la aplicación confirmó que sus bordes coincidían con cada mitad del área útil.
+
+Una foto se abrió con sus dimensiones correctas, pero al pulsar dos veces «Vista previa siguiente» la imagen seguía siendo la misma. El clic activaba el repintado del botón y la comprobación de movimiento descartaba la orden. El árbol de accesibilidad tampoco identificaba la foto. La 0.14.1 comprueba que la tarjeta esté en su posición, admite la animación del botón y comunica los metadatos visibles del elemento, sin exponer el texto de los documentos.
 
 ### Recorridos interactivos anteriores · 0.13.0 y 0.13.1
 

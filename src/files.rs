@@ -243,6 +243,9 @@ impl Tabs {
     pub fn second(&self) -> bool {
         self.second
     }
+    pub fn has_other(&self) -> bool {
+        self.other.is_some()
+    }
     pub fn other_title(&self) -> Option<String> {
         self.other.as_ref().map(|b| {
             b.location

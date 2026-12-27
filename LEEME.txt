@@ -1,4 +1,4 @@
-LEGION PANEL 0.14.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
+LEGION PANEL 0.14.1   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
 
 ANTES DE EMPEZAR
 
@@ -84,10 +84,13 @@ biblioteca se conservan. Explorer y el inicio de sesión siguen como estaban.
 • En Ajustes → Estado del escritorio pulsa Actualizar o F5. Comprueba
   qué se abrirá al iniciar sesión, si responden Explorer y el supervisor
   y de quién es la bandeja. «Ensayo con Explorer» es el estado normal.
+  Cada medida confirmada lleva un número y la hora de la consulta.
   La lectura no cambia ajustes ni prueba la recuperación.
 • Sal con «Salir del ensayo» en Inicio o Ajustes, o Ctrl + Mayús + F11. Este
   atajo pertenece a un proceso independiente que solo dura el ensayo.
-  Si el atajo ya está ocupado, el ensayo no empieza.
+  Si el atajo ya está ocupado, el ensayo no empieza. Al salir, el panel
+  intenta devolver el foco a la ventana que cubrió al entrar. Si cambias
+  de aplicación o bloqueas la consola, deja la elección a Windows.
 • Si el panel o Inicio dejan de responder, el supervisor pide el cierre.
   Si no sale, intenta minimizar sus ventanas visibles, incluida la barra.
   Cuando faltan tanto el escritorio como la barra de Windows, intenta
@@ -152,16 +155,16 @@ normal empieza apagada si no la habías activado.
 
 BANDEJA DEL SISTEMA
 
-La prueba «Bandeja sin Explorer» de la versión 0.14.0 se distribuye
+La prueba «Bandeja sin Explorer» de la versión 0.14.1 se distribuye
 por separado en Legion-Bandeja. No hace falta instalarla para usar
 el panel. El receptor de prueba nunca se inicia desde el panel.
 
 En Inicio o Ajustes pulsa X o F2. También puedes tocar la batería.
 Si abres la bandeja desde Inicio durante el ensayo, B o la flecha
 vuelven a Inicio. Desde Ventanas, F2 abre las acciones de la ventana.
-En las ventanas normales que admiten cambio de tamaño puedes elegir
-una mitad del área de trabajo. En vertical aparecen las opciones de
-arriba y abajo. Restaura antes las ventanas minimizadas o maximizadas.
+Las ventanas que admiten cambio de tamaño pueden ocupar media pantalla,
+también desde una ventana maximizada con marco. En vertical puedes elegir
+arriba o abajo. Restaura antes las ventanas minimizadas.
 
 • Arriba se muestran la red local, Bluetooth, batería y salida de audio.
   Toca un elemento para abrir su configuración en Windows. El estado
@@ -211,7 +214,8 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   Toca «Otra carpeta» para abrir una segunda ubicación. Usa las pestañas,
   izquierda o derecha con la lista activa o Ctrl + Tab. Al volver se lee
   la carpeta de nuevo y se intenta recuperar el filtro, el orden y la
-  selección. Salir de Archivos u ocultar el panel cierra las pestañas.
+  selección. Si coinciden los nombres, se distinguen con 1 y 2.
+  Salir de Archivos u ocultar el panel cierra las pestañas.
 • En esa misma pantalla toca «Unidades y tarjetas SD» o pulsa X o F2.
   El panel consulta las unidades locales cuando lo pides. Desde esa
   vista puedes navegar, abrir documentos y copiar archivos o carpetas a
@@ -425,7 +429,7 @@ ENTREGA Y RETIRADA
 
 Antes de extraer el ZIP, abre PowerShell en la carpeta de la descarga.
 
-    Get-FileHash .\Legion-Panel-0.14.0-win-x64.zip -Algorithm SHA256
+    Get-FileHash .\Legion-Panel-0.14.1-win-x64.zip -Algorithm SHA256
 
 Compara el resultado con el .zip.sha256 externo. Si coincide, extrae el
 paquete completo. Desde la nueva carpeta local puedes comprobar los
@@ -450,8 +454,8 @@ retira la carpeta extraída. Los favoritos y las preferencias están en
 el panel cerrado cambia el nombre de library.txt. Se conserva favorites.txt.
 
 Compilado desde macOS para el procesador de la Legion Go (x86-64-v3).
-La 0.14.0 incorpora dos pestañas, vista previa, duplicados, progreso de
-copia, deshacer y un diagnóstico del escritorio. La bandeja propia se prueba
+La 0.14.1 corrige los toques en la vista previa y la cancelación de
+copias, y mejora la colocación de ventanas. La bandeja propia se prueba
 en un escritorio aislado. Consulta DESARROLLO.md en el repositorio
 para distinguir las pruebas automáticas de las interactivas.
 Quedan por comprobar el tacto y los mandos físicos, la precisión del

@@ -180,6 +180,75 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isiz
     }
 }
 
+/// Remember only the application the rehearsal covered, never its title.
+/// A session change, switching to a third application or losing Explorer
+/// cancels the invitation to return there. Nothing is written to disk.
+struct ReturnFocus {
+    window: desktop::Window,
+    started: u64,
+    thread: u32,
+    explorer: HWND,
+}
+
+impl ReturnFocus {
+    fn capture(shell: &Shell) -> Option<Self> {
+        // SAFETY: all window queries are read-only and use opaque handles.
+        let explorer = unsafe { GetShellWindow() };
+        if explorer.is_null() || !available_session() {
+            return None;
+        }
+        let window = desktop::foreground_target()?;
+        if shell.game_window(&window) {
+            return None;
+        }
+        let started = desktop::process_start(window.pid)?;
+        let thread = unsafe { GetWindowThreadProcessId(window.hwnd as HWND, null_mut()) };
+        (thread != 0 && desktop::is_foreground(&window)).then_some(Self {
+            window,
+            started,
+            thread,
+            explorer,
+        })
+    }
+
+    fn still_relevant(&self, front: HWND) -> bool {
+        if !available_session() {
+            return false;
+        }
+        if front.is_null() || front as isize == self.window.hwnd {
+            return true;
+        }
+        let mut pid = 0;
+        // SAFETY: the PID is local and a stale handle fails closed.
+        unsafe { GetWindowThreadProcessId(front, &mut pid) != 0 && pid == std::process::id() }
+    }
+
+    fn restore(self) {
+        // SAFETY: one best-effort foreground request from our own foreground
+        // window. Neither unminimize a window nor force focus across queues.
+        unsafe {
+            let front = GetForegroundWindow();
+            let mut pid = 0;
+            let target = self.window.hwnd as HWND;
+            if !front.is_null()
+                && GetWindowThreadProcessId(front, &mut pid) != 0
+                && pid == std::process::id()
+                && legion_panel::rescue::windows::recovery_permitted()
+                && desktop::process_start(self.window.pid) == Some(self.started)
+                && desktop::valid(&self.window)
+                && GetWindowThreadProcessId(target, null_mut()) == self.thread
+                && IsIconic(target) == 0
+                && IsHungAppWindow(target) == 0
+                && GetShellWindow() == self.explorer
+                && available_session()
+                && GetForegroundWindow() == front
+            {
+                SetForegroundWindow(target);
+            }
+        }
+    }
+}
+
 fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
     use notification::Event;
     let mut dock = dock::Dock::default();
@@ -204,6 +273,7 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
     } else {
         None
     };
+    let mut return_focus = home.as_ref().and_then(|_| ReturnFocus::capture(&shell));
     if let Some(home) = &mut home {
         if available_session() {
             home.summon();
@@ -226,6 +296,12 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
         let was_visible = shell.visible();
         let mut resize = false;
         let next_message = next(&mut msg, shell.view.moving());
+        if return_focus
+            .as_ref()
+            .is_some_and(|origin| !origin.still_relevant(unsafe { GetForegroundWindow() }))
+        {
+            return_focus = None;
+        }
         if floating.is_some()
             && next_message == Some(true)
             && ((msg.hwnd == hwnd && matches!(msg.message, INVOKE | RESIZE))
@@ -359,6 +435,11 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
             }
             check = now() + 1000;
         }
+        // Keep Home visible until focus can be returned. Hiding a foreground
+        // Home first would let Windows select the desktop behind it.
+        if shell.exit && return_focus.is_some() {
+            break;
+        }
         let current = (available_session() && !shell.exit, shell.pad_enabled());
         if let Some(icon) = &mut icon {
             icon.sync(current.0);
@@ -391,6 +472,9 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
         } else if !dock.enable(&shell, home.as_ref().is_some_and(home::Home::active)) {
             shell.dock_failed();
         }
+    }
+    if let Some(origin) = return_focus {
+        origin.restore();
     }
     drop(floating);
     dock.pause();
@@ -678,6 +762,30 @@ pub fn run<const PRACTICE: bool>(guardian: Option<&Guardian>) -> bool {
 #[cfg(test)]
 mod session_tests {
     use super::*;
+    #[test]
+    fn a_rehearsal_never_carries_focus_across_a_lock_or_screen_off() {
+        let origin = ReturnFocus {
+            window: desktop::Window {
+                hwnd: 2,
+                pid: 3,
+                title: String::new(),
+                exe: "sample.exe".into(),
+            },
+            started: 4,
+            thread: 5,
+            explorer: null_mut(),
+        };
+        let front = origin.window.hwnd as HWND;
+        assert!(origin.still_relevant(front));
+        assert!(origin.still_relevant(null_mut()));
+        AWAY.set(true);
+        assert!(!origin.still_relevant(front));
+        AWAY.set(false);
+        DARK_SCREEN.set(true);
+        assert!(!origin.still_relevant(null_mut()));
+        DARK_SCREEN.set(false);
+    }
+
     #[test]
     fn waking_a_locked_console_does_not_restore_the_strip() {
         AWAY.set(true);

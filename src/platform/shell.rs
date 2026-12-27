@@ -32,13 +32,21 @@ use std::{
     time::Duration,
 };
 
-/// Use the window's monitor, including any reserved taskbar. No positioning
-/// for fixed-size, minimized, maximized or borderless fullscreen windows.
-fn tile_area(hwnd: HWND) -> Option<[i32; 4]> {
+struct TileArea {
+    work: [i32; 4],
+    monitor: [i32; 4],
+    zoomed: bool,
+}
+
+/// Keep fixed-size, minimized and borderless fullscreen windows out.
+fn tile_area(hwnd: HWND) -> Option<TileArea> {
     // SAFETY: all handles are queried synchronously and may go stale.
     unsafe {
-        if GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME == 0
-            || IsZoomed(hwnd) != 0
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let zoomed = IsZoomed(hwnd) != 0;
+        if style & WS_THICKFRAME == 0
+            || (zoomed && style & WS_CAPTION != WS_CAPTION)
+            || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0
             || IsIconic(hwnd) != 0
         {
             return None;
@@ -51,7 +59,56 @@ fn tile_area(hwnd: HWND) -> Option<[i32; 4]> {
             return None;
         }
         let r = info.rcWork;
-        Some([r.left, r.top, r.right, r.bottom])
+        let m = info.rcMonitor;
+        Some(TileArea {
+            work: [r.left, r.top, r.right, r.bottom],
+            monitor: [m.left, m.top, m.right, m.bottom],
+            zoomed,
+        })
+    }
+}
+
+fn place_half(hwnd: HWND, side: desktop::Half, area: TileArea) -> bool {
+    // A restore followed immediately by SetWindowPos races a foreign message
+    // queue. Ask for the new restored bounds and state in one asynchronous
+    // request. No wait, retry, input simulation or taskbar changes.
+    unsafe {
+        if area.zoomed {
+            let Some([left, top, right, bottom]) = side.workspace(area.work, area.monitor) else {
+                return false;
+            };
+            let mut placement = WINDOWPLACEMENT {
+                length: size_of::<WINDOWPLACEMENT>() as u32,
+                ..WINDOWPLACEMENT::default()
+            };
+            if GetWindowPlacement(hwnd, &mut placement) == 0
+                || placement.showCmd != SW_SHOWMAXIMIZED as u32
+            {
+                return false;
+            }
+            placement.flags = WPF_ASYNCWINDOWPLACEMENT;
+            placement.showCmd = SW_SHOWNORMAL as u32;
+            placement.rcNormalPosition = RECT {
+                left,
+                top,
+                right,
+                bottom,
+            };
+            SetWindowPlacement(hwnd, &placement) != 0
+        } else {
+            let Some([x, y, width, height]) = side.bounds(area.work) else {
+                return false;
+            };
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                x,
+                y,
+                width,
+                height,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_NOOWNERZORDER,
+            ) != 0
+        }
     }
 }
 
@@ -674,7 +731,7 @@ impl Shell {
         self.icons.signals
     }
 
-    fn game_window(&self, w: &Window) -> bool {
+    pub(super) fn game_window(&self, w: &Window) -> bool {
         is_game_client(&w.exe)
             || self
                 .s
@@ -1190,7 +1247,10 @@ impl Shell {
         if let Some(result) = status {
             self.status = None;
             if self.s.nav.page() == Page::DesktopStatus {
-                self.s.report = result.unwrap_or(legion_panel::shell_policy::Report::Unavailable);
+                self.s.finish_reading(
+                    result.unwrap_or(legion_panel::shell_policy::Report::Unavailable),
+                    clock(),
+                );
             }
         }
         let mut advanced = false;
@@ -1356,7 +1416,7 @@ impl Shell {
         }
     }
     fn step_preview(&mut self, forward: bool) {
-        if self.preview.is_some() || self.view.moving() {
+        if self.preview.is_some() || !self.view.card_ready() {
             return;
         }
         let Some(next) = self.s.preview_neighbours()[usize::from(forward)] else {
@@ -1389,7 +1449,7 @@ impl Shell {
         let game = self.game_window(&w);
         self.open_menu(
             Menu::window(w, self.s.window_name(i).into(), maximized, minimized, game)
-                .with_halves(tile_area(hwnd)),
+                .with_halves(tile_area(hwnd).map(|area| area.work)),
         );
     }
     fn leave_actions(&mut self) {
@@ -1527,23 +1587,13 @@ impl Shell {
         let sent = unsafe {
             match cmd {
                 Task::Place(side) if !self.game_window(w) => {
-                    let Some([x, y, width, height]) =
-                        tile_area(hwnd).and_then(|area| side.bounds(area))
-                    else {
+                    let Some(area) = tile_area(hwnd) else {
                         return self.stale();
                     };
                     if !self.may_write() || !desktop::valid(w) {
                         return self.stale();
                     }
-                    SetWindowPos(
-                        hwnd,
-                        null_mut(),
-                        x,
-                        y,
-                        width,
-                        height,
-                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_NOOWNERZORDER,
-                    )
+                    i32::from(place_half(hwnd, side, area))
                 }
                 Task::Close => PostMessageW(hwnd, WM_CLOSE, 0, 0),
                 Task::Minimize => ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE),
@@ -2419,7 +2469,7 @@ impl Shell {
             || self.s.nav.page() != Page::Confirm
             || now() < self.confirm_after
             || !self.active()
-            || self.view.moving()
+            || !self.view.card_ready()
         {
             return;
         }
@@ -2573,7 +2623,7 @@ impl Shell {
     /// Reuse the same commands as the menu and the same confirmation screen.
     /// No filesystem action consumes text or paths from the system clipboard.
     pub fn file_key(&mut self, v: u16, control: bool, shift: bool) -> bool {
-        if !self.s.can_switch_files() || !self.active() || self.view.moving() {
+        if !self.s.can_switch_files() || !self.active() || !self.view.card_ready() {
             return false;
         }
         let at = Some(self.s.nav.selected());

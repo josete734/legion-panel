@@ -38,6 +38,17 @@ pub enum Report {
     },
 }
 
+/// A missing private receiver is expected while Explorer owns the desktop.
+/// A conflict or a partial probe cannot establish who handles tray icons.
+pub fn tray_owner(explorer: crate::rescue::Desktop, own_tray: bool) -> &'static str {
+    use crate::rescue::Desktop;
+    match (explorer, own_tray) {
+        (Desktop::Ready, false) => "Explorer",
+        (Desktop::Absent, true) => "Legion Panel",
+        _ => "Sin verificar",
+    }
+}
+
 impl Report {
     pub fn rows(self) -> [(&'static str, &'static str); 4] {
         use crate::rescue::Desktop;
@@ -64,11 +75,7 @@ impl Report {
                 Desktop::Partial => "Sin verificar",
                 Desktop::Absent => "Ausente",
             };
-            rows[2].1 = match (explorer, own_tray) {
-                (Desktop::Ready, false) => "Explorer",
-                (Desktop::Absent, true) => "Legion Panel",
-                _ => "Sin verificar",
-            };
+            rows[2].1 = tray_owner(explorer, own_tray);
             rows[3].1 = if supervised {
                 "Activo"
             } else {

@@ -264,6 +264,8 @@ pub struct State {
     pub work: Tasks,
     pub rehearsal: bool,
     pub report: crate::shell_policy::Report,
+    pub readings: u32,
+    pub read_at: Clock,
     pub windows: Vec<Window>,
     /// In the order of `windows`. May be shorter while icons load.
     pub looks: Vec<Look>,
@@ -306,6 +308,38 @@ pub struct State {
 }
 
 impl State {
+    /// Only a completed pair of samples gets a fresh stamp. A failed
+    /// request must never make the preceding result look current.
+    pub fn finish_reading(&mut self, report: crate::shell_policy::Report, at: Clock) {
+        self.report = report;
+        if matches!(report, crate::shell_policy::Report::Observed { .. }) {
+            self.readings = self.readings.saturating_add(1);
+            self.read_at = at;
+        }
+    }
+
+    fn tab_names(&self) -> [String; 2] {
+        let current = if self.files.home() {
+            "Carpetas".into()
+        } else {
+            self.files.title()
+        };
+        let other = self.file_tabs.other_title().unwrap_or_else(|| {
+            if self.work.transfer.is_some() {
+                "Elegir destino".into()
+            } else {
+                "Otra carpeta".into()
+            }
+        });
+        if current == other {
+            [format!("1 · {current}"), format!("2 · {current}")]
+        } else if self.file_tabs.second() {
+            [other, current]
+        } else {
+            [current, other]
+        }
+    }
+
     /// An empty destination has no row for A or a tap to select. Offer
     /// exactly one action there, leading to the normal confirmation.
     pub fn paste_in_empty_folder(&self) -> Option<&crate::files::Operation> {
@@ -725,6 +759,20 @@ pub struct Target {
     pub area: Rect,
     pub radius: f32,
     pub name: String,
+    /// Follows the name and changes by itself, like a level or the time.
+    /// The command is still the same: it must not take a press away.
+    pub reading: String,
+}
+
+impl Target {
+    pub fn label(&self) -> String {
+        [self.name.as_str(), &self.reading].concat()
+    }
+
+    pub fn same_command(&self, other: &Self) -> bool {
+        (self.id, self.area, self.radius, &self.name)
+            == (other.id, other.area, other.radius, &other.name)
+    }
 }
 
 pub struct Focus {
@@ -765,6 +813,12 @@ impl Frame {
 
     pub fn target(&self, id: usize) -> Option<&Target> {
         self.targets.iter().find(|t| t.id == id)
+    }
+
+    /// Whether a press that began over those buttons means the same here.
+    pub fn same_commands(&self, before: &[Target]) -> bool {
+        let same = |(a, b): (&Target, &Target)| a.same_command(b);
+        self.targets.len() == before.len() && self.targets.iter().zip(before).all(same)
     }
 
     /// Whether a touch there is meant for the desktop behind. Near misses are not.
@@ -1037,7 +1091,13 @@ impl<'a> Pen<'a> {
             area: s.snapped(),
             radius: s.r,
             name: name.into(),
+            reading: String::new(),
         });
+    }
+    fn reading(&mut self, id: usize, text: String) {
+        if let Some(target) = self.targets.iter_mut().find(|t| t.id == id) {
+            target.reading = text;
+        }
     }
     pub fn item(&mut self, pos: usize, s: Shape, name: impl Into<String>) {
         self.target(CARD + pos, s, name);
@@ -1597,23 +1657,14 @@ impl<'a> Pen<'a> {
         let h = self.px(0.73);
         let band = Shape::new(pad, y, self.w - 2. * pad, h, self.px(0.24));
         self.plate(band, self.p.inner);
-        let active = if s.files.home() {
-            "Carpetas".into()
-        } else {
-            s.files.title()
-        };
-        let other = s.file_tabs.other_title();
-        let other_label = other.as_deref().unwrap_or(if s.work.transfer.is_some() {
-            "Elegir destino"
-        } else {
-            "Otra carpeta"
-        });
+        let names = s.tab_names();
         let cy = y + h / 2.;
         let w = (band.w / 2.).floor();
         for right in [false, true] {
             let current = right == s.file_tabs.second();
             let x = pad + if right { w } else { 0. };
-            let (glyph, name, ink, accent) = if current {
+            let name = &names[usize::from(right)];
+            let (glyph, ink, accent) = if current {
                 let d = self.px(0.045);
                 let face = Shape::new(x + d, y + d, w - 2. * d, h - 2. * d, self.px(0.2));
                 self.plate(
@@ -1629,9 +1680,10 @@ impl<'a> Pen<'a> {
                 } else {
                     (self.p.text, self.p.blue)
                 };
-                (icons::FOLDER, active.as_str(), ink, accent)
+                (icons::FOLDER, ink, accent)
             } else {
                 if s.can_switch_files() {
+                    let other_label = s.file_tabs.other_title().unwrap_or_else(|| name.clone());
                     self.target(
                         FILE_TAB,
                         Shape::new(x, y, w, h, band.r),
@@ -1642,12 +1694,11 @@ impl<'a> Pen<'a> {
                     );
                 }
                 (
-                    if other.is_some() {
+                    if s.file_tabs.has_other() {
                         icons::FOLDER
                     } else {
                         icons::PLUS
                     },
-                    other_label,
                     self.p.dim,
                     self.p.dim,
                 )
@@ -2307,6 +2358,22 @@ impl<'a> Pen<'a> {
                 tail: Tail::Text(String::new()),
             }],
         );
+        if let Some(target) = self.targets.iter_mut().find(|t| t.id == CARD) {
+            // Expose the visible metadata, never the contents of a text file
+            // or the absolute local path. Keep the action first for UIA.
+            let status = match &s.work.preview {
+                Preview::Loading => "Cargando…",
+                Preview::Unavailable => "Vista previa no disponible",
+                _ => heading,
+            };
+            target.name = format!("Volver a Archivos. {}. {status}", item.label());
+            if matches!(s.work.preview, Preview::Photo { .. }) {
+                target.name.push_str(&format!(". {note}"));
+            }
+            target
+                .name
+                .push_str(&format!(". {}. {}", details[0].1, details[1].1));
+        }
         self.legend(s, bottom)
     }
 
@@ -2476,12 +2543,8 @@ impl<'a> Pen<'a> {
                 tail: Tail::Text("Esc".into()),
             }],
         );
-        if let Some(button) = self.targets.iter_mut().find(|t| t.id == CARD) {
-            button.name = format!(
-                "Cancelar copia. {heading} {}. {percent}. {target}",
-                item.label()
-            );
-        }
+        let label = item.label();
+        self.reading(CARD, format!(". {heading} {label}. {percent}. {target}"));
         self.legend(s, bottom)
     }
 
@@ -2704,19 +2767,20 @@ impl<'a> Pen<'a> {
             w: less - self.px(0.1) - row.x,
             ..row
         };
-        let description = if control == "Volumen" && level.is_none() {
-            "Volumen no disponible".to_owned()
+        let reading = if control == "Volumen" && level.is_none() {
+            " no disponible".to_owned()
         } else {
-            let mut description = format!("{control}, {value}");
+            let mut reading = format!(", {value}");
             if !on {
-                description.push_str(", silenciado");
+                reading.push_str(", silenciado");
             }
             if title != control {
-                description.push_str(&format!(". {title} sonido"));
+                reading.push_str(&format!(". {title} sonido"));
             }
-            description
+            reading
         };
-        self.target(CARD + pos, left, description);
+        self.target(CARD + pos, left, control);
+        self.reading(CARD + pos, reading);
         if pos == self.at {
             self.focus = Some(row);
         }
@@ -2814,7 +2878,8 @@ impl<'a> Pen<'a> {
                 p.dim,
                 subtitle,
             );
-            self.item(i, plate, format!("{title}, {value}. Abrir ajustes"));
+            self.item(i, plate, title);
+            self.reading(CARD + i, format!(", {value}. Abrir ajustes"));
         }
         let top = y + 2. * h + gap;
         self.plate(
@@ -3011,12 +3076,12 @@ impl<'a> Pen<'a> {
                     ..area
                 },
                 format!(
-                    "{} {}, {} %",
+                    "{} {}",
                     if ch.muted { "Activar" } else { "Silenciar" },
-                    ch.name,
-                    ch.level
+                    ch.name
                 ),
             );
+            self.reading(CARD + i, format!(", {} %", ch.level));
             if i == self.at {
                 self.focus = Some(area);
             }
@@ -3267,15 +3332,26 @@ impl<'a> Pen<'a> {
     }
 
     fn desktop_status(&mut self, s: &State) -> f32 {
+        use crate::shell_policy::Report;
         let y = self.header(s, "Estado del escritorio", "", &[]);
         let pad = self.px(PAD);
         let width = self.w - 2. * pad;
-        let y = self.label(y, s.report.title());
+        let heading = if matches!(s.report, Report::Observed { .. }) && s.readings > 0 {
+            format!(
+                "{} · Lectura {} · {}",
+                s.report.title(),
+                s.readings,
+                clock(&s.read_at)
+            )
+        } else {
+            s.report.title().to_string()
+        };
+        let y = self.label(y, &heading);
         let well = Shape::new(pad, y, width, self.px(3.84), self.px(ROUND));
         self.plate(well, self.p.inner);
         let left = pad + self.px(0.30);
         let right = self.w - left;
-        let mut summary = s.report.title().to_string();
+        let mut summary = heading;
         for (i, (key, value)) in s.report.rows().into_iter().enumerate() {
             let top = y + self.px(i as f32 * 0.96);
             if i != 0 {
@@ -3306,17 +3382,22 @@ impl<'a> Pen<'a> {
                 line,
             );
         }
+        let action = if s.report == Report::Reading {
+            "Actualizando…"
+        } else {
+            "Actualizar"
+        };
         let bottom = self.list(
             top + self.px(1.38),
             0,
             &[Row {
                 mark: Lead::Glyph(icons::REFRESH_CW, self.p.text),
-                title: "Actualizar".into(),
+                title: action.into(),
                 tail: Tail::Text("F5".into()),
             }],
         );
         if let Some(target) = self.targets.iter_mut().find(|t| t.id == CARD) {
-            target.name = format!("Actualizar. {summary}. {text}");
+            target.name = format!("{action}. {summary}. {text}");
         }
         self.legend(s, bottom)
     }
@@ -4251,20 +4332,31 @@ fn pills(s: &State, p: &Palette, l: &Layout, touch: bool) -> [Sheet; 5] {
     }
     let w = widths(&all);
     let names = [
-        match s.windows.len() {
-            1 => "Ventanas, 1 abierta".into(),
-            n => format!("Ventanas, {n} abiertas"),
-        },
-        "Favoritos".into(),
-        song.map_or("Música".into(), |song| {
-            format!("Música, {}, {}", song.playing.title, song.playing.artist)
-        }),
-        s.battery.map_or("Ajustes".into(), |(level, _)| {
-            format!("Ajustes, batería al {level} %")
-        }),
-        format!("{}, mandos y ayuda", clock(&s.clock)),
+        "Ventanas",
+        "Favoritos",
+        "Música",
+        "Ajustes",
+        "Mandos y ayuda",
     ];
-    std::array::from_fn(|i| pill(p, l, TAB + i, &names[i], song, &all[i], w[i]))
+    let mut readings = [
+        match s.windows.len() {
+            1 => ", 1 abierta".into(),
+            n => format!(", {n} abiertas"),
+        },
+        String::new(),
+        song.map_or(String::new(), |song| {
+            format!(", {}, {}", song.playing.title, song.playing.artist)
+        }),
+        s.battery.map_or(String::new(), |(level, _)| {
+            format!(", batería al {level} %")
+        }),
+        format!(", {}", clock(&s.clock)),
+    ];
+    std::array::from_fn(|i| {
+        let mut sheet = pill(p, l, TAB + i, names[i], song, &all[i], w[i]);
+        sheet.targets[0].reading = std::mem::take(&mut readings[i]);
+        sheet
+    })
 }
 
 /// `song` is what the cover and the bars belong to.
@@ -4886,6 +4978,10 @@ pub(crate) mod tests {
                     };
                     let f = frame(&s, w, h);
                     check(&f, "photo navigation");
+                    let description = &f.target(CARD).unwrap().name;
+                    assert!(description.starts_with("Volver a Archivos. "));
+                    assert!(description.contains(&s.files.item(index).unwrap().label()));
+                    assert!(description.contains("3840 × 2400"));
                     assert_eq!(f.target(PREV_PAGE).is_some(), prev.is_some());
                     assert_eq!(f.target(NEXT_PAGE).is_some(), next.is_some());
                 }
@@ -5113,9 +5209,8 @@ pub(crate) mod tests {
                     s.volume = volume;
                     let f = frame(&s, w, h);
                     check(&f, "tray");
-                    let name = &f.target(CARD + 4).unwrap().name;
                     assert_eq!(
-                        name,
+                        f.target(CARD + 4).unwrap().label(),
                         match volume {
                             Some((_, true)) => "Volumen, 100 %, silenciado. Activar sonido",
                             Some((_, false)) => "Volumen, 62 %. Silenciar sonido",
@@ -5222,7 +5317,7 @@ pub(crate) mod tests {
         ] {
             s.volume = volume;
             let f = frame(&s, 1280, 800);
-            assert_eq!(f.target(CARD).unwrap().name, label);
+            assert_eq!(f.target(CARD).unwrap().label(), label);
             assert_eq!(
                 f.target(CARD + 2).unwrap().name,
                 if volume.is_some_and(|(_, muted)| muted) {
@@ -5318,6 +5413,51 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn refresh_announces_a_new_reading_even_in_the_same_minute() {
+        use crate::shell_policy::{Policy, Report};
+        let mut s = state(Page::DesktopStatus, 0);
+        let report = Report::Observed {
+            policy: Policy::Default,
+            explorer: crate::rescue::Desktop::Ready,
+            supervised: true,
+            own_tray: false,
+        };
+        let stamp = Clock {
+            hour: 9,
+            minute: 5,
+            ..Clock::default()
+        };
+        let button = |s: &State| frame(s, 1280, 800).target(CARD).unwrap().name.clone();
+        for n in 1..=2 {
+            s.report = Report::Reading;
+            assert!(button(&s).starts_with("Actualizando…"));
+            assert!(!button(&s).contains("Lectura"));
+            s.finish_reading(report, stamp);
+            assert!(button(&s).contains(&format!("Lectura {n} · 09:05")));
+        }
+        s.finish_reading(Report::Unavailable, stamp);
+        assert_eq!(s.readings, 2);
+        assert!(!button(&s).contains("09:05"));
+        assert!(button(&s).contains("Estado sin confirmar"));
+    }
+
+    #[test]
+    fn matching_folder_names_keep_distinct_positions_after_switches() {
+        let mut s = state(Page::Files, 0);
+        assert_eq!(s.tab_names(), ["Carpetas", "Otra carpeta"]);
+        for at in [0, 1, 0] {
+            assert!(s.file_tabs.switch(&mut s.files, at).is_some());
+            assert_eq!(s.tab_names(), ["1 · Carpetas", "2 · Carpetas"]);
+            let f = frame(&s, 800, 1280);
+            let destination = if s.file_tabs.second() { 1 } else { 2 };
+            assert_eq!(
+                f.target(FILE_TAB).unwrap().name,
+                format!("Cambiar a la pestaña {destination} · Carpetas")
+            );
+        }
+    }
+
+    #[test]
     fn file_tabs_and_paste_have_disjoint_targets_and_safe_destinations() {
         use crate::files::{Listing, Operation};
         for (w, h) in SCREENS {
@@ -5393,14 +5533,59 @@ pub(crate) mod tests {
                 assert_eq!(s.items(), usize::from(phase != CopyStage::Cancelling));
                 assert_eq!(f.target(CARD).is_some(), phase != CopyStage::Cancelling);
                 if phase == CopyStage::Copying(37) {
-                    let name = &f.target(CARD).unwrap().name;
-                    assert!(name.contains("37 %") && name.contains("Cancelar copia"));
+                    let label = f.target(CARD).unwrap().label();
+                    assert!(label.contains("37 %") && label.starts_with("Cancelar copia"));
                 }
             }
         }
         s.work.copying = Some(CopyStage::Preparing);
         s.work.request = Some(crate::tasks::Request::Rehearse);
         assert!(!s.work.can_cancel_copy());
+    }
+
+    #[test]
+    fn a_reading_that_changes_by_itself_is_still_the_same_command() {
+        use crate::files::{CopyStage, Listing, Operation};
+        let keeps = |s: &mut State, what: &str, change: fn(&mut State)| {
+            let before = frame(s, 1280, 800).targets;
+            change(s);
+            let after = frame(s, 1280, 800);
+            assert_ne!(after.targets, before, "{what} is no longer read");
+            assert!(after.same_commands(&before), "{what} takes the press away");
+        };
+        let mut s = state(Page::Windows, 2);
+        keeps(&mut s, "clock", |s| s.clock.minute += 1);
+        keeps(&mut s, "battery", |s| s.battery = Some((97, true)));
+        s.nav.push(Page::Controls);
+        keeps(&mut s, "volume", |s| s.volume = Some((65, false)));
+        keeps(&mut s, "brightness", |s| s.brightness = Some(79));
+        s.nav.push(Page::Tray);
+        keeps(&mut s, "output", |s| s.tray.output = Some("USB".into()));
+        s.nav.push(Page::Mixer);
+        s.mixer = crate::mixer::Listing::demo();
+        keeps(&mut s, "mixer", |s| {
+            if let crate::mixer::Listing::Ready(channels) = &mut s.mixer {
+                channels[0].level -= 1;
+            }
+        });
+
+        let mut s = state(Page::Files, 0);
+        assert!(s.files.enter(1));
+        s.files.finish(Some(Listing::sample_documents()), None);
+        let item = s.files.item(0).unwrap();
+        s.work.request = Some(crate::tasks::Request::Change(Operation::Copy(item)));
+        s.nav.push(Page::Confirm);
+        s.work.busy = true;
+        s.work.copying = Some(CopyStage::Preparing);
+        keeps(&mut s, "copy", |s| {
+            s.work.copying = Some(CopyStage::Copying(8))
+        });
+        keeps(&mut s, "percent", |s| {
+            s.work.copying = Some(CopyStage::Copying(9))
+        });
+        let before = frame(&s, 1280, 800).targets;
+        s.work.copying = Some(CopyStage::Cancelling);
+        assert!(!frame(&s, 1280, 800).same_commands(&before));
     }
 
     #[test]

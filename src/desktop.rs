@@ -51,6 +51,21 @@ impl Half {
             Self::Bottom => [l, t + h / 2, w, h - h / 2],
         })
     }
+
+    /// WINDOWPLACEMENT uses workspace coordinates for top-level non-tool
+    /// windows. Keep the monitor origin, subtract only its toolbar insets
+    /// and return RECT edges, never SetWindowPos widths and heights.
+    pub fn workspace(self, work: [i32; 4], monitor: [i32; 4]) -> Option<[i32; 4]> {
+        let [l, t, r, b] = work;
+        let [ml, mt, mr, mb] = monitor;
+        if l < ml || t < mt || r > mr || b > mb {
+            return None;
+        }
+        let [x, y, w, h] = self.bounds(work)?;
+        let left = ml.checked_add(x.checked_sub(l)?)?;
+        let top = mt.checked_add(y.checked_sub(t)?)?;
+        Some([left, top, left.checked_add(w)?, top.checked_add(h)?])
+    }
 }
 
 fn permitted_image(image: &str) -> bool {
@@ -510,6 +525,26 @@ mod native {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn restored_halves_account_for_toolbars_and_negative_monitor_origins() {
+        use super::Half::*;
+        let monitor = [-1920, -180, 0, 900];
+        let work = [-1859, -140, 0, 900];
+        assert_eq!(
+            Left.workspace(work, monitor),
+            Some([-1920, -180, -991, 860])
+        );
+        assert_eq!(Right.workspace(work, monitor), Some([-991, -180, -61, 860]));
+        let portrait = [0, 0, 1080, 1920];
+        assert_eq!(
+            Bottom.workspace([0, 80, 1080, 1920], portrait),
+            Some([0, 920, 1080, 1840])
+        );
+        assert!(Left.workspace([0, 80, 1080, 1920], portrait).is_none());
+        assert!(Top.workspace([0, -1, 1080, 1920], portrait).is_none());
+        assert!(Top.workspace([0, 0, 1080, 1921], portrait).is_none());
+    }
+
     #[test]
     fn halves_stay_inside_work_area_and_reject_a_changed_orientation() {
         use super::Half::*;

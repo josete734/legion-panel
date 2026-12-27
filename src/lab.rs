@@ -3,7 +3,7 @@
 use legion_panel::{
     area::{Kind, Listing},
     rescue::Desktop,
-    shell_policy::Policy,
+    shell_policy::{Policy, tray_owner},
 };
 use std::{
     fs::OpenOptions,
@@ -91,13 +91,9 @@ impl Sample {
             Policy::Package => "Escritorio del paquete",
             Policy::Other => "distinta o desconocida",
         };
-        let receiver = if self.own_tray {
-            "responde"
-        } else {
-            "sin confirmar"
-        };
+        let receiver = tray_owner(self.desktop, self.own_tray);
         format!(
-            "Windows {} | Explorer {desktop} | Panel {panel} | Bandeja propia {receiver} | Configuración {policy}",
+            "Windows {} | Explorer {desktop} | Panel {panel} | Bandeja {receiver} | Configuración {policy}",
             self.build
         )
     }
@@ -576,6 +572,32 @@ mod tests {
         panel: Panel::Ready(4827, 5631),
         policy: Policy::Package,
     };
+
+    #[test]
+    fn summary_identifies_the_actual_tray_or_reports_uncertainty() {
+        assert!(BASE.summary().contains("| Bandeja Explorer |"));
+        assert!(LIVE.summary().contains("| Bandeja Legion Panel |"));
+        for sample in [
+            Sample {
+                own_tray: true,
+                ..BASE
+            },
+            Sample {
+                own_tray: false,
+                ..LIVE
+            },
+            Sample {
+                desktop: Desktop::Partial,
+                ..BASE
+            },
+            Sample {
+                desktop: Desktop::Partial,
+                ..LIVE
+            },
+        ] {
+            assert!(sample.summary().contains("| Bandeja Sin verificar |"));
+        }
+    }
 
     #[test]
     fn package_manifest_rejects_missing_changed_duplicate_and_external_entries() {

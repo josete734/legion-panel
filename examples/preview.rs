@@ -614,12 +614,15 @@ mod mac {
         s.nav.select(8);
         show("supervised", &s);
         s.nav.push(Page::DesktopStatus);
-        s.report = legion_panel::shell_policy::Report::Observed {
-            policy: legion_panel::shell_policy::Policy::Default,
-            explorer: legion_panel::rescue::Desktop::Ready,
-            supervised: true,
-            own_tray: false,
-        };
+        s.finish_reading(
+            legion_panel::shell_policy::Report::Observed {
+                policy: legion_panel::shell_policy::Policy::Default,
+                explorer: legion_panel::rescue::Desktop::Ready,
+                supervised: true,
+                own_tray: false,
+            },
+            s.clock,
+        );
         show("desktop-status", &s);
         s.rehearsal = false;
         s.nav.tab(1);
