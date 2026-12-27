@@ -181,11 +181,7 @@ mod mac {
     fn demo_bar(out: &mut std::process::Child, wall: &Image, s: &mut State, fold: bool) {
         use legion_panel::dock::{Running, Status};
         let (width, height) = SIZE;
-        // The folded bar does not poll for windows. Dots appear only after
-        // the first caption-free snapshot from the expanded bar.
-        let open = std::mem::take(&mut s.home_open);
-        let folded_wall = home::draw(width, height, s.clock, None, None, &home::pins(s)).image;
-        s.home_open = open;
+        let work = home::wallpaper(width, height, s.clock, s.prefs.theme);
         let pins: Vec<_> = s
             .favorites
             .iter()
@@ -222,15 +218,15 @@ mod mac {
                 link: legion_panel::network::Link::WiFi,
                 sound: s.volume,
             },
-            palette: ui::DARK,
+            palette: s.prefs.theme.palette(s.clock.hour),
             folded: false,
         };
-        let full = status.draw_with_running(None, &pins, &running);
+        let full = status.draw_on_desktop(None);
         let compact = Status {
             folded: true,
             ..status
         }
-        .draw_with_running(None, &pins, &running);
+        .draw_on_desktop(None);
         let mut show = |background: &Image, bar: &Image, count| {
             let mut img = background.clone();
             let (w, h) = (bar.w as i32, bar.h as i32);
@@ -243,39 +239,35 @@ mod mac {
             }
         };
         show(
-            if fold { wall } else { &folded_wall },
+            wall,
             if fold { &full.image } else { &compact.image },
-            if fold { 36 } else { 84 },
+            if fold { 36 } else { 48 },
         );
-        // Same curve and durations as the desktop strip in platform/dock.rs.
         let duration = if fold { 0.145 } else { 0.185 };
         for n in 0..(duration * FPS as f32).ceil() as usize {
             let remaining = (1. - n as f32 / (duration * FPS as f32)).powi(3);
             show(
-                if fold { wall } else { &folded_wall },
+                wall,
                 &full.folding(&compact, if fold { remaining } else { 1. - remaining }),
                 1,
             );
         }
         if fold {
-            show(&folded_wall, &compact.image, 42);
+            show(wall, &compact.image, 42);
         } else {
-            show(wall, &full.image, 25);
-            let before = full;
+            show(wall, &full.image, 94);
+            // The work strip appears while another app has focus.
+            let before = status.draw_with_running(None, &pins, &running);
+            show(&work, &before.image, 27);
             running[0].active = false;
             running[1].active = true;
             let next = status.draw_with_running(None, &pins, &running);
-            for frame in 0..25 {
+            for frame in 0..32 {
                 let elapsed = frame * 1000 / u64::from(FPS);
-                show(wall, &next.focus_frame(&before, elapsed), 1);
+                show(&work, &next.focus_frame(&before, elapsed), 1);
             }
-            // Home takes foreground. All three applications remain open.
-            for entry in &mut running {
-                entry.active = false;
-            }
-            let full = status.draw_with_running(None, &pins, &running);
             let pins = home::pins(s);
-            for focus in [0, 4, 5, 1] {
+            for focus in [0, 4, 5] {
                 let mut active = home::draw(width, height, s.clock, None, Some(focus), &pins);
                 let rect = active.targets[focus].0;
                 for frame in 0..25 {
@@ -289,13 +281,12 @@ mod mac {
                         show(&active.image, &full.image, 25 - frame);
                         break;
                     }
-                    if focus == 0 && elapsed < legion_panel::dock::FOCUS_MS {
-                        show(&active.image, &full.focus_frame(&next, elapsed), 1);
-                    } else {
-                        show(&active.image, &full.image, 1);
-                    }
+                    show(&active.image, &full.image, 1);
                 }
             }
+            show(wall, &full.image, 15);
+            let tray = status.draw_on_desktop(Some(legion_panel::dock::Shortcut::Open(Page::Tray)));
+            show(wall, &tray.image, 10);
         }
     }
 
@@ -359,11 +350,20 @@ mod mac {
         }
         let wall = home::draw(SIZE.0, SIZE.1, s.clock, None, None, &home::pins(&s)).image;
         demo_bar(&mut out, &wall, &mut s, false);
-        let desk = Desk::new(wall.clone(), SIZE.1);
+        let mut theme = s.prefs.theme;
+        let mut desk = Desk::new(
+            home::wallpaper(SIZE.0, SIZE.1, s.clock, s.prefs.theme),
+            SIZE.1,
+        );
         let mut screen = wall.clone();
         let mut stage = Stage::new(0., false);
         let mut tick = 0;
         let mut hold = |s: &State, frames: usize, press: Option<usize>| {
+            if theme != s.prefs.theme {
+                theme = s.prefs.theme;
+                desk = Desk::new(home::wallpaper(SIZE.0, SIZE.1, s.clock, theme), SIZE.1);
+                stage.refresh();
+            }
             let frame = ui::frame(s, SIZE.0, SIZE.1);
             let time = |n: usize| n as f64 / f64::from(FPS);
             stage.mark(None, None, time(tick));
@@ -380,6 +380,28 @@ mod mac {
                     );
                 }
                 stage.draw(&mut screen.canvas(), &Ground::Desktop(&desk), time(tick));
+                if i + 8 == frames {
+                    let still = match s.nav.page() {
+                        Page::Tray if s.nav.selected() == 0 => Some("tray"),
+                        Page::TrayIcons if s.nav.selected() == 0 => Some("icons"),
+                        Page::Files if s.files.home() => Some("locations"),
+                        Page::Files if s.files.searchable() && s.files.list.entries.len() == 6 => {
+                            Some(s.files.sort_label())
+                        }
+                        Page::Options if s.nav.selected() == 4 => Some(s.prefs.theme.name()),
+                        _ => None,
+                    };
+                    if let Some(name) = still {
+                        let mut png = ffmpeg(
+                            SIZE,
+                            1,
+                            &to.join(format!("{name}.png")),
+                            &["-frames:v", "1", "-update", "1"],
+                        );
+                        send(&mut png, &screen);
+                        assert!(png.wait().unwrap().success());
+                    }
+                }
                 send(&mut out, &screen);
                 tick += 1;
             }
@@ -392,7 +414,11 @@ mod mac {
         s.volume = Some((67, false));
         hold(&s, 30, None);
         s.nav.select(5);
-        hold(&s, 32, Some(ui::CARD + 5));
+        hold(&s, 22, Some(ui::MORE + 5));
+        s.brightness = s.brightness.map(|v| v.saturating_add(5).min(100));
+        hold(&s, 25, None);
+        s.nav.select(6);
+        hold(&s, 32, Some(ui::CARD + 6));
         s.nav.push(Page::TrayIcons);
         hold(&s, 62, None);
         s.nav.select(1);
@@ -466,11 +492,17 @@ mod mac {
         assert!(s.files.enter(1));
         s.files.finish(
             Some(Listing {
-                entries: entries[..2].to_vec(),
+                entries: Listing::sample_documents().entries,
                 partial: false,
             }),
             None,
         );
+        s.nav.select(3);
+        for _ in 0..3 {
+            hold(&s, 74, Some(ui::SORT));
+            let at = s.files.cycle_sort(s.nav.selected());
+            s.nav.select(at);
+        }
         s.nav.select(0);
         hold(&s, 60, Some(ui::EXTRA));
         s.work.menu = Menu::files(&s.files, None, false);
@@ -497,7 +529,11 @@ mod mac {
         s.work = Default::default();
         let at = s.files.finish(
             Some(Listing {
-                entries: entries.into(),
+                entries: {
+                    let mut documents = Listing::sample_documents().entries;
+                    documents.insert(2, entries[2].clone());
+                    documents
+                },
                 partial: false,
             }),
             Some((name, 0)),
@@ -513,8 +549,22 @@ mod mac {
         s.nav.push(Page::Options);
         hold(&s, 45, None);
         s.nav.select(4);
-        hold(&s, 76, None);
-        let updated = home::draw(SIZE.0, SIZE.1, s.clock, None, None, &home::pins(&s)).image;
+        hold(&s, 54, Some(ui::EXTRA));
+        for _ in 0..4 {
+            s.prefs.theme = s.prefs.theme.next();
+            let next = (s.prefs.theme != home::Theme::Graphite).then_some(ui::EXTRA);
+            hold(&s, 56, next);
+        }
+        let updated = home::themed(
+            SIZE.0,
+            SIZE.1,
+            s.clock,
+            None,
+            None,
+            &home::pins(&s),
+            s.prefs.theme,
+        )
+        .image;
         demo_bar(&mut out, &updated, &mut s, true);
         drop(out.stdin.take());
         assert!(out.wait().unwrap().success());

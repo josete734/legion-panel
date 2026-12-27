@@ -1,6 +1,14 @@
 # Legion Panel
 
-Panel portátil en español para la Lenovo Legion Go original (8APU1) con Windows 11 x64. La [guía de uso](LEEME.txt) explica los controles y la retirada. La 0.10.0 se ha preparado en el Mac. La última versión probada en la Legion es la 0.6.1, por SSH con la consola bloqueada. Falta la validación interactiva.
+Panel portátil en español para la Lenovo Legion Go original (8APU1) con Windows 11 x64. La [guía de uso](LEEME.txt) explica los controles y la retirada. La 0.11.0 se ha preparado en el Mac. La última versión probada en la Legion es la 0.6.1, por SSH con la consola bloqueada. Falta la validación interactiva.
+
+## Novedades de la 0.11.0
+
+- **Escritorio**. Hora y fecha, cuatro favoritos y una fila de navegación sobre un fondo dibujado en Rust. Con Inicio en primer plano la [barra](src/dock.rs) se limita a Música, Bandeja, Ayuda y plegado. Al pasar a una aplicación vuelven los accesos y las ventanas. Los botones no cambian de sitio durante una pulsación. Al abrir el panel desde Inicio se reutiliza el fondo limpio sin capturar el escritorio.
+- **Temas**. En Ajustes → Preferencias, el icono de imagen, X o F2 alternan Automático, Cobalto, Jade, Ámbar y Grafito. Cambian el fondo y los acentos del panel. En el modo automático se elige el color según la hora local. Se admiten las preferencias anteriores. El ensayo sigue sin guardar cambios de tema y se respetan los colores de alto contraste.
+- **Bandeja**. Un solo grupo reúne red, Bluetooth, batería y salida de audio. Volumen y brillo admiten ajustes de cinco puntos con la cruceta y dos botones de toque por fila. A alterna el silencio o abre Pantalla, según la fila. La lista de Explorer usa iniciales para las aplicaciones y símbolos para las acciones del sistema. El [visor independiente](BANDEJA.md) distingue registros visibles, ocultos y sin imagen.
+- **Archivos**. Las seis ubicaciones comparten una lista. Los nombres largos conservan su final y el botón accesible usa el nombre completo. El pie muestra la ruta o el aviso prioritario y permite cambiar entre Nombre, Recientes y Tamaño. Con mando se hace desde Acciones → Cambiar orden. Se conserva el elemento seleccionado, incluso si hay filtro o cambia de página. Las fechas son UTC. Se mantiene la lectura protegida de las unidades.
+- **Criterio visual**. De [Smooth](https://x.com/vexkern/status/2136475774941036771) se tomó la economía de controles, de [Lutz](https://x.com/lutzvis/status/2136499992290578812) el tratamiento de la luz y de la [guía de materiales de Apple](https://developer.apple.com/design/human-interface-guidelines/materials) la separación entre contenido y navegación. Se aplica un reflejo calculado con el color medio del fondo sobre superficies opacas. No se incluyen imágenes, código ni vídeos de esas referencias.
 
 ## Novedades de la 0.10.0
 
@@ -174,6 +182,14 @@ La lógica portátil y todo el dibujo admiten `cargo test --locked --all-targets
 [Práctica](src/practice.rs) recibe las mismas muestras de XInput que el panel. El [bucle de práctica](src/platform/practice.rs) no crea el controlador del escritorio. Los [recorridos simulados](tests/flows.rs) cubren la desconexión, las páginas incompletas, la edición de favoritos, la ayuda y las salidas accidentales.
 
 Las tipografías [Inter](https://rsms.me/inter/) y los iconos de [Lucide](https://lucide.dev) y [Phosphor](https://phosphoricons.com) van dentro de los ejecutables, reducidos a los caracteres que se usan. Sus licencias están en `assets`.
+
+## Verificación de la 0.11.0
+
+- En macOS pasaron 267 ejecuciones con `cargo test --locked --offline --all-targets -- --include-ignored`. Se desglosan en 213 de biblioteca, 22 de Bandeja, 7 del supervisor, 6 de laboratorio, 4 del panel y 15 de integración. El dibujo se comprueba en 17 tamaños. Se probaron el orden con filtro, el cambio de foco, los niveles, el alto contraste y la retirada de iconos.
+- Formato y Clippy estricto correctos en la compilación local y Clippy para Windows x64. Se generaron ocho binarios de prueba para Windows sin ejecutarlos. Se validaron los dos ZIP y los 14 archivos enumerados por sus manifiestos SHA-256.
+- Las demos usan datos ficticios. La del panel dura 47,05 s a 1920 × 1200 y recorre los temas, la bandeja y la ordenación de documentos. La de Bandeja dura 8 s a 552 × 612 y recorre siete operaciones simuladas. Se decodificaron los 2.823 y 480 fotogramas, respectivamente. Ambos vídeos se exportaron a 60 fps.
+- En una medición local en modo release a 2560 × 1600, el primer dibujo de Inicio llevó 54,62 ms. El cambio de foco con el fondo en memoria dio una mediana de 0,86 ms y un percentil 95 de 1,03 ms en 100 muestras. La prueba mide dibujo en memoria en el Mac. Quedan fuera Windows, la presentación en pantalla y los mandos.
+- **Pendiente en la Legion**. Validar primero la interfaz y la salida del ensayo con Explorer activo. Comprobar después el receptor independiente en el escritorio temporal y la recuperación del escritorio antes de plantear un cambio de inicio de sesión. El paquete no aplica ese cambio.
 
 ## Verificación de la 0.10.0
 

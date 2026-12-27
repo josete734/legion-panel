@@ -56,14 +56,16 @@ fn tray_volume_and_paged_icons_preserve_the_way_back_to_settings() {
     }
     assert_eq!(nav.act(Action::Left, TRAY), Effect::Adjust(4, -1));
     nav.act(Action::Down, TRAY);
-    assert_eq!(nav.act(Action::Confirm, TRAY), Effect::Choose(5));
+    assert_eq!(nav.act(Action::Right, TRAY), Effect::Adjust(5, 1));
+    nav.act(Action::Down, TRAY);
+    assert_eq!(nav.act(Action::Confirm, TRAY), Effect::Choose(6));
     nav.push(Page::TrayIcons);
     assert_eq!(nav.act(Action::Confirm, 0), Effect::Stay);
     nav.act(Action::NextPage, 7);
     assert_eq!(nav.act(Action::Confirm, 7), Effect::Choose(6));
     assert_eq!(nav.act(Action::Confirm, 1), Effect::Stay);
     assert_eq!(nav.back(), Effect::Stay);
-    assert_eq!((nav.page(), nav.selected()), (Page::Tray, 5));
+    assert_eq!((nav.page(), nav.selected()), (Page::Tray, 6));
     assert_eq!(nav.back(), Effect::Stay);
     assert_eq!(nav.page(), Page::Controls);
 }

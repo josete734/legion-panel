@@ -1,4 +1,4 @@
-# Bandeja sin Explorer · 0.10.0
+# Bandeja sin Explorer · 0.11.0
 
 Esta herramienta portátil comprueba si otra aplicación puede enviar iconos a una bandeja propia en Windows 11 x64. La bandeja de prueba vive en un escritorio Win32 temporal sin Explorer. El escritorio habitual sigue visible con Explorer en marcha. No se configura el inicio de sesión, no se instala nada y no se necesita Hyper-V.
 
@@ -13,7 +13,7 @@ Esta herramienta portátil comprueba si otra aplicación puede enviar iconos a u
 $LASTEXITCODE
 ```
 
-La ventana de seguimiento muestra lo que recibe el escritorio temporal. El segundo proceso usa la [API de iconos de Windows](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw). El primer icono se identifica por ventana y número. El segundo usa un GUID. Los dibujos reales son iconos del sistema y pueden diferir de los de la simulación.
+La ventana de seguimiento muestra lo que recibe el escritorio temporal. El total incluye los iconos visibles, los ocultos y los que aún no tienen imagen. Un registro oculto que tampoco tiene imagen solo cuenta como oculto. El visor no dibuja los iconos ocultos. En el paso 3 hay dos registros y se ve un único icono. En el paso 4 se ven los dos. El segundo proceso usa la [API de iconos de Windows](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw). El primer icono se identifica por ventana y número. El segundo usa un GUID. Los dibujos reales son iconos del sistema y pueden diferir de los de la simulación.
 
 | Operación | Resultado esperado |
 |---|---|

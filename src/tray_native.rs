@@ -445,6 +445,7 @@ fn pump(
                         {
                             *frame = Some(Snapshot {
                                 icons: state.receiver.book.pixels(),
+                                unshown: state.receiver.book.unshown(),
                                 step: (!observe).then_some(state.receiver.report.step),
                             });
                             drawn = state.receiver.report.accepted;
@@ -658,6 +659,7 @@ use windows_sys::Win32::Graphics::Gdi::*;
 const VIEW: PCWSTR = w!("LegionPanel.TrayObserver.v1");
 struct Snapshot {
     icons: Vec<Image>,
+    unshown: crate::tray_host::Unshown,
     step: Option<usize>,
 }
 static LATEST: std::sync::Mutex<Option<Snapshot>> = std::sync::Mutex::new(None);
@@ -768,7 +770,11 @@ impl Viewer {
                 return None;
             }
             FACE.with(|slot| {
-                *slot.borrow_mut() = Some(crate::live(&[], (mode == Mode::Watch).then_some(0)))
+                *slot.borrow_mut() = Some(crate::live(
+                    &[],
+                    (mode == Mode::Watch).then_some(0),
+                    Default::default(),
+                ))
             });
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             Some(Self(hwnd, None))
@@ -778,7 +784,7 @@ impl Viewer {
     fn tick(&mut self) -> bool {
         let pixels = LATEST.lock().ok().and_then(|mut slot| slot.take());
         if let Some(images) = pixels {
-            let next = crate::live(&images.icons, images.step);
+            let next = crate::live(&images.icons, images.step, images.unshown);
             let mut animate = 0i32;
             unsafe {
                 SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut animate).cast(), 0);

@@ -252,6 +252,8 @@ pub(super) struct Dock {
     motion: Option<Motion>,
     folded: bool,
     home: bool,
+    at_home: bool,
+    theme: legion_panel::home::Theme,
     timer: bool,
     last_release: u64,
     next_check: u64,
@@ -347,14 +349,21 @@ impl Dock {
     }
     /// Run only when the panel is hidden and the option is on. A failure to
     /// create the strip must not take away the hotkey or the desktop.
-    pub fn enable(&mut self, shell: &super::Shell) -> bool {
+    pub fn enable(&mut self, shell: &super::Shell, at_home: bool) -> bool {
+        self.theme = shell.home_state().prefs.theme;
         if self.reserved != shell.dock_reserved() {
             self.pause();
             self.reserved = shell.dock_reserved();
         }
+        // Change the set of buttons only between gestures, never under a finger.
         if self.timer {
+            if self.at_home != at_home && self.pressed.is_none() && self.motion.is_none() {
+                self.at_home = at_home;
+                self.refresh(true);
+            }
             return true;
         }
+        self.at_home = at_home;
         self.home = shell.rehearsing();
         self.set_pins(shell);
         if !self.create() {
@@ -433,11 +442,12 @@ impl Dock {
         } else {
             work
         };
+        let current = clock();
         let status = Status {
-            clock: clock(),
+            clock: current,
             battery: battery(),
             signals: self.signals,
-            palette: system_palette().unwrap_or(legion_panel::ui::DARK),
+            palette: system_palette().unwrap_or_else(|| self.theme.palette(current.hour)),
             folded: self.folded,
             width: slot.w,
             height: if self.reserving() { screen.h } else { slot.h },
@@ -457,7 +467,9 @@ impl Dock {
         self.paint(status, slot);
     }
     fn draw(&self, status: Status, pressed: Option<Shortcut>) -> Strip {
-        if self.home {
+        if self.at_home {
+            status.draw_on_desktop(pressed)
+        } else if self.home {
             status.draw_with_running(pressed, &self.pins, &self.running)
         } else {
             status.draw(pressed, &self.pins)

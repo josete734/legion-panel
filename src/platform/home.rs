@@ -162,6 +162,7 @@ pub(super) struct Home {
     icon: Option<(usize, u64)>,
     lift: Option<home::Lift>,
     pins: Vec<Pin>,
+    theme: home::Theme,
     pins_changed: bool,
     restore_focus: Option<Action>,
     last: Option<Action>,
@@ -217,6 +218,7 @@ impl Home {
                 icon: None,
                 lift: None,
                 pins: Vec::new(),
+                theme: home::Theme::Auto,
                 pins_changed: false,
                 restore_focus: None,
                 last: None,
@@ -250,8 +252,11 @@ impl Home {
     }
 
     pub fn refresh_pins(&mut self, state: &State) -> bool {
+        let changed = self.theme != state.prefs.theme;
+        self.theme = state.prefs.theme;
+        self.pins_changed |= changed;
         if home::current(&self.pins, state) {
-            return false;
+            return changed;
         }
         let next = home::pins(state);
         if self.pins.len() != next.len()
@@ -345,7 +350,15 @@ impl Home {
             unsafe { SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, bitmap.dc as isize) };
             self.surface = Some(bitmap);
         }
-        let output = home::draw(w, h, frame.clock, frame.palette, frame.focus, &self.pins);
+        let output = home::themed(
+            w,
+            h,
+            frame.clock,
+            frame.palette,
+            frame.focus,
+            &self.pins,
+            self.theme,
+        );
         self.lift = output.lift;
         self.surface
             .as_mut()?
@@ -576,7 +589,7 @@ impl Home {
         self.buttons.iter().position(|&b| b == hwnd)
     }
 
-    fn active(&self) -> bool {
+    pub(super) fn active(&self) -> bool {
         self.available
             && super::available_session()
             && unsafe {

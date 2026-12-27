@@ -1,4 +1,4 @@
-LEGION PANEL 0.10.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
+LEGION PANEL 0.11.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
 
 ANTES DE EMPEZAR
 
@@ -55,15 +55,22 @@ se conservan. Explorer y el inicio de sesión siguen como estaban.
 • Inicio muestra tus cuatro primeros favoritos. En horizontal están
   en una fila y en vertical se reparten en dos columnas. Para cambiar
   los accesos, abre Favoritos → Todas las aplicaciones y toca el lápiz.
-• Toca una tarjeta para abrir la aplicación o volver a ella. Si tiene
+• Toca un icono para abrir la aplicación o volver a ella. Si tiene
   varias ventanas podrás elegir una. Los juegos piden confirmación.
   Con la barra desplegada, un punto indica que se ha detectado una
   ventana del programa. Los accesos sin icono conservan su sitio.
 • Izquierda y derecha recorren una fila. Arriba y abajo cambian de fila.
   Tab y Mayús + Tab o RB y LB recorren todos los botones. Fin lleva a
   «Salir del ensayo». X o F2 abre la bandeja. Y o F1 abre la ayuda.
-• El paisaje cambia con la hora local a las 6, 10, 18 y 21 h. Con alto
-  contraste se sustituyen el fondo y los colores por los de Windows.
+• En Ajustes → Preferencias toca el icono de imagen o pulsa X o F2.
+  Cada pulsación cambia el tema de Inicio y el color de los controles.
+  Puedes elegir Automático, Cobalto, Jade, Ámbar o Grafito. Automático
+  cambia a las 6, 10, 18 y 21 h locales. Se respeta el alto contraste.
+  Para conservar el tema al salir, elígelo desde el panel normal.
+  Los cambios hechos durante el ensayo son temporales.
+• Con Inicio delante, la barra ofrece Música, Bandeja, Ayuda y plegado.
+  Los demás accesos están en el escritorio. Al abrir un panel desde
+  Inicio, se usa el fondo del tema sin el reloj ni los accesos.
 • Toca Inicio en la barra o usa Ctrl + Mayús + F9 si está disponible.
   Muévete con la cruceta, Tab o las flechas. A o Intro abre la selección.
   Desde el escritorio, B o Esc vuelve a dejar las otras ventanas delante.
@@ -111,33 +118,37 @@ normal empieza apagada si no la habías activado.
   de los tres primeros favoritos. Tócalos para cambiar de ventana o abrir
   la aplicación. Si hay varias ventanas, elige una. Los juegos siguen
   pidiendo confirmación.
-• Durante el ensayo, la barra desplegada muestra hasta tres ventanas
-  abiertas más, según el espacio. El punto indica una ventana abierta
+• Al trabajar en otra aplicación durante el ensayo, la barra muestra
+  hasta tres ventanas abiertas más. El punto indica una ventana abierta
   y la raya señala la activa. Toca su icono para volver a ella. Si la
   ventana se ha cerrado, el botón no abre una nueva. En Ventanas puedes
   ver los títulos y elegir entre varias de la misma aplicación.
-• La flecha pliega la barra. Toca el reloj plegado para recuperarla.
+• La flecha pliega la barra. Toca la flecha o el reloj para desplegarla.
   Para quitarla desactiva la opción o usa «Salir del panel».
 • Se aparta al detectar pantalla completa, una presentación o el teclado
   táctil. Puede tardar medio segundo. Antes de jugar, sal del panel.
 
 BANDEJA DEL SISTEMA
 
-La prueba «Bandeja sin Explorer» de la versión 0.10.0 se distribuye
+La prueba «Bandeja sin Explorer» de la versión 0.11.0 se distribuye
 por separado en Legion-Bandeja. No hace falta instalarla para usar
 el panel. El receptor de prueba nunca se inicia desde el panel.
 
 En Inicio o Ajustes pulsa X o F2. También puedes tocar la batería.
 Si entras desde la barra, B o la flecha te llevan a Ajustes.
 
-• Las cuatro tarjetas muestran la red local, Bluetooth, batería y salida
-  de audio. Toca una para abrir su configuración en Windows. El estado
+• Arriba se muestran la red local, Bluetooth, batería y salida de audio.
+  Toca un elemento para abrir su configuración en Windows. El estado
   de la red indica el enlace local. Puede que no haya acceso a Internet.
   La autonomía es una estimación de Windows cuando funciona con batería.
-• En la fila del volumen, izquierda y derecha ajustan el nivel. A silencia
-  o reactiva el sonido. También puedes tocar la fila o sus botones − y +.
+• En volumen y brillo, usa izquierda y derecha o toca − y +. Cada paso
+  cambia el nivel en cinco puntos. En volumen, A silencia o reactiva el
+  sonido. En brillo, A abre la configuración de pantalla. Un guion indica
+  que el panel no ha podido leer el nivel.
   «Ajustes de notificaciones» abre la configuración de los avisos.
 • «Iconos de Windows» busca botones visibles compatibles de Explorer.
+  La inicial junto al nombre de una aplicación ayuda a localizarla.
+  Los símbolos de los controles de Windows indican su función.
   A o un toque solicita su acción principal. LT y RT pasan de página.
   X o F2 actualizan la vista. Si el botón cambia, actualiza y vuelve
   a elegirlo. Si una aplicación tarda en responder, comprueba primero
@@ -166,6 +177,11 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
 • A entra en una carpeta o muestra las acciones de un archivo. X o los
   tres puntos abren las acciones del elemento. El botón de ajustes de la
   cabecera muestra las de la carpeta actual, incluso si está vacía.
+• Toca «Nombre» abajo a la derecha o elige «Cambiar orden» en Acciones.
+  Se alternan nombre, recientes y tamaño. Las carpetas van primero.
+  En Recientes se muestra la fecha de modificación en UTC si se conoce.
+  En Tamaño los archivos mayores van primero. Se conserva la selección
+  al ordenar, también durante una búsqueda con el teclado cerrado.
 • «Abrir» pide confirmación y usa la aplicación predeterminada. Se
   admiten TXT, PDF, imágenes y algunos formatos de audio y vídeo.
   Para otros tipos usa «Localizar en el Explorador».
@@ -297,7 +313,7 @@ retira la carpeta extraída. Los favoritos y las preferencias están en
 %LOCALAPPDATA%\LegionPanel.
 
 Compilado desde macOS para el procesador de la Legion Go (x86-64-v3).
-La 0.10.0 está pendiente de prueba interactiva en la Legion, incluidos
+La 0.11.0 está pendiente de prueba interactiva en la Legion, incluidos
 mandos, tacto y recuperación del escritorio.
 Guía del modelo 8APU1 de Lenovo
 https://download.lenovo.com/pccbbs/pubs/legion_go_8apu1/user_guide/es/index.html

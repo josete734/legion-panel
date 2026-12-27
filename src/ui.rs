@@ -25,6 +25,8 @@ pub const NEXT: usize = 7;
 pub const EXTRA: usize = 8;
 pub const HEADER_BACK: usize = 9;
 pub const TAB: usize = 10;
+pub const SORT: usize = TAB + crate::panel::TABS.len();
+const _: () = assert!(SORT < PREV_PAGE);
 pub const PREV_PAGE: usize = 16;
 pub const NEXT_PAGE: usize = 17;
 pub const FIND: usize = 18;
@@ -70,6 +72,7 @@ pub struct Clock {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preferences {
+    pub theme: crate::home::Theme,
     pub solid: bool,
     pub previews: bool,
     pub no_pad: bool,
@@ -81,6 +84,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            theme: crate::home::Theme::Auto,
             solid: false,
             previews: true,
             no_pad: false,
@@ -210,13 +214,13 @@ pub struct Palette {
 pub const DARK: Palette = Palette {
     high: false,
     island: 0xff0a_0a0c,
-    inner: 0xff1c_1c1e,
-    button: 0xff32_3234,
-    line: 0xff2e_2e31,
-    tick: 0xff3a_3a3c,
+    inner: 0xff1e_2128,
+    button: 0xff2b_3038,
+    line: 0xff34_3844,
+    tick: 0xff41_4854,
     text: 0xfffa_fafc,
-    dim: 0xffa6_a6ad,
-    blue: 0xff46_c3f9,
+    dim: 0xffae_b5c2,
+    blue: 0xff8f_c7ff,
     on_blue: 0xff06_2433,
     green: 0xff29_d255,
     red: 0xffd6_332d,
@@ -415,7 +419,8 @@ impl State {
         matches!(self.pad, Pad::Off | Pad::Missing)
     }
     fn colors(&self) -> Palette {
-        self.palette.unwrap_or(DARK)
+        self.palette
+            .unwrap_or_else(|| self.prefs.theme.palette(self.clock.hour))
     }
     fn running(&self, app: &App) -> bool {
         !app.exe.is_empty()
@@ -903,7 +908,7 @@ impl<'a> Pen<'a> {
         let mut x = self.px(0.44);
         let cy = y + self.px(0.37);
         for (keys, what) in hints {
-            let label = 0.22 * self.u;
+            let label = 0.24 * self.u;
             let widths: Vec<_> = keys
                 .split(' ')
                 .map(|k| (measure(Semi, 0.21 * self.u, k) + self.px(0.16)).max(self.px(0.34)))
@@ -916,10 +921,23 @@ impl<'a> Pen<'a> {
             for (key, w) in keys.split(' ').zip(widths) {
                 let h = self.px(0.34);
                 self.plate(Shape::new(x, cy - h / 2., w, h, h / 2.), self.p.button);
-                self.middle(Semi, 0.21, x + w / 2., cy, w, self.p.text, key);
+                match key {
+                    "←" | "→" => self.icon(
+                        if key == "←" {
+                            icons::ARROW_LEFT
+                        } else {
+                            icons::ARROW_RIGHT
+                        },
+                        0.24,
+                        x + w / 2.,
+                        cy,
+                        self.p.text,
+                    ),
+                    _ => self.middle(Semi, 0.21, x + w / 2., cy, w, self.p.text, key),
+                }
                 x += w + self.px(0.07);
             }
-            x = self.text(Medium, 0.22, x, cy, self.w, self.p.dim, what) + self.px(0.26);
+            x = self.text(Medium, 0.24, x, cy, self.w, self.p.dim, what) + self.px(0.22);
         }
         y + self.px(LEGEND)
     }
@@ -961,6 +979,19 @@ impl<'a> Pen<'a> {
         let (cy, inset) = (top + self.px(ROW / 2.), self.px(0.07));
         let right = self.w - pad - self.px(0.28);
         match &row.mark {
+            Lead::Initial(letter) => {
+                let cx = pad + self.px(0.48);
+                self.disc(cx, cy, 0.55, self.p.button);
+                self.middle(
+                    Semi,
+                    0.27,
+                    cx,
+                    cy,
+                    self.px(0.45),
+                    self.p.text,
+                    &letter.to_string(),
+                );
+            }
             Lead::Glyph(icon, color) => self.icon(*icon, 0.36, pad + self.px(0.48), cy, *color),
             Lead::App(mark) => self.mark(mark, 0.56, pad + self.px(0.48), cy),
         }
@@ -1035,7 +1066,7 @@ impl<'a> Pen<'a> {
                 let less = self.step(
                     LESS + pos,
                     icons::MINUS,
-                    more - self.px(0.44),
+                    more - self.px(0.48),
                     cy,
                     &row.title,
                 );
@@ -1044,15 +1075,13 @@ impl<'a> Pen<'a> {
                 cx - self.px(0.6)
             }
         };
-        self.text(
-            Medium,
-            0.29,
-            x,
-            cy,
-            end - x - self.px(0.16),
-            p.text,
-            &row.title,
-        );
+        let room = end - x - self.px(0.16);
+        if matches!(row.tail, Tail::Actions(_)) {
+            let name = file_label(&row.title, self.u * 0.29, room);
+            self.c.text(Medium, self.u * 0.29, x, cy, p.text, &name);
+        } else {
+            self.text(Medium, 0.29, x, cy, room, p.text, &row.title);
+        }
         let area = Shape::new(
             pad + inset,
             top + inset,
@@ -1099,8 +1128,10 @@ impl<'a> Pen<'a> {
         } else {
             "Bajar"
         };
-        self.target(id, s, format!("{verb} {}", what.to_lowercase()));
-        s.x
+        // Enlarge the hit box without making the glyph heavier.
+        let hit = s.grown(self.px(0.09));
+        self.target(id, hit, format!("{verb} {}", what.to_lowercase()));
+        hit.x
     }
 
     fn label(&mut self, y: f32, s: &str) -> f32 {
@@ -1355,66 +1386,36 @@ impl<'a> Pen<'a> {
             };
             self.empty(y, icons::FOLDER, title, note)
         } else if files.home() {
-            let h = self.px(0.90);
-            for (i, e) in items.enumerate() {
-                let tile = self.tile(i, 1, y, h);
-                let cy = tile.y + h / 2.;
-                self.plate(tile, self.p.inner);
-                let accent = if self.p.high {
-                    self.p.text
-                } else {
-                    [
-                        0xff65_cbff,
-                        0xffac_9bff,
-                        0xff65_dcb5,
-                        0xffff_a470,
-                        0xffff_84a0,
-                        0xffef_92ed,
-                    ][i]
-                };
-                self.disc(
-                    tile.x + self.px(0.55),
-                    cy,
-                    0.68,
-                    if self.p.high {
-                        self.p.button
-                    } else {
-                        mix(self.p.inner, accent, 38)
-                    },
-                );
-                self.icon(e.glyph, 0.36, tile.x + self.px(0.55), cy, accent);
-                self.text(
-                    Semi,
-                    0.29,
-                    tile.x + self.px(1.1),
-                    cy,
-                    tile.w - self.px(1.9),
-                    self.p.text,
-                    &e.label(),
-                );
-                self.icon(
-                    icons::CHEVRON_RIGHT,
-                    0.29,
-                    tile.x + tile.w - self.px(0.45),
-                    cy,
-                    self.p.dim,
-                );
-                self.item(i, tile, e.label());
-            }
-            let drives = self.tile(6, 1, y, h);
+            let rows = items
+                .map(|entry| Row {
+                    mark: Lead::Glyph(entry.glyph, self.p.blue),
+                    title: entry.label(),
+                    tail: Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim),
+                })
+                .collect::<Vec<_>>();
+            let end = self.list(y, 0, &rows);
+            let pad = self.px(PAD);
+            let h = self.px(ROW);
+            let drives = Shape::new(
+                pad,
+                end + self.px(0.14),
+                self.w - 2. * pad,
+                h,
+                self.px(ROUND),
+            );
             let cy = drives.y + h * 0.5;
-            self.plate(drives, self.p.button);
+            self.plate(drives, self.p.inner);
             self.icon(
                 icons::LAYERS,
                 0.36,
-                drives.x + self.px(0.55),
+                drives.x + self.px(0.48),
                 cy,
                 self.p.blue,
             );
             self.text(
                 Semi,
                 0.29,
-                drives.x + self.px(1.1),
+                drives.x + self.px(0.92),
                 cy,
                 drives.w - self.px(1.9),
                 self.p.text,
@@ -1444,7 +1445,7 @@ impl<'a> Pen<'a> {
                     tail: if files.is_drive_list() {
                         Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim)
                     } else {
-                        Tail::Actions(if e.directory { String::new() } else { e.size() })
+                        Tail::Actions(files.detail(e))
                     },
                 })
                 .collect::<Vec<_>>();
@@ -1458,20 +1459,54 @@ impl<'a> Pen<'a> {
                     end
                 };
                 let transfer = s.work.transfer_label();
-                self.label(
-                    y,
-                    if files.is_drive_list() {
-                        "Solo unidades locales disponibles"
-                    } else if files.on_drive() {
+                if files.is_drive_list() {
+                    self.label(y, "Solo unidades locales disponibles")
+                } else {
+                    let trail = format!("Archivos / {}", files.trail());
+                    let note = if files.on_drive() {
                         "Solo lectura · Puedes copiar a tus carpetas"
                     } else if let Some(text) = transfer.as_deref() {
                         text
                     } else if files.list.partial {
-                        "Lista parcial. Abre la carpeta en el Explorador."
+                        "Lista parcial · Ver el resto en el Explorador"
                     } else {
-                        "Pulsa los tres puntos para ver las acciones"
-                    },
-                )
+                        &trail
+                    };
+                    let label = files.order_caption();
+                    let x = self.px(0.44);
+                    let width = measure(Semi, self.u * 0.245, label) + self.px(0.64);
+                    let cx = self.w - x - width;
+                    let cy = y + self.px(0.37);
+                    let room = cx - x - self.px(0.10);
+                    if note == trail {
+                        let path = file_label(note, self.u * 0.235, room);
+                        self.c
+                            .text(Medium, self.u * 0.235, x, cy, self.p.dim, &path);
+                    } else {
+                        self.text(Medium, 0.235, x, cy, room, self.p.dim, note);
+                    }
+                    let ink = if self.p.high {
+                        self.p.text
+                    } else {
+                        self.p.blue
+                    };
+                    self.icon(icons::MOVE_VERTICAL, 0.26, cx + self.px(0.24), cy, ink);
+                    self.text(
+                        Semi,
+                        0.245,
+                        cx + self.px(0.47),
+                        cy,
+                        width - self.px(0.47),
+                        ink,
+                        label,
+                    );
+                    self.target(
+                        SORT,
+                        Shape::new(cx, y, width, self.px(0.74), self.px(0.22)),
+                        format!("Orden actual: {label}. Cambiar orden"),
+                    );
+                    y + self.px(0.74)
+                }
             }
         };
         self.legend(s, y)
@@ -1779,7 +1814,7 @@ impl<'a> Pen<'a> {
         top + h + pad
     }
 
-    /// A value from 0 to 100 as a row of marks, with its own two buttons.
+    /// A continuous level indicator. The two buttons, not the track, adjust it.
     fn slider(
         &mut self,
         pos: usize,
@@ -1789,7 +1824,6 @@ impl<'a> Pen<'a> {
         level: Option<u8>,
         on: bool,
     ) {
-        const MARKS: usize = 31;
         let (pad, p) = (self.px(PAD), *self.p);
         let cy = top + self.px(ROW / 2.);
         let right = self.w - pad - self.px(0.28);
@@ -1800,7 +1834,7 @@ impl<'a> Pen<'a> {
             title
         };
         let more = self.step(MORE + pos, icons::PLUS, right - self.px(0.31), cy, control);
-        let less = self.step(LESS + pos, icons::MINUS, more - self.px(0.44), cy, control);
+        let less = self.step(LESS + pos, icons::MINUS, more - self.px(0.48), cy, control);
         let value = level.map_or("–".into(), |v| format!("{v} %"));
         let size = 0.25 * self.u;
         let wide = measure(Semi, size, &tabular("100 %"));
@@ -1811,18 +1845,23 @@ impl<'a> Pen<'a> {
         let x = pad + self.px(0.92);
         self.text(Medium, 0.29, x, cy, self.px(1.4), p.text, title);
         let from = x + self.px(1.58);
-        let pitch = (end - wide - self.px(0.2) - from) / MARKS as f32;
-        let mark = (pitch * 0.46).max(1.);
-        // Never empty while there is sound, never full below the top.
-        let lit = level.map_or(0, |v| (usize::from(v) * MARKS + 50) / 100);
-        let color = if on { p.green } else { p.dim };
-        for i in 0..MARKS {
-            let (h, x) = (self.px(0.27), from + i as f32 * pitch);
-            let s = Shape::new(x, cy - h / 2., mark, h, mark / 2.);
-            self.c.fill(s, if i < lit { color } else { p.tick });
-            if p.high {
-                self.c.stroke(s, 1., p.text);
-            }
+        let width = (end - wide - self.px(0.20) - from).max(1.);
+        let h = self.px(0.125).max(3.);
+        let track = Shape::new(from, cy - h / 2., width, h, h / 2.);
+        self.c.fill(track, p.tick);
+        if let Some(value) = level.filter(|&v| v > 0) {
+            let w = (width * f32::from(value.min(100)) / 100.).max(1.);
+            self.c.fill(
+                Shape {
+                    w,
+                    r: (w.min(h) / 2.),
+                    ..track
+                },
+                if on || p.high { p.text } else { p.dim },
+            );
+        }
+        if p.high {
+            self.c.stroke(track, 1., p.text);
         }
         let inset = self.px(0.07);
         let row = Shape::new(
@@ -1846,13 +1885,13 @@ impl<'a> Pen<'a> {
         let y = self.header(
             s,
             "Bandeja",
-            &clock(&s.clock),
+            "",
             &[(EXTRA, icons::REFRESH_CW, "Actualizar la bandeja")],
         );
         let (p, t) = (*self.p, &s.tray);
-        let (pad, gap, h) = (self.px(PAD), self.px(0.13), self.px(1.34));
+        let (pad, gap, h) = (self.px(PAD), self.px(0.13), self.px(1.18));
         let width = self.w - 2. * pad;
-        let side = ((width - gap) / 2.).floor();
+        let side = width / 2.;
         let power = t.power.label(s.battery);
         let charged = s.battery.is_some_and(|(_, charging)| charging);
         let power_color = s
@@ -1892,33 +1931,53 @@ impl<'a> Pen<'a> {
             ),
             ("Salida de audio", output, icons::SPEAKER, p.text),
         ];
+        self.plate(Shape::new(pad, y, width, 2. * h, self.px(ROUND)), p.inner);
+        let hair = self.hair();
+        let inset = self.px(0.24);
+        self.c.fill(
+            Shape::new(pad + side, y + inset, hair, 2. * (h - inset), 0.),
+            p.line,
+        );
+        self.c.fill(
+            Shape::new(pad + inset, y + h, width - 2. * inset, hair, 0.),
+            p.line,
+        );
         for (i, (title, value, glyph, color)) in cards.into_iter().enumerate() {
-            let x = pad + (i % 2) as f32 * (side + gap);
-            let top = y + (i / 2) as f32 * (h + gap);
+            let x = pad + (i % 2) as f32 * side;
+            let top = y + (i / 2) as f32 * h;
             let plate = Shape::new(x, top, side, h, self.px(ROUND));
-            self.plate(plate, p.inner);
             let cy = top + h * 0.5;
-            let cx = x + self.px(0.54);
-            self.disc(
-                cx,
+            self.icon(
+                glyph,
+                0.40,
+                x + self.px(0.48),
                 cy,
-                0.73,
-                if p.high {
-                    p.inner
-                } else {
-                    mix(p.inner, color, 32)
-                },
+                if p.high { p.text } else { color },
             );
-            self.icon(glyph, 0.39, cx, cy, if p.high { p.text } else { color });
-            let left = x + self.px(1.06);
-            let room = side - self.px(1.19);
-            self.text(Semi, 0.285, left, cy - self.px(0.18), room, p.text, title);
-            self.text(Medium, 0.235, left, cy + self.px(0.18), room, p.dim, value);
+            let left = x + self.px(0.92);
+            let room = side - self.px(1.08);
+            self.text(Semi, 0.275, left, cy - self.px(0.18), room, p.text, title);
+            let digits;
+            let subtitle = if i == 2 {
+                digits = tabular(value);
+                digits.as_str()
+            } else {
+                value
+            };
+            self.text(
+                Medium,
+                0.235,
+                left,
+                cy + self.px(0.18),
+                room,
+                p.dim,
+                subtitle,
+            );
             self.item(i, plate, format!("{title}, {value}. Abrir ajustes"));
         }
-        let top = y + 2. * (h + gap);
+        let top = y + 2. * h + gap;
         self.plate(
-            Shape::new(pad, top, width, self.px(ROW), self.px(ROUND)),
+            Shape::new(pad, top, width, self.px(2. * ROW), self.px(ROUND)),
             p.inner,
         );
         let muted = s.volume.is_some_and(|(_, muted)| muted);
@@ -1929,6 +1988,14 @@ impl<'a> Pen<'a> {
             if muted { "Activar" } else { "Silenciar" },
             s.volume.map(|v| v.0),
             !muted,
+        );
+        self.slider(
+            5,
+            top + self.px(ROW),
+            icons::SUN,
+            "Brillo",
+            s.brightness,
+            true,
         );
         let rows = [
             Row {
@@ -1942,7 +2009,7 @@ impl<'a> Pen<'a> {
                 tail: Tail::Glyph(icons::ARROW_UP_RIGHT, p.dim),
             },
         ];
-        let end = self.list(top + self.px(ROW) + gap, 5, &rows);
+        let end = self.list(top + self.px(2. * ROW) + gap, 6, &rows);
         self.legend(s, end)
     }
 
@@ -1966,14 +2033,20 @@ impl<'a> Pen<'a> {
                     .skip(s.nav.start())
                     .take(Page::TrayIcons.per_page())
                     .map(|entry| {
-                        let glyph = match entry.kind {
-                            Kind::App => icons::APP_WINDOW,
-                            Kind::Overflow => icons::CHEVRON_UP,
-                            Kind::QuickSettings => icons::SLIDERS_HORIZONTAL,
-                            Kind::Notifications => icons::INFO,
+                        let mark = match entry.kind {
+                            Kind::App => entry
+                                .label
+                                .chars()
+                                .find(char::is_ascii_alphanumeric)
+                                .map_or(Lead::Glyph(icons::APP_WINDOW, p.text), |ch| {
+                                    Lead::Initial(ch.to_ascii_uppercase())
+                                }),
+                            Kind::Overflow => Lead::Glyph(icons::CHEVRON_UP, p.blue),
+                            Kind::QuickSettings => Lead::Glyph(icons::SLIDERS_HORIZONTAL, p.blue),
+                            Kind::Notifications => Lead::Glyph(icons::INFO, p.blue),
                         };
                         Row {
-                            mark: Lead::Glyph(glyph, p.blue),
+                            mark,
                             title: entry.label.clone(),
                             tail: Tail::Glyph(icons::ARROW_UP_RIGHT, p.dim),
                         }
@@ -2130,7 +2203,12 @@ impl<'a> Pen<'a> {
     }
 
     fn options(&mut self, s: &State) -> f32 {
-        let y = self.header(s, "Preferencias", "", &[]);
+        let y = self.header(
+            s,
+            "Preferencias",
+            s.prefs.theme.name(),
+            &[(EXTRA, icons::IMAGE, "Cambiar tema de Inicio")],
+        );
         let p = &s.prefs;
         let text = self.p.text;
         let switch = |icon, title: &str, on| Row {
@@ -2459,7 +2537,33 @@ impl Ink {
     }
 }
 
+/// Retain the actual ending of a long file name, including its extension.
+/// The accessible target and all actions still use the full name.
+fn file_label(name: &str, size: f32, max: f32) -> String {
+    if measure(Medium, size, name) <= max {
+        return name.into();
+    }
+    let mut tail = name.len();
+    let budget = max * 0.43;
+    for (i, _) in name.char_indices().rev().take(12) {
+        if measure(Medium, size, &name[i..]) > budget {
+            break;
+        }
+        tail = i;
+    }
+    let suffix = &name[tail..];
+    let mut label = fit(
+        Medium,
+        size,
+        &name[..tail],
+        max - measure(Medium, size, suffix),
+    );
+    label.push_str(suffix);
+    label
+}
+
 enum Lead {
+    Initial(char),
     Glyph(char, u32),
     App(Mark),
 }
@@ -2597,7 +2701,11 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
             }
             keys.push(b);
             if s.keys {
-                return vec![("Menú", "Elegir"), ("LB RB", "Mover"), b];
+                return if s.items() == 0 {
+                    vec![b]
+                } else {
+                    vec![("Menú", "Elegir"), ("LB RB", "Mover"), b]
+                };
             }
             if s.files.home() {
                 keys.push(("X", "Unidades"));
@@ -2605,7 +2713,12 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
                 keys.push(("X", "Actualizar"));
             } else if !s.files.query.is_empty() {
                 keys.push(("X", "Borrar"));
-            } else if !s.files.home() && !s.files.loading && !s.files.failed {
+            } else if !s.files.loading
+                && !s.files.failed
+                && s.files
+                    .at(s.nav.selected())
+                    .is_none_or(|entry| entry.directory)
+            {
                 keys.push(("X", "Acciones"))
             }
             keys
@@ -2621,9 +2734,19 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
         Page::Library => vec![("A", "Abrir"), b, ("X", "Editar")],
         Page::Edit => vec![("A", "Marcar"), b, ("X", "Guardar")],
         Page::Replace => vec![("A", "Sustituir"), b],
-        Page::Options => vec![("A", "Cambiar"), b],
+        Page::Options => vec![("A", "Cambiar"), b, ("X", "Tema")],
         Page::Controls => vec![("A", "Elegir"), b, ("X", "Bandeja")],
         Page::TrayIcons if s.items() == 0 => vec![b],
+        Page::Tray if s.nav.page().slides(s.nav.selected()) => {
+            let action = if s.nav.selected() == 5 {
+                "Pantalla"
+            } else if s.volume.is_some_and(|v| v.1) {
+                "Activar"
+            } else {
+                "Silenciar"
+            };
+            vec![("← →", "Ajustar"), ("A", action), b, ("X", "Actualizar")]
+        }
         Page::Tray | Page::TrayIcons => vec![("A", "Elegir"), b, ("X", "Actualizar")],
         Page::Music => vec![("A", "Elegir"), b],
         _ => vec![b],
@@ -2718,6 +2841,7 @@ pub(crate) enum Bit {
     Cover,
     Wave,
     Battery(u8, bool),
+    Level(u8),
     Badge(bool),
     Line,
 }
@@ -2739,6 +2863,7 @@ impl Bit {
             Self::Cover => 0.58,
             Self::Wave => 0.42,
             Self::Battery(..) => 0.60,
+            Self::Level(_) => return measure(Semi, 0.27 * u, &tabular("100 %")),
             Self::Badge(_) => 0.44,
             Self::Line => 0.02,
         };
@@ -2830,7 +2955,7 @@ fn bits(s: &State, p: &Palette, tab: usize, extras: u32, room: f32) -> Vec<Bit> 
             }
             if let Some((level, charging)) = s.battery {
                 out.push(Bit::Battery(level, charging));
-                out.push(Bit::Words(Semi, tabular(&level.to_string()), p.text));
+                out.push(Bit::Level(level));
             }
             out
         }
@@ -2956,6 +3081,11 @@ pub(crate) fn pill(
                 let area = Rect::new(x.round() as i32, cy as i32 - h / 2, wide as i32, h);
                 let color = song.map_or(p.text, |song| if p.high { p.text } else { song.tint });
                 wave = Some((area, color, song.is_some_and(Song::sounding)));
+            }
+            Bit::Level(level) => {
+                let value = tabular(&format!("{level} %"));
+                let left = x + wide - measure(Semi, 0.27 * u, &value);
+                pen.c.text(Semi, 0.27 * u, left, cy, p.text, &value);
             }
             Bit::Battery(level, charging) => {
                 let (bw, bh) = (pen.px(0.52), pen.px(0.29));
@@ -3381,6 +3511,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn hints_follow_the_two_tray_sliders_and_empty_file_search() {
+        let mut s = state(Page::Tray, 1);
+        for i in [4, 5] {
+            s.nav.select(i);
+            assert!(hints(&s).contains(&("← →", "Ajustar")));
+        }
+        assert!(hints(&s).contains(&("A", "Pantalla")));
+        let mut s = state(Page::Files, 1);
+        assert!(s.files.enter(0));
+        s.files
+            .finish(Some(crate::files::Listing::sample_documents()), None);
+        s.files.filter("xxx", 0);
+        s.typing = true;
+        s.keys = true;
+        assert_eq!(hints(&s).len(), 1);
+        assert_eq!(hints(&s)[0].0, "B");
+    }
+
+    #[test]
     fn tray_and_icon_pages_keep_distinct_touch_targets_with_or_without_a_pad() {
         use crate::area::Listing;
         let Listing::Ready(demo) = crate::area::demo() else {
@@ -3399,7 +3548,9 @@ pub(crate) mod tests {
                     check(&f, "tray");
                     assert_eq!(f.target(MORE + 4).unwrap().name, "Subir volumen");
                     assert_eq!(f.target(LESS + 4).unwrap().name, "Bajar volumen");
-                    assert_eq!(f.target(CARD + 5).unwrap().name, "Iconos de Windows");
+                    assert_eq!(f.target(MORE + 5).unwrap().name, "Subir brillo");
+                    assert_eq!(f.target(LESS + 5).unwrap().name, "Bajar brillo");
+                    assert_eq!(f.target(CARD + 6).unwrap().name, "Iconos de Windows");
                 }
                 s.nav.push(Page::TrayIcons);
                 for listing in [
@@ -3432,6 +3583,45 @@ pub(crate) mod tests {
             assert!(lines[0].starts_with("Descargas"));
             assert!(lines[1].ends_with(suffix));
             assert!(lines.iter().all(|l| measure(Semi, 22., l) <= 406.));
+        }
+    }
+
+    #[test]
+    fn file_order_and_accessible_names_survive_all_layouts() {
+        for (w, h) in SCREENS {
+            for pad in [Pad::Ready, Pad::Missing] {
+                let mut s = state(Page::Files, 1);
+                s.pad = pad;
+                assert!(frame(&s, w, h).target(SORT).is_none());
+                assert!(s.files.enter(1));
+                s.files
+                    .finish(Some(crate::files::Listing::sample_documents()), None);
+                s.nav.select(3);
+                for order in ["Nombre", "Recientes", "Tamaño"] {
+                    let f = frame(&s, w, h);
+                    check(&f, "file sort");
+                    assert!(f.target(SORT).unwrap().name.contains(order));
+                    let title = &f.target(CARD + s.nav.selected()).unwrap().name;
+                    assert!(title.contains("presupuesto del viaje.pdf"));
+                    let at = s.files.cycle_sort(s.nav.selected());
+                    s.nav.select(at);
+                }
+                s.typing = true;
+                assert!(frame(&s, w, h).target(SORT).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn file_labels_preserve_both_ends() {
+        for name in [
+            "Álbum de fotos de mi viaje de diciembre.jpeg",
+            "Acta final de la reunión técnica.pdf.exe",
+        ] {
+            let short = file_label(name, 20., 210.);
+            assert!(short.starts_with(&name[..5]) && short.ends_with(&name[name.len() - 4..]));
+            assert!(short.contains('…') && measure(Medium, 20., &short) <= 210.);
+            assert_eq!(file_label(name, 20., 1024.), name);
         }
     }
 
@@ -3785,6 +3975,44 @@ pub(crate) mod tests {
     fn contrast(a: u32, b: u32) -> f32 {
         let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
         a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn battery_readings_leave_the_same_space_for_other_tabs() {
+        let mut s = state(Page::Files, 0);
+        for (w, h) in SCREENS {
+            let at = |s: &State| {
+                frame(s, w, h)
+                    .targets
+                    .into_iter()
+                    .filter(|t| (TAB..SORT).contains(&t.id))
+                    .map(|t| (t.id, t.area))
+                    .collect::<Vec<_>>()
+            };
+            s.battery = Some((100, false));
+            let base = at(&s);
+            for level in [1, 9, 10, 87, 99] {
+                s.battery = Some((level, true));
+                assert_eq!(at(&s), base);
+            }
+        }
+    }
+
+    #[test]
+    fn theme_accents_are_legible_and_respect_system_colours() {
+        let mut s = state(Page::Files, 0);
+        let mut accents = Vec::new();
+        for code in 1..=4 {
+            s.prefs.theme = crate::home::Theme::from_code(code);
+            let p = s.colors();
+            assert!(!accents.contains(&p.blue));
+            accents.push(p.blue);
+            assert!(contrast(p.blue, p.inner) >= 4.5);
+            assert!(contrast(p.on_blue, p.blue) >= 4.5);
+        }
+        let system = Palette::system(0xff00_0000, 0xffff_ffff, 0xffff_e434, 0xff00_0000);
+        s.palette = Some(system);
+        assert_eq!(s.colors(), system);
     }
 
     #[test]

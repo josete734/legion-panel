@@ -14,6 +14,7 @@ pub enum Command {
     Restore,
     Close,
     Refresh,
+    Sort,
     Open,
     Reveal,
     ShowFolder,
@@ -34,6 +35,7 @@ impl Command {
             Restore => ("Restaurar", icons::ROTATE_CCW),
             Close => ("Cerrar ventana", icons::X),
             Refresh => ("Actualizar", icons::REFRESH_CW),
+            Sort => ("Cambiar orden", icons::MOVE_VERTICAL),
             Open => (
                 "Abrir con la aplicación predeterminada",
                 icons::ARROW_UP_RIGHT,
@@ -125,6 +127,9 @@ impl Menu {
         };
         if !b.read_only() {
             entries.push(NewFolder);
+        }
+        if b.searchable() {
+            entries.push(Sort);
         }
         if index.is_none() {
             entries.extend([Refresh, ShowFolder]);
@@ -316,7 +321,7 @@ mod tests {
         );
         b.finish(Some(folders), None);
         let menu = Menu::files(&b, Some(0), false).unwrap();
-        assert_eq!(menu.entries, [Command::Copy]);
+        assert_eq!(menu.entries, [Command::Copy, Command::Sort]);
         let operation = Operation::Copy(b.item(0).unwrap());
         let (title, name, detail, action) = Request::Change(operation).detail("Documentos / Fotos");
         assert_eq!(title, "Copiar carpeta");

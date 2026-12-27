@@ -95,7 +95,7 @@ impl Page {
             Self::Music => by(4, count),
             Self::Controls if count == CONTROLS => vec![1, 1, 5, 1, 1, 1],
             Self::Controls if count == CONTROLS - 1 => vec![1, 1, 5, 1, 1],
-            Self::Tray if count == TRAY => vec![2, 2, 1, 1, 1],
+            Self::Tray if count == TRAY => vec![2, 2, 1, 1, 1, 1],
             _ => vec![1; count],
         }
     }
@@ -104,7 +104,7 @@ impl Page {
     pub fn slides(self, index: usize) -> bool {
         match self {
             Self::Controls => index < 2,
-            Self::Tray => index == 4,
+            Self::Tray => matches!(index, 4 | 5),
             Self::Options => matches!(index, 5 | 6),
             _ => false,
         }
@@ -113,7 +113,7 @@ impl Page {
 
 pub const MUSIC: usize = 7;
 pub const CONTROLS: usize = 10;
-pub const TRAY: usize = 7;
+pub const TRAY: usize = 8;
 pub const OPTIONS: usize = 7;
 /// The switch for reading the pad, on the options page.
 pub const PAD_SETTING: usize = 0;

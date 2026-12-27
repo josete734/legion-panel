@@ -162,10 +162,12 @@ impl Piece {
     /// its spring across navigation, the content moves only on page changes.
     fn offsets(&self, now: f64) -> (i32, i32) {
         let t = now - self.changed;
-        let enter = ((t - ENTER.0) / ENTER.1).clamp(0., 1.) as f32;
+        // Keep travel in step with opacity. Half the slide is still visible
+        // when the new folder's labels become readable.
+        let enter = smooth((t - ENTER.0) / ENTER.1) as f32;
         let leave = smooth(t / LEAVE) as f32;
         let old = self.before.as_ref().map_or(0, |f| f.x);
-        let dx = self.slide * (1. - enter).powi(2);
+        let dx = self.slide * (1. - enter);
         (
             old - (0.48 * self.slide * leave).round() as i32,
             dx.round() as i32,
@@ -198,6 +200,8 @@ enum Look {
 /// The desktop as it was when the panel opened.
 pub struct Desk {
     image: Image,
+    /// One colour for every island, with no spatial detail from the desktop.
+    light: u32,
     /// The rows of the taskbar. They turn into a blurred reflection of what is
     /// above them, so that only the islands are left at the bottom.
     bar: Vec<u32>,
@@ -223,7 +227,19 @@ impl Desk {
         let grain = (sharp.h / 2).max(1);
         let light = sharp.scaled(w.div_ceil(grain), sharp.h.div_ceil(grain));
         below.copy_from_slice(&light.scaled(w, sharp.h).px);
-        Self { image, bar }
+        // Sample once per capture, never on a frame. An odd stride keeps
+        // the samples from always falling in the same columns.
+        let samples = image.px.iter().step_by((image.px.len() / 4096) | 1);
+        let count = samples.len().max(1) as u32;
+        let mut sum = [0u32; 3];
+        for pixel in samples {
+            for (s, byte) in sum.iter_mut().zip(pixel.to_le_bytes()) {
+                *s += u32::from(byte);
+            }
+        }
+        let [b, g, r] = sum.map(|v| v / count);
+        let light = mix(0xffc8_e0ff, 0xff00_0000 | r << 16 | g << 8 | b, 128);
+        Self { image, bar, light }
     }
 }
 
@@ -542,7 +558,7 @@ impl Stage {
             c.within(area);
             self.ground(c, back, dusk, &cards);
             for p in &self.pieces {
-                self.piece(c, p, now);
+                self.piece(c, p, back, now);
             }
             if let Some((s, alpha)) = self.touch(now) {
                 c.fill(s, (alpha << 24) | self.palette.text & 0xff_ffff);
@@ -649,7 +665,7 @@ impl Stage {
     fn strip(&self, row: &mut [u32], back: &Ground, at: (i32, i32), a: u32, dusk: f32) {
         match back {
             Ground::Plain(color) => row.fill(*color),
-            Ground::Desktop(Desk { image, bar }) => {
+            Ground::Desktop(Desk { image, bar, .. }) => {
                 let from = at.1 as usize * image.w + at.0 as usize;
                 for (p, &q) in row.iter_mut().zip(&image.px[from..]) {
                     *p = mix(q, 0xff00_0000, a);
@@ -665,7 +681,35 @@ impl Stage {
         }
     }
 
-    fn piece(&self, c: &mut Canvas, p: &Piece, now: f64) {
+    /// A reflection from above, on an already opaque surface. Each band is
+    /// one alpha step. Anchor them to the body, even on a partial repaint.
+    fn reflection(&self, c: &mut Canvas, s: Shape, light: u32, weight: u32, hair: f32) {
+        let clip = c.clip;
+        let depth = (self.unit * 3.2).min(s.h);
+        let mut top = s.bounds().y;
+        for i in 1..=20 {
+            let end = (s.y + depth * i as f32 / 20.).round() as i32;
+            let alpha = (21 - i) * weight / 256;
+            if top >= clip.bottom() || alpha == 0 {
+                break;
+            }
+            if end > clip.y && end > top {
+                c.within(clip.intersect(Rect::new(clip.x, top, clip.w, end - top)));
+                c.fill(s, (alpha << 24) | (light & 0xff_ffff));
+            }
+            top = end;
+        }
+        // A faint catchlight along the crown, inside the existing hairline.
+        let crown = (s.r * 0.22).ceil() as i32;
+        let edge = clip.intersect(Rect::new(clip.x, s.bounds().y, clip.w, crown));
+        if edge.w > 0 {
+            c.within(edge);
+            c.stroke(s, hair, ((28 * weight / 256) << 24) | 0xec_f5ff);
+        }
+        c.within(clip);
+    }
+
+    fn piece(&self, c: &mut Canvas, p: &Piece, back: &Ground, now: f64) {
         let pal = &self.palette;
         let s = shape(p.body.state(now).0);
         if s.grown(self.halo()).bounds().intersect(c.clip).w == 0 {
@@ -692,6 +736,14 @@ impl Stage {
         let hair = (self.unit / 90.).max(1.).round();
         if pal.high {
             c.stroke(s, 2. * hair, pal.text);
+        } else if let Ground::Desktop(desk) = back {
+            // Coloured music cards keep the cover's own palette.
+            let weight = u32::from(p.fill.0 == pal.island) * (256 - new)
+                + u32::from(p.fill.1 == pal.island) * new;
+            if weight > 0 {
+                self.reflection(c, s, desk.light, weight, hair);
+            }
+            c.stroke(s, hair, ((24 - 6 * weight / 256) << 24) | 0xff_ffff);
         } else {
             c.stroke(s, hair, 0x18ff_ffff);
         }
@@ -796,6 +848,58 @@ mod tests {
             .iter_mut()
             .for_each(|p| *p = 0xff00_0000 | dice.roll(1 << 15) << 8 | dice.roll(256));
         img
+    }
+
+    #[test]
+    fn glass_reflects_colour_without_revealing_the_desktop_pattern() {
+        let (w, h) = (72, 52);
+        let mut stripes = Image::new(w, h, 0xff00_0000);
+        stripes
+            .px
+            .iter_mut()
+            .step_by(2)
+            .for_each(|p| *p = 0xfffe_fefe);
+        let stripes = Desk::new(stripes, h);
+        let grey = Desk::new(Image::new(w, h, 0xff7f_7f7f), h);
+        let blue = Desk::new(Image::new(w, h, 0xff00_00ff), h);
+        let render = |back: &Ground, palette: Palette| {
+            let mut frame = Frame::new(w, h, 10, palette);
+            let shape = Shape::new(4., 2., 64., 48., 8.);
+            frame.islands.push(ui::Island {
+                key: Key::Tab(0),
+                shape,
+                home: shape,
+                fill: palette.island,
+                face: Rc::new(Image::new(64, 48, palette.island)),
+                scene: (0, 0, true),
+                wave: None,
+            });
+            let mut stage = Stage::new(0., true);
+            let mut image = Image::new(w, h, 0);
+            stage.aim(&frame, 0.);
+            stage.draw(&mut image.canvas(), back, 0.);
+            image
+        };
+        let flat = render(&Ground::Desktop(&grey), ui::DARK);
+        let patterned = render(&Ground::Desktop(&stripes), ui::DARK);
+        for y in 3..49 {
+            let row = y * 72 + 12..y * 72 + 60;
+            assert_eq!(flat.px[row.clone()], patterned.px[row]);
+        }
+        let top = 4 * 72 + 36;
+        let tint = render(&Ground::Desktop(&blue), ui::DARK).px[top];
+        assert!((tint & 255) > (flat.px[top] & 255));
+        assert!((tint & 255) < 32);
+        assert_eq!(flat.px[46 * 72 + 36], ui::DARK.island);
+        let high = Palette {
+            high: true,
+            ..ui::DARK
+        };
+        assert_eq!(render(&Ground::Desktop(&blue), high).px[top], high.island);
+        assert_eq!(
+            render(&Ground::Plain(0xff00_00ff), ui::DARK).px[top],
+            ui::DARK.island
+        );
     }
 
     #[test]
@@ -1024,6 +1128,48 @@ mod tests {
         assert_eq!(card.fade(1.2), (0, 256));
         for t in &first.targets {
             assert_eq!(stage.control_area(t.area, 1.5), t.area);
+        }
+    }
+
+    #[test]
+    fn folder_buttons_follow_the_labels_in_both_directions() {
+        let mut s = state(Page::Files, 4);
+        let home = ui::frame(&s, 1280, 800);
+        assert!(s.files.enter(0));
+        let child = ui::frame(&s, 1280, 800);
+        let mut stage = Stage::new(0., false);
+        stage.aim(&home, 0.);
+        for (now, frame, direction) in [(1., &child, 1), (2., &home, -1)] {
+            stage.aim(frame, now);
+            let button = frame.targets[0].area;
+            assert_eq!(stage.control_area(button, now), Rect::default());
+            let half = now + ENTER.0 + ENTER.1 / 2.;
+            let shift = (stage.unit * 0.21).round() as i32;
+            assert_eq!(
+                stage.control_area(button, half).x,
+                button.x + direction * shift
+            );
+            assert_eq!(stage.control_area(button, now + 0.5), button);
+        }
+    }
+
+    #[test]
+    fn reordered_files_wait_until_the_incoming_labels_are_legible() {
+        let mut s = state(Page::Files, 4);
+        assert!(s.files.enter(1));
+        s.files
+            .finish(Some(crate::files::Listing::sample_documents()), None);
+        let mut stage = Stage::new(0., false);
+        stage.aim(&ui::frame(&s, 1280, 800), 0.);
+        for n in 1..=3 {
+            let at = s.files.cycle_sort(s.nav.selected());
+            s.nav.select(at);
+            let f = ui::frame(&s, 1280, 800);
+            let t = n as f64;
+            stage.aim(&f, t);
+            let target = f.target(ui::CARD).unwrap().area;
+            assert_eq!(stage.control_area(target, t), Rect::default());
+            assert_eq!(stage.control_area(target, t + 0.3), target);
         }
     }
 

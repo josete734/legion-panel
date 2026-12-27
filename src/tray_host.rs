@@ -34,6 +34,14 @@ struct Slot {
     caption: &'static str,
 }
 
+/// Only aggregate information about entries that must not be drawn.
+/// Hidden registrations take precedence even when no art has arrived.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Unshown {
+    pub hidden: usize,
+    pub pending: usize,
+}
+
 #[derive(Default)]
 pub struct Book {
     items: Vec<Slot>,
@@ -44,6 +52,18 @@ impl Book {
         let before = self.items.len();
         self.items.retain(|i| alive(i.owner));
         self.items.len() != before
+    }
+
+    pub fn unshown(&self) -> Unshown {
+        let mut counts = Unshown::default();
+        for entry in &self.items {
+            if entry.hidden {
+                counts.hidden += 1;
+            } else if entry.art.is_none() {
+                counts.pending += 1;
+            }
+        }
+        counts
     }
 
     pub fn pixels(&self) -> Vec<Image> {
@@ -293,8 +313,52 @@ mod tests {
                     .all(|i| i.caption.is_empty() && i.callback.is_none())
             );
             assert_eq!(state.book.pixels().len(), [1, 1, 1, 2, 2, 1, 0][i]);
+            assert_eq!(
+                state.book.unshown(),
+                Unshown {
+                    hidden: usize::from(i == 2),
+                    pending: 0
+                }
+            );
         }
         assert!(!state.report.complete());
+    }
+
+    #[test]
+    fn pending_and_hidden_never_count_twice_or_expose_art() {
+        let mut book = Book::default();
+        let mut add = packet(0);
+        add.icon = None;
+        assert!(book.apply(APP, add, false, artwork));
+        assert_eq!(
+            book.unshown(),
+            Unshown {
+                hidden: 0,
+                pending: 1
+            }
+        );
+        let mut change = packet(4);
+        change.hidden = Some(true);
+        change.icon = None;
+        assert!(book.apply(APP, change, false, artwork));
+        assert_eq!(
+            book.unshown(),
+            Unshown {
+                hidden: 1,
+                pending: 0
+            }
+        );
+        assert!(book.apply(APP, packet(4), false, artwork));
+        assert!(book.pixels().is_empty());
+        assert_eq!(
+            book.unshown(),
+            Unshown {
+                hidden: 1,
+                pending: 0
+            }
+        );
+        assert!(book.prune(|_| false));
+        assert_eq!(book.unshown(), Unshown::default());
     }
 
     #[test]

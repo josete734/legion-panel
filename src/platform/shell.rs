@@ -311,6 +311,13 @@ impl Shell {
             self.rearm_pad();
         }
         self.s.palette = system_palette();
+        if self.from_home
+            && self.s.palette.is_none()
+            && !self.s.prefs.solid
+            && !self.view.has_desktop()
+        {
+            self.view.home_background(self.s.prefs.theme);
+        }
         self.render();
     }
 
@@ -740,11 +747,14 @@ impl Shell {
         self.apps = self.apps.take().or_else(icons::applications);
         self.s.palette = system_palette();
         let desktop = !self.s.prefs.solid && self.s.palette.is_none();
-        let Some(size) = self.view.place(source, desktop) else {
+        let Some(size) = self.view.place(source, desktop && !self.from_home) else {
             self.exit = true;
             return;
         };
         (self.w, self.h) = size;
+        if desktop && self.from_home {
+            self.view.home_background(self.s.prefs.theme);
+        }
         self.visible = true;
         self.chord_held = true;
         self.next_check = now() + 400;
@@ -1201,6 +1211,10 @@ impl Shell {
                 self.refresh_windows();
                 self.s.nav.select(0);
             }
+            (Task::Sort, Subject::Directory | Subject::Entry(..)) => {
+                self.leave_actions();
+                self.sort_files();
+            }
             (Task::Refresh, Subject::Directory) => {
                 self.leave_actions();
                 self.read_folder(None);
@@ -1577,11 +1591,12 @@ impl Shell {
             2 => self.setting("battery"),
             3 => self.setting("sound"),
             4 => self.sound(None),
-            5 => {
+            5 => self.setting("display"),
+            6 => {
                 self.s.nav.push(Page::TrayIcons);
                 self.read_area();
             }
-            6 => self.setting("notifications"),
+            7 => self.setting("notifications"),
             _ => (),
         }
     }
@@ -1621,7 +1636,9 @@ impl Shell {
             }
             1 => {
                 prefs.solid = !prefs.solid;
-                if !prefs.solid && self.s.palette.is_none() && !self.view.has_desktop() {
+                if !prefs.solid && self.s.palette.is_none() && self.from_home {
+                    self.view.home_background(prefs.theme);
+                } else if !prefs.solid && self.s.palette.is_none() && !self.view.has_desktop() {
                     self.tell("Lo verás la próxima vez que abras el panel.");
                 }
             }
@@ -1641,7 +1658,7 @@ impl Shell {
         let prefs = &mut self.s.prefs;
         match (self.s.nav.page(), i) {
             (Page::Controls, 0) | (Page::Tray, 4) => self.sound(Some(5 * by as i8)),
-            (Page::Controls, 1) => self.dim(5 * by),
+            (Page::Controls, 1) | (Page::Tray, 5) => self.dim(5 * by),
             (Page::Options, 5 | 6) => {
                 let side = if i == 5 {
                     &mut prefs.left
@@ -1765,6 +1782,14 @@ impl Shell {
                 self.next_update = 0;
             }
             Page::TrayIcons => self.read_area(),
+            Page::Options => {
+                self.s.prefs.theme = self.s.prefs.theme.next();
+                if self.from_home && self.s.palette.is_none() && !self.s.prefs.solid {
+                    self.view.home_background(self.s.prefs.theme);
+                }
+                self.tell(&format!("Tema de Inicio · {}", self.s.prefs.theme.name()));
+                self.save();
+            }
             Page::Windows if !self.s.windows.is_empty() => self.window_menu(self.s.nav.selected()),
             Page::Windows => {
                 self.refresh_windows();
@@ -1837,6 +1862,14 @@ impl Shell {
             }
         }
         self.render();
+    }
+
+    fn sort_files(&mut self) {
+        if self.s.nav.page() == Page::Files && !self.s.typing && self.s.files.searchable() {
+            let at = self.s.files.cycle_sort(self.s.nav.selected());
+            self.s.nav.select(at);
+            self.tell(&format!("Orden · {}", self.s.files.sort_label()));
+        }
     }
 
     fn filter_files(&mut self, text: &str) {
@@ -2002,8 +2035,9 @@ impl Shell {
         }
         match id {
             PREV | NEXT => self.s.nav.step(id == NEXT, count),
-            TAB..PREV_PAGE if self.editing() => self.edit_hint(),
-            TAB..PREV_PAGE => self.s.nav.tab(id - TAB),
+            SORT => self.sort_files(),
+            TAB..SORT if self.editing() => self.edit_hint(),
+            TAB..SORT => self.s.nav.tab(id - TAB),
             FIND => self.typing(true),
             FILES => self.files(),
             CARD..LESS => self.choose(start + id - CARD),
@@ -2177,7 +2211,7 @@ impl Shell {
         }
         let count = self.s.items();
         self.s.nav.clamp(count);
-        let controls = self.s.nav.page() == Page::Controls;
+        let controls = matches!(self.s.nav.page(), Page::Controls | Page::Tray);
         if controls && !self.light_read {
             self.send_light();
         }
@@ -2232,19 +2266,26 @@ fn parse_preferences(text: &str) -> Preferences {
     // Keep an existing floating strip floating. The first activation on
     // a new installation reserves its own space beside the native taskbar.
     p.reserved = words.next().map_or(!p.dock, |word| word == "1");
+    p.theme = legion_panel::home::Theme::from_code(
+        words
+            .next()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_default(),
+    );
     p
 }
 fn save_preferences(p: &Preferences) -> bool {
     use std::io::Write;
     let text = format!(
-        "v1 {} {} {} {} {} {} {}\n",
+        "v1 {} {} {} {} {} {} {} {}\n",
         p.solid as u8,
         p.previews as u8,
         p.no_pad as u8,
         p.left,
         p.right,
         p.dock as u8,
-        p.reserved as u8
+        p.reserved as u8,
+        p.theme as u8
     );
     let Some(path) = preferences_path() else {
         return false;
@@ -2280,6 +2321,10 @@ mod tests {
         assert!(!parse_preferences("v1 1 0 1 -1 2 1").reserved);
         assert!(parse_preferences("v1 1 0 1 -1 2 1 1").reserved);
         assert!(parse_preferences("").reserved);
+        use legion_panel::home::Theme;
+        assert_eq!(old.theme, Theme::Auto);
+        assert_eq!(parse_preferences("v1 1 0 1 -1 2 1 0 3").theme, Theme::Ember);
+        assert_eq!(parse_preferences("v1 1 0 1 -1 2 1 0 99").theme, Theme::Auto);
         assert!(!parse_preferences("v1 0 1 0 0 0 0 0").reserved);
         assert!(!parse_preferences("").dock);
         assert!(!parse_preferences("v2 1 0 1 -1 2 1").dock);

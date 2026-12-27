@@ -2,7 +2,7 @@
 use crate::{
     canvas::{
         Canvas,
-        Face::{Display, Medium, Semi},
+        Face::{Medium, Semi},
         Image, Shape, measure, mix, tabular,
     },
     home_cards, icons,
@@ -180,11 +180,11 @@ pub fn destination(key: Key, focus: Option<usize>, targets: &[(Rect, Action)]) -
     Some(next.map_or(i, |(j, _)| j))
 }
 
-const LINKS: [(Page, char, u32); 4] = [
-    (Page::Apps, icons::LAYOUT_GRID, 0xff8a_d8ff),
-    (Page::Windows, icons::APP_WINDOW, 0xff88_e4c7),
-    (Page::Files, icons::FOLDER, 0xffff_ca78),
-    (Page::Controls, icons::SLIDERS_HORIZONTAL, 0xffc7_b5ff),
+const LINKS: [(Page, char); 4] = [
+    (Page::Apps, icons::LAYOUT_GRID),
+    (Page::Windows, icons::APP_WINDOW),
+    (Page::Files, icons::FOLDER),
+    (Page::Controls, icons::SLIDERS_HORIZONTAL),
 ];
 
 pub const ICON_MS: u64 = 165;
@@ -211,7 +211,7 @@ fn shortcut_center(rect: Rect, page: Page) -> (f32, f32) {
 }
 
 fn shortcut_icon(c: &mut Canvas<'_>, rect: Rect, index: usize, ink: u32, lift: f32) {
-    let (page, glyph, _) = LINKS[index];
+    let (page, glyph) = LINKS[index];
     let h = rect.h as f32;
     let (cx, cy) = shortcut_center(rect, page);
     // Two pixels at a time keep both edges on the same pixel grid and bound
@@ -223,7 +223,7 @@ fn shortcut_icon(c: &mut Canvas<'_>, rect: Rect, index: usize, ink: u32, lift: f
 /// Update only a focused DARK shortcut. The host skips this for high contrast
 /// and reduced motion. Paint once more at ICON_MS to restore the exact still.
 pub fn animate_icon(c: &mut Canvas<'_>, rect: Rect, index: usize, elapsed_ms: u64) {
-    let Some(&(page, _, _)) = LINKS.get(index) else {
+    let Some(&(page, _)) = LINKS.get(index) else {
         return;
     };
     if rect.h < 32 || rect.w < rect.h {
@@ -248,7 +248,7 @@ pub fn animate_icon(c: &mut Canvas<'_>, rect: Rect, index: usize, elapsed_ms: u6
     };
     let previous = c.clip;
     c.within(inner.intersect(previous));
-    c.fill(Shape::of(inner, 0.), DARK.blue);
+    c.fill(Shape::of(inner, 0.), 0xfff1f4fa);
     // Start just below the resting position, crest at 67 ms, settle at zero
     // velocity. Absolute time makes skipped frames and interruptions harmless.
     shortcut_icon(c, rect, index, DARK.on_blue, lift(elapsed_ms));
@@ -274,9 +274,63 @@ impl Light {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Theme {
+    #[default]
+    Auto,
+    Blue,
+    Jade,
+    Ember,
+    Graphite,
+}
+
+impl Theme {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "Automático",
+            Self::Blue => "Cobalto",
+            Self::Jade => "Jade",
+            Self::Ember => "Ámbar",
+            Self::Graphite => "Grafito",
+        }
+    }
+    pub fn from_code(value: u8) -> Self {
+        match value {
+            1 => Self::Blue,
+            2 => Self::Jade,
+            3 => Self::Ember,
+            4 => Self::Graphite,
+            _ => Self::Auto,
+        }
+    }
+    pub fn next(self) -> Self {
+        Self::from_code(self as u8 + 1)
+    }
+    /// Reuse the wallpaper accent on controls. System colors take priority.
+    pub fn palette(self, hour: u16) -> Palette {
+        let blue = match self.light(hour) {
+            Light::Dawn => DARK.blue,
+            Light::Day => 0xff81_e4ce,
+            Light::Dusk => 0xffff_bc87,
+            Light::Night => 0xffc7_cfee,
+        };
+        Palette { blue, ..DARK }
+    }
+
+    fn light(self, hour: u16) -> Light {
+        match self {
+            Self::Auto => Light::at(hour),
+            Self::Blue => Light::Dawn,
+            Self::Jade => Light::Day,
+            Self::Ember => Light::Dusk,
+            Self::Graphite => Light::Night,
+        }
+    }
+}
+
 thread_local! {
     // Keep one still per window thread. Ordinary clock and focus changes
-    // reuse the landscape, including the stars, with no background timer.
+    // reuse the fabric with no background timer.
     static LANDSCAPE: RefCell<Option<(Light, Image)>> = const { RefCell::new(None) };
 }
 
@@ -297,7 +351,7 @@ fn background(w: i32, h: i32, palette: Palette, light: Light) -> Image {
             *cached = None;
         }
         cached
-            .get_or_insert_with(|| (light, lake(w, h, light)))
+            .get_or_insert_with(|| (light, fabric(w, h, light)))
             .1
             .clone()
     })
@@ -307,202 +361,83 @@ fn blend(from: u32, to: u32, t: f32) -> u32 {
     mix(from, to, (256. * t.clamp(0., 1.)) as u32)
 }
 
-/// Draw the sky and mountains first so that the lake reflects the actual
-/// skyline. Local time selects a palette, without location or weather data.
-fn lake(w: i32, h: i32, light: Light) -> Image {
-    let mut image = Image::new(w, h, 0);
-    let (width, height) = (w as f32, h as f32);
-    let (sky, glow_color, disc, ridges_color, water_color, altitude) = match light {
-        Light::Dawn => (
-            [0xff101e40, 0xff3c548c, 0xffbc99ba, 0xffffc592],
-            0xffffce9e,
-            0xffffefc9,
-            [
-                (0xff7c709d, 0xffcb98aa),
-                (0xff545485, 0xff99779e),
-                (0xff273e68, 0xff5d5988),
-            ],
-            0xffb585a2,
-            0.342,
-        ),
-        Light::Day => (
-            [0xff0a3052, 0xff11628c, 0xff7ecbe7, 0xffffedc6],
-            0xffc7efff,
-            0xfffff8dd,
-            [
-                (0xff5685a6, 0xffbcd8dd),
-                (0xff235978, 0xff5a9da7),
-                (0xff103754, 0xff2a6e83),
-            ],
-            0xff57acd0,
-            0.279,
-        ),
-        Light::Dusk => (
-            [0xff21173e, 0xff694680, 0xfffb8470, 0xffffbe60],
-            0xffff954c,
-            0xffffe19f,
-            [
-                (0xff944569, 0xffec9168),
-                (0xff533563, 0xffab5575),
-                (0xff2d234c, 0xff633962),
-            ],
-            0xffc15e6a,
-            0.408,
-        ),
-        Light::Night => (
-            [0xff060d27, 0xff18245b, 0xff414787, 0xff8993d0],
-            0xff6a86d3,
-            0xffe6f4ff,
-            [
-                (0xff303766, 0xff59639f),
-                (0xff182756, 0xff394279),
-                (0xff0e1838, 0xff282e60),
-            ],
-            0xff293a74,
-            0.312,
-        ),
+/// One palette per pigment, from the deepest shadow to the thin lit edge.
+fn fabric(w: i32, h: i32, light: Light) -> Image {
+    let colors = match light {
+        Light::Dawn => [
+            0xff040819, 0xff0a1746, 0xff173aaa, 0xff496dee, 0xffa4dcff, 0xffffeeff,
+        ],
+        Light::Day => [
+            0xff031317, 0xff062c35, 0xff07585c, 0xff17a597, 0xff83ead1, 0xfffff8dd,
+        ],
+        Light::Dusk => [
+            0xff15081b, 0xff340f36, 0xff902450, 0xffe25153, 0xffffae70, 0xffffedd6,
+        ],
+        Light::Night => [
+            0xff070810, 0xff171a29, 0xff333955, 0xff646f90, 0xffb9c9eb, 0xfffffaff,
+        ],
     };
-    let (sx, sy) = (width * 0.755, height * altitude);
-    let radius =
-        (height * 0.065).min(width * 0.096) * if light == Light::Night { 0.77 } else { 1. };
-    let horizon = h * 59 / 100;
-    let mut c = image.canvas();
-    for y in 0..horizon {
-        let v = y as f32 / height;
-        let upper = blend(sky[0], sky[1], v / 0.24);
-        let middle = blend(upper, sky[2], (v - 0.24) / 0.16);
-        let horizon_color = blend(middle, sky[3], (v - 0.40) / 0.096);
-        let dy = (y as f32 - sy) / (radius * 4.7);
-        for (x, pixel) in c.row(y, 0, w).iter_mut().enumerate() {
-            let dx = (x as f32 - sx) / (radius * 4.3);
-            let glow = (1. - dx * dx - dy * dy).max(0.);
-            *pixel = blend(horizon_color, glow_color, glow * glow * 0.96);
-        }
-    }
-    if light == Light::Night {
-        // A soft ribbon of light behind a fixed star field. Leave the clock
-        // and date on a quiet background in both orientations.
-        for x in 0..w {
-            let u = x as f32 / width;
-            let crest = 0.31 + 0.064 * (u * 9.).sin() + 0.014 * (u * 26.).cos();
-            let strength = 0.24 + 0.10 * (u * 39.).sin() + 0.04 * (u * 154.).cos();
-            let tint = blend(0xff34efce, 0xffab81ff, (u - 0.39) * 4.);
-            for y in (h / 12)..(h * 45 / 100) {
-                let dy = crest - y as f32 / height;
-                let falloff = (1. - dy.abs() * if dy < 0. { 26. } else { 6. }).max(0.);
-                let p = &mut c.row(y, x, x + 1)[0];
-                *p = blend(*p, tint, strength * falloff * falloff);
-            }
-        }
-        let mut seed = 1342_u32;
-        let mut unit = || {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            (seed >> 16) as f32 / 65535.
+    let mut ramp = [0u32; 1024];
+    for (i, pixel) in ramp.iter_mut().enumerate() {
+        let v = i as f32 * 5. / 1024.;
+        // Roll off the brightest part of the fold at night.
+        let v = if light == Light::Night {
+            v - (v - 3.).max(0.) * 0.32
+        } else {
+            v
         };
-        for _ in 0..210 {
-            let (x, y, bright) = (unit() * width, unit() * height * 0.43, unit());
-            if (x < 0.5 * width && y < height * 0.27) || (x - sx).hypot(y - sy) < 1.5 * radius {
-                continue;
-            }
-            let size = (radius * (0.008 + 0.028 * bright.powi(3))).max(0.52);
-            c.fill(
-                Shape::circle(x, y, size),
-                ((70. + 165. * bright) as u32) << 24 | 0xdcf8ff,
-            );
-        }
+        let j = v as usize;
+        *pixel = blend(colors[j], colors[j + 1], v - j as f32);
     }
-    c.fill(Shape::circle(sx, sy, radius), disc);
-    if light == Light::Night {
-        for (x, y, r) in [
-            (-0.25, -0.44, 0.21),
-            (0.32, 0.23, 0.27),
-            (0.51, -0.16, 0.09),
-            (-0.37, 0.47, 0.11),
-        ] {
-            c.fill(
-                Shape::circle(sx + x * radius, sy + y * radius, r * radius),
-                0x167196dd,
-            );
-        }
-    }
-
-    // A broad valley under the sun. The smaller ripples give only the distant
-    // ridges a rocky edge. Precompute the profile once per column.
-    let ridges: Vec<_> = (0..w)
+    // Draw the edge of each sheet in section. The soft lit side is wider
+    // than the contact shadow. Varying both profiles gives the fold a twist.
+    let mut img = Image::new(w, h, 0);
+    let mut noise = 8071u32;
+    let section: Vec<_> = (0..w)
         .map(|x| {
-            let t = x as f32 / width;
-            let crags =
-                (t * 41.).sin() * 0.010 + (t * 83.).cos() * 0.004 + (t * 177.).sin() * 0.002;
-            let valley = (t - 0.755).abs();
-            [
-                0.483 - valley * 0.108 + 0.022 * (t * 19.).sin() + crags,
-                0.514 - valley * 0.072 + 0.032 * (t * 14. + 2.).cos() + crags * 0.46,
-                0.553 - valley * 0.153 + 0.040 * (t * 10. + 1.).sin(),
-            ]
-            .map(|v| v * height)
+            let t = x as f32 / w as f32;
+            let ridge = 0.53 - 0.29 * t + 0.113 * (t * 5.25 - 0.7).sin();
+            let lower = 0.33 + 0.35 * t + 0.080 * (t * 5.3 + 0.9).sin();
+            let twist = (0.50 + 0.5 * (t * 4.3 - 1.6).sin()).powi(2);
+            let edge = 0.80 - 0.18 * t + 0.09 * (t * 4.7 + 0.15).sin();
+            (t, ridge, lower, twist, edge)
         })
         .collect();
-    for y in (h * 30 / 100)..horizon {
-        let v = y as f32 / height;
-        let colors = std::array::from_fn::<_, 3, _>(|i| {
-            let (start, end) = ridges_color[i];
-            blend(
-                start,
-                end,
-                [(v - 0.39) * 6., (v - 0.43) * 6., (v - 0.48) * 8.][i],
-            )
-        });
-        for (pixel, profile) in c.row(y, 0, w).iter_mut().zip(&ridges) {
-            for (&top, color) in profile.iter().zip(colors) {
-                if y as f32 > top {
-                    *pixel = blend(*pixel, color, y as f32 - top);
-                }
+    for (y, row) in img.px.chunks_exact_mut(w as usize).enumerate() {
+        let v = y as f32 / h as f32;
+        let shade = 1. - 0.76 * ((v - 0.42) * 2.5).clamp(0., 1.);
+        for (p, &(t, ridge, lower, twist, edge)) in row.iter_mut().zip(&section) {
+            let d = v - ridge;
+            let bell = |x: f32| 1. / (1. + x * x);
+            let mut l = 0.022 + 0.16 * t + 0.16 * bell((d + 0.15) * 4.5);
+            l += (0.26 + 0.23 * twist) * bell(d * (6. + twist * 5.));
+            l += (0.05 + 0.21 * twist) * bell(d * (27. + 19. * twist));
+            if d >= 0. {
+                l = (0.05 + 0.22 * t)
+                    + (0.11 + 0.49 * twist) * bell(d * (13. + twist * 24.))
+                    + (0.02 + 0.13 * twist) * bell(d * 430.);
             }
-        }
-    }
-
-    // Small horizontal ripples stretch the warm reflection towards the viewer.
-    let mut seed = 43_u32;
-    for y in horizon..h {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        let ripple = (seed >> 16) as f32 / 65535.;
-        let v = (y - horizon) as f32 / (h - horizon) as f32;
-        let source = (horizon - 1 - (height * v * (0.32 + ripple * 0.05)) as i32).max(0);
-        let (above, row) = image.px.split_at_mut((y * w) as usize);
-        let sky = &above[(source * w) as usize..];
-        let water = blend(water_color, 0xff1a_3759, v * 1.6);
-        let depth = (120. + 136. * (v * 1.45).min(1.)) as u32;
-        let span = radius * (0.12 + ripple * 1.24 + v * 1.4);
-        for (x, pixel) in row[..w as usize].iter_mut().enumerate() {
-            let shine = (1. - (x as f32 - sx).abs() / span).max(0.);
-            let reflected = mix(sky[x], water, depth);
-            *pixel = blend(
-                reflected,
-                blend(glow_color, disc, 0.18),
-                shine * (0.50 + ripple) * (1. - v * 1.2),
-            );
-        }
-    }
-    // Two dark headlands frame the water and leave a quiet area for the dock.
-    for x in 0..w {
-        let t = x as f32 / width;
-        let left = 0.54 + t * 0.52 + 0.027 * (t * 16.).cos();
-        let right = 1.75 - t * 1.11 + 0.04 * (t * 22.).sin() + 0.011 * (t * 46.).cos();
-        let bank = left.min(right);
-        let front = 0.86 - 0.09 * (t * 5. + 0.34).cos() + 0.034 * (t * 12.).sin();
-        for (top, color, bottom) in [
-            (bank, 0xff24_3d63, 0xff13_2547),
-            (front, 0xff10_2442, 0xff09_1429),
-        ] {
-            let top = top * height;
-            for y in (top as i32)..h {
-                let dy = y as f32 + 1. - top;
-                let p = &mut image.px[(y * w + x) as usize];
-                *p = blend(*p, blend(color, bottom, dy / height * 5.), dy);
+            let f = v - lower;
+            if f >= 0. {
+                let left = (1. - t).powi(2);
+                l = 0.048
+                    + (0.16 + 0.58 * left) * bell(f * (5. + t * 7.))
+                    + 0.13 * left * bell(f * 190.)
+                    + 0.13 * bell((f - 0.25) * 4.);
             }
+            let g = v - edge;
+            if g >= 0. {
+                l = 0.02
+                    + (0.13 + 0.37 * t * t) * bell(g * (12. - 7. * t))
+                    + 0.16 * t * bell(g * 93.);
+            }
+            // Stable fine grain suppresses banding at low brightness.
+            noise = noise.wrapping_mul(1664525).wrapping_add(1013904223);
+            let grain = ((noise >> 24) as f32 - 127.) * 0.043;
+            *p = ramp[((l * shade * 1024. + grain) as usize).min(1023)];
         }
     }
-    image
+    img
 }
 
 fn date(clock: Clock) -> String {
@@ -543,8 +478,26 @@ pub fn draw(
     focus: Option<usize>,
     pins: &[Pin],
 ) -> Home {
-    let palette = palette.unwrap_or(DARK);
-    let mut image = background(w, h, palette, Light::at(clock.hour));
+    themed(w, h, clock, palette, focus, pins, Theme::Auto)
+}
+
+/// When a sheet opens over Home, keep its wallpaper without the clock,
+/// shortcuts or app names. No desktop capture is needed.
+pub fn wallpaper(w: i32, h: i32, clock: Clock, theme: Theme) -> Image {
+    background(w, h, DARK, theme.light(clock.hour))
+}
+
+pub fn themed(
+    w: i32,
+    h: i32,
+    clock: Clock,
+    palette: Option<Palette>,
+    focus: Option<usize>,
+    pins: &[Pin],
+    theme: Theme,
+) -> Home {
+    let palette = palette.unwrap_or_else(|| theme.palette(clock.hour));
+    let mut image = background(w, h, palette, theme.light(clock.hour));
     let mut targets = Vec::with_capacity(9);
     let mut lift = None;
     if w < 32 || h < 32 {
@@ -560,22 +513,18 @@ pub fn draw(
     let margin = w.min(h * 2) / 17;
     let gap = ((u * 0.17).round() as i32).max(1);
     let room = w - 2 * margin;
-    let tile = ((u * if narrow { 2.55 } else { 2.68 }).round() as i32)
+    let tile = ((u * if narrow { 2.55 } else { 2.49 }).round() as i32)
         .max(80)
         .min((room - 3 * gap) / 4)
         .max(1);
-    let base = h * 82 / 100;
+    let base = h * 80 / 100;
     let tile_height = if narrow || tile < 92 {
         (tile * 82 / 100).min(h / 5).max(1)
     } else {
         (tile * 37 / 100).min(h / 8).max(32)
     };
-    let left = if narrow {
-        (w - tile * 4 - gap * 3) / 2
-    } else {
-        margin
-    };
-    for (i, (page, _, _)) in LINKS.iter().enumerate() {
+    let left = (w - tile * 4 - gap * 3) / 2;
+    for (i, (page, _)) in LINKS.iter().enumerate() {
         let area = Rect::new(
             left + i as i32 * (tile + gap),
             base - tile_height,
@@ -596,51 +545,63 @@ pub fn draw(
             let col = slot as i32 % columns;
             let row = slot as i32 / columns;
             let r = Rect::new(
-                left + col * (span + gap),
-                base - tile_height - (rows - row) * (card_h + gap),
+                left + col * (span + gap)
+                    + (columns - (pins.len() as i32 - row * columns).min(columns)) * (span + gap)
+                        / 2,
+                base - tile_height - (rows - row) * (card_h + gap) - gap,
                 span,
                 card_h,
             );
             targets.push((r, Action::Favorite(slot)));
         }
     }
-    let exit_h = (u.round() as i32).max(32).min(w / 9).min(h / 7);
+    let exit_h = ((u * 0.83).round() as i32).max(32).min(w / 9).min(h / 7);
     let exit_w = exit_h * 39 / 10;
-    let exit = Rect::new(w - margin - exit_w, h / 18, exit_w, exit_h);
+    let exit = Rect::new(w - margin - exit_w, h / 22, exit_w, exit_h);
     targets.push((exit, Action::Exit));
 
-    let clock_y = h as f32 * if narrow { 0.178 } else { 0.096 };
-    let size = (u * if narrow { 1.70 } else { 1.56 })
+    let clock_y = h as f32 * if narrow { 0.218 } else { 0.228 };
+    let size = (u * 1.50)
         .max(36.)
         .min(w as f32 * 0.153)
         .min(h as f32 * 0.157);
     let time = tabular(&format!("{:02}:{:02}", clock.hour, clock.minute));
     let line = date(clock);
-    let date_size = (u * 0.335)
+    let date_size = (u * 0.30)
         .max(10.)
         .min((w - 2 * margin) as f32 / measure(Medium, 1., &line))
         .min(h as f32 * 0.048);
-    c.text(
-        Display,
-        size,
-        margin as f32 - size * 0.03,
-        clock_y,
-        palette.text,
-        &time,
-    );
-    c.text(
+    let center = w as f32 * 0.5;
+    let clock_y = clock_y.max(exit.bottom() as f32 + 0.51 * size);
+    c.centered(Medium, size, center, clock_y, palette.text, &time);
+    c.centered(
         Medium,
         date_size,
-        margin as f32,
-        clock_y + size * 0.54 + date_size * 0.55,
+        center,
+        clock_y - size * 0.54 - date_size * 0.5,
         palette.text,
         &line,
     );
+    if !palette.high {
+        let first = targets[0].0;
+        let last = targets[3].0;
+        let pad = (u * 0.075).round().max(1.);
+        let bar = Shape::new(
+            first.x as f32 - pad,
+            first.y as f32 - pad,
+            (last.right() - first.x) as f32 + 2. * pad,
+            first.h as f32 + 2. * pad,
+            first.h as f32 * 0.49 + pad,
+        );
+        c.shadow(bar, u * 0.12, 0.22);
+        c.fill(bar, 0x73161b29);
+        c.stroke(bar, (u * 0.013).max(1.), 0x35ffffff);
+    }
 
     for (i, &(r, action)) in targets.iter().enumerate() {
         let active = focus == Some(i);
         if let Action::Favorite(slot) = action {
-            if let Some(motion) = home_cards::draw(&mut c, r, slot, &pins[slot], palette, active) {
+            if let Some(motion) = home_cards::draw(&mut c, r, &pins[slot], palette, active) {
                 lift = Some(motion);
             }
             continue;
@@ -648,44 +609,33 @@ pub fn draw(
         let exit = action == Action::Exit;
         let (cx, cy) = ((r.x + r.w / 2) as f32, (r.y + r.h / 2) as f32);
         let h = r.h as f32;
-        let shape = Shape::of(r, if exit { h / 2. } else { h * 0.24 });
-        let (fill, ink, border) = if active {
-            (palette.blue, palette.on_blue, palette.text)
+        let shape = Shape::of(r, if exit || inline(r) { h / 2. } else { h * 0.36 });
+        let ink = if active && !palette.high {
+            c.fill(shape, 0xfff1f4fa);
+            DARK.on_blue
         } else if palette.high {
-            (palette.island, palette.text, palette.text)
+            c.fill(shape, if active { palette.blue } else { palette.island });
+            c.stroke(shape, (u * 0.025).max(1.), palette.text);
+            if active {
+                palette.on_blue
+            } else {
+                palette.text
+            }
         } else {
-            (0xe70c_1425, palette.text, 0x45ff_ffff)
+            if exit {
+                c.fill(shape, 0x43131923);
+                c.stroke(shape, (u * 0.012).max(1.), 0x31ffffff);
+            }
+            palette.text
         };
-        if !palette.high {
-            c.shadow(shape, u * 0.13, 0.22);
-        }
-        c.fill(shape, fill);
-        let stroke = if active {
-            0.045
-        } else if palette.high {
-            0.025
-        } else {
-            0.012
-        };
-        c.stroke(
-            shape,
-            (u * stroke).max(if active { 2. } else { 1. }),
-            border,
-        );
         if exit {
             let size = h * 0.29;
             let start = cx - (h * 0.58 + measure(Semi, size, action.label(pins))) / 2.;
             c.icon(icons::LOG_OUT, h * 0.39, start + h * 0.19, cy, ink);
             c.text(Semi, size, start + h * 0.58, cy, ink, action.label(pins));
         } else {
-            let (page, _, tint) = LINKS[i];
-            shortcut_icon(
-                &mut c,
-                r,
-                i,
-                if palette.high || active { ink } else { tint },
-                0.,
-            );
+            let (page, _) = LINKS[i];
+            shortcut_icon(&mut c, r, i, ink, 0.);
             if inline(r) {
                 let (x, _) = shortcut_center(r, page);
                 c.text(Semi, h * 0.265, x + h * 0.345, cy, ink, page.title());
@@ -1012,6 +962,33 @@ mod tests {
             }
             assert!(selected > area.w * area.h / 2);
         }
+    }
+
+    #[test]
+    fn themes_cycle_and_a_sheet_gets_the_same_clean_fabric() {
+        let c = clock();
+        let mut theme = Theme::Auto;
+        let mut backgrounds = Vec::new();
+        for (i, t) in [Theme::Blue, Theme::Jade, Theme::Ember, Theme::Graphite]
+            .into_iter()
+            .enumerate()
+        {
+            theme = theme.next();
+            assert_eq!(t, theme);
+            assert_eq!(Theme::from_code((i + 1) as u8), theme);
+            let wall = wallpaper(800, 500, c, theme);
+            assert_eq!(
+                wall.px,
+                wallpaper(800, 500, Clock { hour: 21, ..c }, theme).px
+            );
+            assert!(!backgrounds.contains(&wall.px[144]));
+            backgrounds.push(wall.px[144]);
+            let home = themed(800, 500, c, None, None, &[], theme);
+            assert_ne!(wall.px, home.image.px);
+            assert_eq!(wall.px[144], home.image.px[144]);
+        }
+        assert_eq!(theme.next(), Theme::Auto);
+        assert_eq!(Theme::from_code(255), Theme::Auto);
     }
 
     #[test]

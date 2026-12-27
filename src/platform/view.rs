@@ -247,6 +247,16 @@ impl View {
         }
         Some((at.w, at.h))
     }
+    pub fn home_background(&mut self, theme: legion_panel::home::Theme) {
+        if let Some(bitmap) = &self.surface {
+            let wall = legion_panel::home::wallpaper(bitmap.w, bitmap.h, clock(), theme);
+            self.back = Some(Desk::new(wall, bitmap.h));
+            if let Some(stage) = &mut self.stage {
+                stage.refresh();
+            }
+        }
+    }
+
     pub fn has_desktop(&self) -> bool {
         self.back.is_some()
     }

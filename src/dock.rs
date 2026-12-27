@@ -2,6 +2,7 @@
 //! No window titles, clipboard, captures or gamepad state while the panel sleeps.
 use crate::{
     canvas::{
+        Canvas,
         Face::{Medium, Semi},
         Image, Shape, measure, mix, tabular,
     },
@@ -57,9 +58,34 @@ pub struct Status {
 pub struct Strip {
     pub image: Image,
     pub targets: Vec<(Rect, Shortcut)>,
+    palette: Palette,
 }
 
 pub const FOCUS_MS: u64 = 145;
+
+fn surface(c: &mut Canvas<'_>, left: i32, width: i32, p: Palette) -> Shape {
+    let h = c.h as f32;
+    // Integer radii keep the same edge coverage at every animated offset.
+    let shell = Shape::new(left as f32, 0., width as f32, h, (h * 0.43).round());
+    let rim = (h * if p.high { 0.032 } else { 0.012 }).max(1.);
+    c.fill(shell, p.island);
+    c.stroke(shell, rim, if p.high { p.text } else { 0x30ff_ffff });
+    // The animation copies only ink inside the rim, never a second outline.
+    shell.grown(-rim - 1.)
+}
+
+fn marker(r: Rect, active: bool) -> Shape {
+    let h = r.h as f32;
+    let thick = (0.07 * h).max(2.);
+    let length = if active { thick * 4. } else { thick };
+    Shape::new(
+        r.x as f32 + (r.w as f32 - length) * 0.5,
+        h * 0.85 - thick * 0.5,
+        length,
+        thick,
+        thick * 0.5,
+    )
+}
 
 impl Strip {
     /// Blend just the indicators on stable hit targets. No second rendering
@@ -78,9 +104,10 @@ impl Strip {
             if !matches!(action, Shortcut::Running(_)) {
                 continue;
             }
-            for y in frame.h * 7 / 10..frame.h {
-                let row = y * frame.w;
-                let span = row + r.x as usize..row + r.right() as usize;
+            let area = marker(*r, true).bounds().intersect(*r);
+            for y in area.y..area.bottom() {
+                let row = y as usize * frame.w;
+                let span = row + area.x as usize..row + area.right() as usize;
                 for (pixel, &previous) in frame.px[span.clone()]
                     .iter_mut()
                     .zip(&before.image.px[span])
@@ -107,61 +134,66 @@ impl Strip {
             .map(|(_, a)| *a)
     }
 
-    /// Endpoints stay rasterized. Move whole glyphs into place without
-    /// stretching text or rebuilding the strip for every animation frame.
-    /// Only the settled strip accepts input.
+    /// One expanding rim. Reveal each rasterized control at its final position
+    /// once the whole target fits. Only the settled strip accepts input.
     pub fn folding(&self, compact: &Strip, openness: f32) -> Image {
         let (full, clock) = (&self.image, &compact.image);
-        let p = openness.clamp(0., 1.);
+        let progress = openness.clamp(0., 1.);
+        if progress >= 1. || full.w <= clock.w || full.h != clock.h {
+            return full.clone();
+        }
         let mut frame = Image::new(full.w as i32, full.h as i32, 0);
-        let mut layer = |src: &Image, left: usize, width: usize, x: usize, fade: f32| {
-            let alpha = (fade.clamp(0., 1.) * 256.).round() as u32;
-            if alpha == 0 {
-                return;
-            }
-            for (to, row) in frame
+        let offset = (full.w - clock.w) / 2;
+        if progress <= 0. {
+            // Preserve even the subpixel coverage of the settled corners.
+            for (dst, src) in frame
                 .px
                 .chunks_exact_mut(full.w)
-                .zip(src.px.chunks_exact(src.w))
+                .zip(clock.px.chunks_exact(clock.w))
             {
-                for (dst, &px) in to[x..].iter_mut().zip(&row[left..left + width]) {
-                    if px == 0 {
-                        continue;
-                    }
-                    let fg = mix(0, px, alpha);
-                    let coverage = fg >> 24;
-                    *dst = mix(*dst, 0, coverage + (coverage >> 7)).wrapping_add(fg);
-                }
+                dst[offset..offset + clock.w].copy_from_slice(src);
             }
-        };
-        let mut targets = self.targets.iter().peekable();
-        while let Some(&(mut r, action)) = targets.next() {
-            // Move the open windows together. Fading the edges separately
-            // would draw seams where adjacent hit areas slide over each other.
-            if matches!(action, Shortcut::Running(_)) {
-                while let Some(&(next, _)) =
-                    targets.next_if(|(_, action)| matches!(action, Shortcut::Running(_)))
-                {
-                    r.w = next.right() - r.x;
-                }
-            }
-            let center = (full.w as f32 - r.w as f32) * 0.5;
-            let x = (r.x as f32 + (center - r.x as f32) * (1. - p) * 0.18).round();
-            layer(
-                full,
-                r.x as usize,
-                r.w as usize,
-                x as usize,
-                (p - 0.15) / 0.74,
-            );
+            return frame;
         }
-        layer(
-            clock,
-            0,
-            clock.w,
-            full.w.saturating_sub(clock.w) / 2,
-            1. - p / 0.65,
-        );
+        let mut c = frame.canvas();
+        let travel = (full.w - clock.w) as f32;
+        // Leave the final part of the motion for the two outer controls.
+        const EXPAND: f32 = 0.78;
+        let width = clock.w as i32 + (travel * (progress / EXPAND).min(1.)).round() as i32;
+        let left = (c.w - width) / 2;
+        let inside = surface(&mut c, left, width, self.palette);
+        let alpha = |v: f32| (v.clamp(0., 1.) * 256.).round() as u32;
+        const CLOCK_END: f32 = 0.28;
+        if progress < CLOCK_END {
+            let x = offset as i32;
+            let clip = Shape {
+                x: x as f32 + inside.y,
+                w: clock.w as f32 - 2. * inside.y,
+                ..inside
+            };
+            c.paste(
+                clock,
+                x,
+                0,
+                clip,
+                alpha(1. - progress / CLOCK_END),
+                self.palette.island,
+            );
+        } else {
+            // Include the gap before each target so the two hairlines fade
+            // with their groups. No moving slices or overlapping backgrounds.
+            let mut start = 0;
+            for &(r, _) in &self.targets {
+                let outside = r.x.min(c.w - r.right()) as f32;
+                let ready = EXPAND * (1. - 2. * outside / travel);
+                let fade = alpha((progress - ready.max(CLOCK_END)) / (1. - EXPAND));
+                if fade > 0 {
+                    c.within(Rect::new(start, 0, r.right() - start, c.h));
+                    c.paste(full, 0, 0, inside, fade, self.palette.island);
+                }
+                start = r.right();
+            }
+        }
         frame
     }
 }
@@ -190,7 +222,7 @@ impl Status {
         pins: &[(usize, std::rc::Rc<Image>)],
         home: bool,
     ) -> Strip {
-        self.render(pressed, pins, home, &[])
+        self.render(pressed, pins, home, &[], false)
     }
 
     /// The rehearsal desktop can also switch to an open window directly.
@@ -200,7 +232,12 @@ impl Status {
         pins: &[(usize, std::rc::Rc<Image>)],
         running: &[Running],
     ) -> Strip {
-        self.render(pressed, pins, true, running)
+        self.render(pressed, pins, true, running, false)
+    }
+
+    /// Home already supplies the clock, favorites and the primary navigation.
+    pub fn draw_on_desktop(self, pressed: Option<Shortcut>) -> Strip {
+        self.render(pressed, &[], false, &[], true)
     }
 
     fn render(
@@ -209,6 +246,7 @@ impl Status {
         pins: &[(usize, std::rc::Rc<Image>)],
         home: bool,
         running: &[Running],
+        desktop: bool,
     ) -> Strip {
         use Shortcut::*;
         let p = self.palette;
@@ -221,14 +259,13 @@ impl Status {
         let time = tabular(&format!("{:02}:{:02}", self.clock.hour, self.clock.minute));
         let level = self
             .battery
-            .map(|(n, _)| format!("{n}%"))
+            .map(|(n, _)| tabular(&format!("{n} %")))
             .unwrap_or_default();
         let short = self.width < unit * 13;
         let indicators = self.width >= unit * 18;
         let folder = if short { "" } else { "Archivos" };
         let power = if short { "" } else { &level };
         let blue = if p.high { p.text } else { p.blue };
-        let gold = if p.high { p.text } else { 0xffff_c25b };
         let plug = self.battery.is_some_and(|(_, charging)| charging);
         let state = match self.battery {
             Some((_, true)) if !p.high => p.green,
@@ -238,8 +275,8 @@ impl Status {
         let mut buttons = vec![
             (Open(Page::Windows), icons::APP_WINDOW, p.text, ""),
             (Open(Page::Apps), icons::LAYOUT_GRID, p.text, ""),
-            (Open(Page::Files), icons::FOLDER, gold, folder),
-            (Open(Page::Music), icons::AUDIO_LINES, blue, ""),
+            (Open(Page::Files), icons::FOLDER, p.text, folder),
+            (Open(Page::Music), icons::AUDIO_LINES, p.text, ""),
             (
                 Open(Page::Tray),
                 if plug && !short {
@@ -254,7 +291,15 @@ impl Status {
             (Fold, icons::CHEVRON_DOWN, p.dim, ""),
         ];
         if self.folded {
-            buttons = vec![(Fold, icons::CHEVRON_UP, blue, &time)]
+            buttons = vec![(
+                Fold,
+                icons::CHEVRON_UP,
+                blue,
+                if desktop { "" } else { &time },
+            )]
+        } else if desktop {
+            buttons.drain(..3);
+            buttons[2] = (Open(Page::Help), icons::INFO, p.text, "");
         } else if self.width >= unit * 16 {
             for (slot, _) in pins.iter().take(3).rev() {
                 buttons.insert(2, (Favorite(*slot), icons::STAR, p.text, ""));
@@ -271,8 +316,9 @@ impl Status {
         // Never move the controls under a finger as the battery or clock changes.
         let width = |action: Shortcut, text: &str| {
             if action == Open(Page::Tray) && !short {
-                (u * if indicators { 1.88 } else { 1.04 } + measure(Semi, u * 0.28, "100%")).ceil()
-                    as i32
+                (u * if indicators { 1.88 } else { 1.04 }
+                    + measure(Semi, u * 0.28, &tabular("100 %")))
+                .ceil() as i32
             } else if text.is_empty() {
                 h
             } else {
@@ -327,38 +373,34 @@ impl Status {
         let mut image = Image::new(w, h, 0);
         let mut targets = vec![];
         let mut c = image.canvas();
+        surface(&mut c, 0, w, p);
         let mut x = 0;
         let mut left = 0;
         for (action, icon, color, label) in buttons {
             let r = Rect::new(x, 0, width(action, label), h);
-            let shape = Shape::of(r, h as f32 / 2.);
-            let held = Some(action) == pressed;
-            // Pinned apps and open windows have separate capsules, with a
-            // full square per button inside each one.
             if left == 0 {
                 left = match action {
                     Favorite(_) => pinned,
                     Running(_) => visible,
                     _ => 1,
                 };
-                let base = if left > 1 {
-                    Shape::of(Rect { w: h * left, ..r }, h as f32 / 2.)
-                } else {
-                    shape
-                };
-                c.fill(base, p.island);
-                c.stroke(
-                    base,
-                    (u * if p.high { 0.028 } else { 0.012 }).max(1.),
-                    if p.high { p.text } else { 0x36ff_ffff },
-                );
-            }
-            if held {
-                let inset = shape.grown(-0.035 * u);
-                c.fill(inset, p.button);
-                c.stroke(inset, (u * 0.022).max(1.), blue);
             }
             left -= 1;
+            // Group navigation, apps and system status with two short rules.
+            if action == Open(Page::Apps) || action == Open(Page::Music) {
+                let line = (u * 0.016).round().max(1.);
+                let x = r.right() as f32 + (gap as f32 - line) * 0.5;
+                let rule = Shape::new(x.round(), h as f32 * 0.3, line, h as f32 * 0.4, line * 0.5);
+                c.fill(rule, if p.high { p.text } else { 0x38ff_ffff });
+            }
+            let held = Some(action) == pressed;
+            if held {
+                let inset = Shape::of(r, h as f32 * 0.43).grown(-0.06 * u);
+                c.fill(inset, if p.high { p.button } else { 0x24ff_ffff });
+                if p.high {
+                    c.stroke(inset, (u * 0.022).max(1.), p.text);
+                }
+            }
             let center = h as f32 / 2.;
             let mut cx = x as f32 + center;
             if action == Open(Page::Tray) && indicators {
@@ -393,40 +435,37 @@ impl Status {
                 Favorite(slot) => pins.iter().find(|p| p.0 == slot).map(|p| &p.1),
                 _ => window.and_then(|entry| entry.icon.as_ref()),
             };
-            let cy = if window.is_some() {
-                center - u * 0.06
+            // Keep pins and windows aligned even as the first window opens.
+            let cy = if window.is_some() || artwork.is_some() {
+                center - u * 0.025
             } else {
                 center
             };
+            let time_only = action == Open(Page::Help) && !p.high && !desktop;
             if let Some(img) = artwork {
-                let d = u * if held {
-                    0.45
-                } else if window.is_some() {
-                    0.50
-                } else {
-                    0.54
-                };
+                let d = u * if held { 0.45 } else { 0.50 };
                 c.image(img, Shape::new(cx - d / 2., cy - d / 2., d, d, d * 0.18));
-            } else {
+            } else if !time_only {
                 c.icon(icon, scale * u, cx, cy, color);
             }
             if let Some(entry) = window {
                 // Shape conveys activation even with a monochrome system theme.
-                let thick = (0.064 * u).max(2.);
-                let length = if entry.active { thick * 4. } else { thick };
-                let mark = Shape::new(
-                    cx - length * 0.5,
-                    center + u * 0.285 - thick * 0.5,
-                    length,
-                    thick,
-                    thick * 0.5,
+                c.fill(
+                    marker(r, entry.active),
+                    if entry.active { blue } else { p.dim },
                 );
-                if entry.active && !p.high {
-                    c.fill(mark.grown(0.036 * u), 0x2600_0000 | (blue & 0xff_ffff));
-                }
-                c.fill(mark, if entry.active { blue } else { p.dim });
             }
-            if !label.is_empty() {
+            if time_only {
+                // Keep the extra clock cue only in the system contrast theme.
+                c.centered(
+                    Semi,
+                    u * 0.28,
+                    x as f32 + r.w as f32 * 0.5,
+                    center,
+                    p.text,
+                    label,
+                );
+            } else if !label.is_empty() {
                 let face = if action == Open(Page::Files) {
                     Medium
                 } else {
@@ -437,7 +476,11 @@ impl Status {
             targets.push((r, action));
             x = r.right() + if left > 0 { 0 } else { gap };
         }
-        Strip { image, targets }
+        Strip {
+            image,
+            targets,
+            palette: p,
+        }
     }
 }
 
@@ -445,6 +488,44 @@ impl Status {
 mod tests {
     use super::*;
     use crate::ui::DARK;
+
+    #[test]
+    fn home_shows_only_complementary_actions_and_preserves_folding() {
+        for (width, height) in [(800, 1280), (1280, 800), (1920, 1200), (2560, 1600)] {
+            let status = Status {
+                width,
+                height,
+                clock: Default::default(),
+                battery: Some((76, false)),
+                signals: Default::default(),
+                palette: crate::ui::DARK,
+                folded: false,
+            };
+            let bar = status.draw_on_desktop(None);
+            let compact = Status {
+                folded: true,
+                ..status
+            }
+            .draw_on_desktop(None);
+            assert_eq!(compact.targets.len(), 1);
+            let actions = bar.targets.iter().map(|(_, a)| *a).collect::<Vec<_>>();
+            assert_eq!(
+                actions,
+                [
+                    Shortcut::Open(Page::Music),
+                    Shortcut::Open(Page::Tray),
+                    Shortcut::Open(Page::Help),
+                    Shortcut::Fold
+                ]
+            );
+            for (r, action) in &bar.targets {
+                assert!(r.w >= r.h);
+                assert_eq!(bar.hit(r.x + r.w / 2, r.y + r.h / 2), Some(*action));
+            }
+            assert_eq!(bar.folding(&compact, 1.).px, bar.image.px);
+            assert!(bar.image.w < status.draw_with_running(None, &[], &[]).image.w);
+        }
+    }
 
     #[test]
     fn open_windows_use_full_touch_targets_and_fold_away_at_every_size() {
@@ -733,6 +814,41 @@ mod tests {
     }
 
     #[test]
+    fn folding_has_one_centered_surface_throughout_the_motion() {
+        let pins = [2, 4, 6].map(|i| (i, std::rc::Rc::new(Image::new(8, 8, 0xff20_76f0))));
+        let running = vec![Running::default(); 3];
+        for (width, height) in [(320, 900), (1050, 656), (2560, 1600)] {
+            let status = Status {
+                width,
+                height,
+                clock: Clock::default(),
+                palette: DARK,
+                folded: false,
+                battery: Some((87, false)),
+                signals: Default::default(),
+            };
+            let full = status.draw_with_running(None, &pins, &running);
+            let folded = Status {
+                folded: true,
+                ..status
+            }
+            .draw_with_running(None, &pins, &running);
+            let mut previous_width = folded.image.w;
+            for step in 0..=20 {
+                let frame = full.folding(&folded, step as f32 / 20.);
+                let row = &frame.px[frame.w * (frame.h / 2)..][..frame.w];
+                let left = row.iter().position(|&px| px != 0).unwrap();
+                let end = row.iter().rposition(|&px| px != 0).unwrap() + 1;
+                assert!(left.abs_diff(frame.w - end) <= 1);
+                assert!(row[left..end].iter().all(|px| px >> 24 == 255));
+                assert!(end - left >= previous_width);
+                previous_width = end - left;
+            }
+            assert_eq!(previous_width, full.image.w);
+        }
+    }
+
+    #[test]
     fn desktop_shortcut_does_not_push_the_clock_off_screen() {
         let pins = [1, 2, 3].map(|i| (i, std::rc::Rc::new(Image::new(8, 8, 0xff20_76f0))));
         for (width, height) in
@@ -779,7 +895,7 @@ mod tests {
     }
 
     #[test]
-    fn all_islands_fit_and_gaps_are_transparent() {
+    fn continuous_strip_fits_and_separators_are_inert() {
         for (width, height) in [
             (320, 240),
             (800, 1280),
@@ -806,6 +922,18 @@ mod tests {
                 assert!(strip.image.w <= width as usize);
                 assert_eq!(strip.targets.len(), if folded { 1 } else { 7 });
                 assert_eq!(strip.hit(0, 0), None);
+                let row = &strip.image.px[strip.image.w * (strip.image.h / 2)..][..strip.image.w];
+                assert!(row.iter().all(|px| px >> 24 == 255));
+                let dividers = strip
+                    .targets
+                    .windows(2)
+                    .filter(|pair| {
+                        let start = pair[0].0.right() as usize;
+                        let end = pair[1].0.x as usize;
+                        row[start..end].iter().any(|&px| px != DARK.island)
+                    })
+                    .count();
+                assert_eq!(dividers, if folded { 0 } else { 2 });
                 for &(r, action) in &strip.targets {
                     assert_eq!(strip.hit(r.x + r.w / 2, r.h / 2), Some(action));
                     assert_eq!(strip.hit(r.right(), r.h / 2), None);

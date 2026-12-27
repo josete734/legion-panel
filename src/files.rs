@@ -5,6 +5,7 @@ use crate::{
     launch::{Folder, known_folder},
 };
 use std::{
+    cmp::Reverse,
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
@@ -98,6 +99,54 @@ impl Entry {
     }
 }
 
+fn utc_date(time: SystemTime) -> Option<String> {
+    let nanos = match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(d) => d.as_nanos() as i128,
+        Err(e) => -(e.duration().as_nanos() as i128),
+    };
+    // Count from 01/01/0001, rounding down even just before the Unix epoch.
+    let mut days = nanos.div_euclid(86_400_000_000_000) + 719_162;
+    if days < 0 {
+        return None;
+    }
+    // A Gregorian cycle ends on a leap year. Its last day still belongs
+    // to the fourth century and to the fourth year of its final block.
+    let mut year = 1 + days / 146_097 * 400;
+    days %= 146_097;
+    let centuries = (days / 36_524).min(3);
+    days -= centuries * 36_524;
+    year += centuries * 100 + days / 1_461 * 4;
+    days %= 1_461;
+    let years = (days / 365).min(3);
+    year += years;
+    days -= years * 365;
+    if year > 9999 {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let months = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    for (i, length) in months.into_iter().enumerate() {
+        if days < length {
+            return Some(format!("{:02}/{:02}/{year:04}", days + 1, i + 1));
+        }
+        days -= length;
+    }
+    None
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Location {
     // Each level remembers the cursor in its parent, including the root card.
@@ -112,6 +161,38 @@ pub struct Listing {
     pub partial: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sort {
+    Name,
+    Recent,
+    Size,
+}
+
+impl Sort {
+    fn apply(self, entries: &mut [Entry]) {
+        entries.sort_by_cached_key(|e| {
+            // Directory metadata length does not represent its contents.
+            let modified = if self == Self::Recent {
+                e.modified
+            } else {
+                None
+            };
+            let size = if self == Self::Size && !e.directory {
+                e.bytes
+            } else {
+                0
+            };
+            (
+                !e.directory,
+                Reverse(modified),
+                Reverse(size),
+                e.label().to_lowercase(),
+                e.name.clone(),
+            )
+        });
+    }
+}
+
 #[derive(Debug)]
 pub struct Browser {
     pub location: Location,
@@ -120,6 +201,7 @@ pub struct Browser {
     pub failed: bool,
     pub query: String,
     results: Vec<usize>,
+    sort: Sort,
 }
 
 impl Default for Browser {
@@ -137,6 +219,7 @@ impl Default for Browser {
             failed: false,
             query: String::new(),
             results: vec![],
+            sort: Sort::Name,
         }
     }
 }
@@ -166,7 +249,14 @@ impl Browser {
     }
     /// Even the last page of a parent precedes its first child.
     pub fn scene_index(&self, start: usize) -> usize {
-        self.location.stack.len() * (LIMIT + 1) + start
+        // Reordering also changes the identity behind a row. Animate it as
+        // a new scene so a button cannot fire before its label has arrived.
+        let order = if self.searchable() {
+            self.sort as usize
+        } else {
+            0
+        };
+        (self.location.stack.len() * 3 + order) * (LIMIT + 1) + start
     }
     pub fn trail(&self) -> String {
         self.location
@@ -207,6 +297,49 @@ impl Browser {
     pub fn searchable(&self) -> bool {
         !self.home() && !self.is_drive_list() && !self.loading && !self.list.entries.is_empty()
     }
+    pub fn sort_label(&self) -> &'static str {
+        match self.sort {
+            Sort::Name => "Nombre",
+            Sort::Recent => "Recientes",
+            Sort::Size => "Tamaño",
+        }
+    }
+    pub fn order_caption(&self) -> &'static str {
+        if self.sort == Sort::Recent {
+            "Recientes · UTC"
+        } else {
+            self.sort_label()
+        }
+    }
+    pub fn detail(&self, entry: &Entry) -> String {
+        if self.sort == Sort::Recent
+            && let Some(date) = entry.modified.and_then(utc_date)
+        {
+            return date;
+        }
+        if entry.directory {
+            String::new()
+        } else {
+            entry.size()
+        }
+    }
+    pub fn cycle_sort(&mut self, at: usize) -> usize {
+        if !self.searchable() {
+            return at;
+        }
+        let current = self.at(at).map(|e| e.name.clone());
+        self.sort = match self.sort {
+            Sort::Name => Sort::Recent,
+            Sort::Recent => Sort::Size,
+            Sort::Size => Sort::Name,
+        };
+        self.sort.apply(&mut self.list.entries);
+        self.rebuild_results();
+        let Some(name) = current else { return 0 };
+        (0..self.count())
+            .find(|&i| self.at(i).is_some_and(|e| e.name == name))
+            .unwrap_or(0)
+    }
     pub fn count(&self) -> usize {
         if self.query.is_empty() {
             self.list.entries.len()
@@ -230,19 +363,22 @@ impl Browser {
             return 0;
         }
         let current = self.index(at).unwrap_or(0);
-        self.results.clear();
         self.query = text.into();
-        if text.is_empty() {
-            return current;
+        self.rebuild_results();
+        if text.is_empty() { current } else { 0 }
+    }
+    fn rebuild_results(&mut self) {
+        self.results.clear();
+        if self.query.is_empty() {
+            return;
         }
-        let query = crate::launch::normalize(text);
+        let query = crate::launch::normalize(&self.query);
         for (i, e) in self.list.entries.iter().enumerate() {
             let name = crate::launch::normalize(&e.label());
             if query.split_whitespace().all(|word| name.contains(word)) {
                 self.results.push(i)
             }
         }
-        0
     }
 
     pub fn enter(&mut self, i: usize) -> bool {
@@ -278,7 +414,10 @@ impl Browser {
     pub fn up(&mut self) -> Option<(String, usize)> {
         let (entry, i) = self.location.stack.pop()?;
         if self.home() {
-            *self = Self::default()
+            *self = Self {
+                sort: self.sort,
+                ..Self::default()
+            };
         } else {
             self.pending()
         }
@@ -290,6 +429,10 @@ impl Browser {
         self.failed = listing.is_none();
         self.loading = false;
         self.list = listing.unwrap_or_default();
+        // The worker already supplies ordinary listings in name order.
+        if self.sort != Sort::Name && self.searchable() {
+            self.sort.apply(&mut self.list.entries);
+        }
         cursor.map_or(0, |(name, i)| {
             self.list
                 .entries
@@ -515,6 +658,37 @@ impl Volume {
 
 #[cfg(any(test, not(windows)))]
 impl Listing {
+    /// Fixed data for rendering, with no dependency on the user's shell folders.
+    pub fn sample_documents() -> Self {
+        let entries = [
+            ("Imágenes", icons::FOLDER, 0, 20),
+            ("Música", icons::FOLDER, 0, 23),
+            ("Costa norte.jpg", icons::IMAGE, 5_200_000, 19),
+            (
+                "Itinerario de diciembre y presupuesto del viaje.pdf",
+                icons::FILE_TEXT,
+                793_200,
+                24,
+            ),
+            ("Notas.txt", icons::FILE_TEXT, 342, 22),
+            ("Ruta en bici.mp4", icons::PLAY, 84_300_000, 21),
+        ]
+        .into_iter()
+        .map(|(name, glyph, bytes, day)| Entry {
+            modified: Some(
+                SystemTime::UNIX_EPOCH
+                    + std::time::Duration::from_secs(1_796_083_200 + day * 86_400),
+            ),
+            directory: glyph == icons::FOLDER,
+            bytes,
+            ..Entry::folder(name, glyph, Source::Ordinary)
+        })
+        .collect();
+        Self {
+            entries,
+            partial: false,
+        }
+    }
     pub fn sample_drives() -> Self {
         drives(0b1100, &|| true, |letter| Some(Volume::sample(letter))).unwrap()
     }
@@ -683,8 +857,7 @@ fn scan(path: &Path, permitted: &dyn Fn() -> bool) -> Option<Listing> {
             glyph,
         });
     }
-    list.entries
-        .sort_by_cached_key(|e| (!e.directory, e.label().to_lowercase()));
+    Sort::Name.apply(&mut list.entries);
     Some(list)
 }
 
@@ -759,6 +932,8 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
     fn entry(name: &str, directory: bool) -> Entry {
         Entry {
             name: name.into(),
@@ -944,6 +1119,114 @@ mod tests {
         assert!(b.enter(0));
         assert!(b.query.is_empty());
         assert_eq!(b.up().unwrap(), ("B".into(), 1));
+    }
+
+    fn sortable() -> Listing {
+        let mut list = sample();
+        list.entries[1].modified = Some(UNIX_EPOCH);
+        list.entries[1].bytes = u64::MAX;
+        list.entries[2].bytes = 10;
+        list.entries[2].modified = Some(UNIX_EPOCH + Duration::from_secs(1));
+        list.entries.push(entry("notes.txt", false));
+        list.entries.push(entry("video.mp4", false));
+        list.entries[4].modified = Some(UNIX_EPOCH + Duration::from_secs(2));
+        list
+    }
+
+    #[test]
+    fn cycling_sort_keeps_folders_first_and_the_same_selection() {
+        let mut b = Browser::default();
+        b.enter(0);
+        b.finish(Some(sortable()), None);
+        let labels = |b: &Browser| b.list.entries.iter().map(Entry::label).collect::<Vec<_>>();
+        let original = labels(&b);
+        assert_eq!(b.sort_label(), "Nombre");
+        assert_eq!(b.cycle_sort(2), 3);
+        assert_eq!(b.sort_label(), "Recientes");
+        assert_eq!(labels(&b), ["B", "A", "video.mp4", "demo.exe", "notes.txt"]);
+        assert_eq!(b.order_caption(), "Recientes · UTC");
+        assert_eq!(b.detail(b.at(0).unwrap()), "01/01/1970");
+        assert_eq!(b.detail(b.at(1).unwrap()), "");
+        assert_eq!(b.detail(b.at(2).unwrap()), "01/01/1970");
+        assert_eq!(b.detail(b.at(4).unwrap()), "1 kB");
+        assert_eq!(b.cycle_sort(3), 4);
+        assert_eq!(b.sort_label(), "Tamaño");
+        assert_eq!(labels(&b), ["A", "B", "notes.txt", "video.mp4", "demo.exe"]);
+        assert_eq!(b.detail(b.at(1).unwrap()), "");
+        assert_eq!(b.detail(b.at(4).unwrap()), "10 B");
+        assert_eq!(b.cycle_sort(4), 2);
+        assert_eq!(b.sort_label(), "Nombre");
+        assert_eq!(labels(&b), original);
+    }
+
+    #[test]
+    fn sorting_rebuilds_filtered_indices_and_keeps_raw_names_distinct() {
+        let mut b = Browser::default();
+        b.enter(0);
+        let mut list = sortable();
+        // The labels of these synthetic names are identical.
+        list.entries.push(entry("x\u{202e}.txt", false));
+        list.entries.push(entry("x�.txt", false));
+        b.finish(Some(list), None);
+        b.filter("txt", 0);
+        assert_eq!(b.cycle_sort(2), 2);
+        assert_eq!(b.selection(Some(2)).unwrap().child.unwrap(), "x�.txt");
+        b.filter("o", 2);
+        assert_eq!(b.cycle_sort(0), 1);
+        assert_eq!(b.query, "o");
+        assert_eq!(b.count(), 3);
+        assert_eq!(b.selection(Some(1)).unwrap().child.unwrap(), "video.mp4");
+        assert_eq!(b.filter("", 1), 3);
+        b.filter("absent", 3);
+        assert_eq!(b.cycle_sort(0), 0);
+        assert_eq!(b.count(), 0);
+        assert!(b.at(0).is_none());
+    }
+
+    #[test]
+    fn active_sort_survives_back_and_refresh_but_never_reorders_cards_or_drives() {
+        let mut b = Browser::default();
+        assert_eq!(b.cycle_sort(2), 2);
+        assert_eq!(b.sort_label(), "Nombre");
+        assert!(b.drives());
+        b.finish(Some(Listing::sample_drives()), None);
+        assert_eq!(b.cycle_sort(1), 1);
+        assert!(b.enter(1));
+        assert_eq!(b.cycle_sort(0), 0);
+        assert_eq!(b.sort_label(), "Nombre");
+        b.finish(Some(sortable()), None);
+        assert_eq!(b.cycle_sort(0), 1);
+        assert!(b.enter(1));
+        let cursor = b.up();
+        assert_eq!(b.finish(Some(sortable()), cursor), 1);
+        assert_eq!(b.at(1).unwrap().label(), "A");
+        b.pending();
+        assert_eq!(b.finish(Some(sortable()), Some(("video.mp4".into(), 4))), 2);
+        let cursor = b.up();
+        let mut drives = Listing::sample_drives();
+        drives.entries.reverse();
+        assert_eq!(b.finish(Some(drives), cursor), 0);
+        assert_eq!(b.at(0).unwrap().label(), "Extraíble (D:)");
+        b.up();
+        assert_eq!(b.at(0).unwrap().label(), "Descargas");
+        assert_eq!(b.sort_label(), "Recientes");
+    }
+
+    #[test]
+    fn utc_dates_handle_pre_epoch_times_and_gregorian_centuries() {
+        let date = |t| utc_date(t).unwrap();
+        assert_eq!(date(UNIX_EPOCH - Duration::from_micros(1)), "31/12/1969");
+        for (days, expected) in [
+            (11_016, "29/02/2000"),
+            (11_322, "31/12/2000"),
+            (19_782, "29/02/2024"),
+            (47_541, "01/03/2100"),
+        ] {
+            assert_eq!(
+                date(UNIX_EPOCH + Duration::from_secs(days * 86_400)),
+                expected
+            );
+        }
     }
 
     #[test]
