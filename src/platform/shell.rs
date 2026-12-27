@@ -3752,10 +3752,19 @@ mod tests {
         assert_eq!(job.poll(), Some(None));
     }
 
+    /// A known folder stands for any item: nothing here touches it.
+    fn any_item() -> Item {
+        let mut files = Browser::default();
+        let entries = vec![files.at(0).unwrap().clone()];
+        assert!(files.enter(0));
+        let partial = false;
+        files.finish(Some(Listing { entries, partial }), None);
+        files.item(0).unwrap()
+    }
+
     fn copying(shell: &mut Shell) -> (mpsc::Sender<Result<Change, &'static str>>, Arc<AtomicBool>) {
-        // A known folder card stands for any item: nothing here touches it.
         let files = Browser::default();
-        let item = files.item(0).unwrap();
+        let item = any_item();
         let (sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         shell.s.copy = Some(Copying {
@@ -3806,10 +3815,9 @@ mod tests {
         let mut shell = Shell::new(std::ptr::null_mut(), false);
         shell.files(None);
         assert!(shell.s.files.home());
-        let item = shell.s.files.item(0).unwrap();
         assert!(shell.s.files.enter(1));
         shell.s.files.finish(Some(empty()), None);
-        shell.s.work.transfer = Some(Operation::Copy(item));
+        shell.s.work.transfer = Some(Operation::Copy(any_item()));
         shell.s.work.name = "a medias".into();
         shell.hide();
         // Opening the panel hides it first, once more.

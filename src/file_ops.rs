@@ -3193,7 +3193,7 @@ mod tests {
         let progress = CopyProgress::default();
         let staged = Cell::new(false);
         let permit = || {
-            if matches!(progress.current(), CopyStage::Copying(1..)) {
+            if matches!(progress.current(), CopyStage::Copying(_)) {
                 staged.set(unfinished(&dir).is_some() && !dir.0.join("B/video.mp4").exists());
             }
             true
@@ -3404,7 +3404,7 @@ mod tests {
         let change = dest
             .change_with_progress(
                 batch(&b, Operation::Copy),
-                &|| progress.at() < 2 || progress.current() == CopyStage::Copying(50),
+                &|| progress.at() < 2 || unfinished(&dir).is_none(),
                 &progress,
             )
             .unwrap();
