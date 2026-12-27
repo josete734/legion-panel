@@ -271,6 +271,28 @@ struct Transfer {
     operation: Operation,
 }
 
+/// Any other change of files at work.
+type Underway = (Operation, Job<Result<Change, &'static str>>);
+
+/// What is said of one of those once it is done.
+fn saved(operation: &Operation) -> String {
+    let n = operation.steps().len();
+    match operation.kind() {
+        Operation::Move(_) if n > 1 => format!("Se movieron {n} elementos."),
+        Operation::Move(_) => "Elemento movido.".into(),
+        Operation::Trash(_) if n > 1 => {
+            format!("{n} elementos en la Papelera. Puedes deshacerlo desde Acciones.")
+        }
+        Operation::Trash(_) => "En la Papelera. Puedes deshacerlo desde Acciones.".into(),
+        Operation::Rename(..) => "Nombre cambiado.".into(),
+        Operation::Undo(t) if t.count() > 1 => "Cambios deshechos.".into(),
+        Operation::Undo(_) => "Cambio deshecho.".into(),
+        Operation::CreateText(_) => "Documento creado.".into(),
+        Operation::CreateFolder(_) => "Carpeta creada.".into(),
+        _ => "Cambios guardados.".into(),
+    }
+}
+
 /// How a copy went, kept until there is a panel to say it on.
 struct Finished {
     operation: Operation,
@@ -343,9 +365,9 @@ pub(super) struct Shell {
     finished: Option<Finished>,
     /// Where the last copy went and the name to land on, until it is reread.
     reread: Option<(Location, Option<(String, usize)>)>,
-    change: Option<Job<Result<Change, &'static str>>>,
-    /// A batch that the panel left halfway, to say how far it got.
-    stopped: Option<Job<Result<Change, &'static str>>>,
+    change: Option<Underway>,
+    /// The one that hiding the panel cut short, to say how far it got.
+    stopped: Option<Underway>,
     confirm_after: u64,
     cursor: Option<(String, usize)>,
     opened: u64,
@@ -1155,18 +1177,15 @@ impl Shell {
                 .recv_timeout(Duration::from_millis(500));
             self.s.copy = None;
         }
-        if let Some(job) = self.change.take() {
+        if let Some((operation, job)) = self.change.take() {
             job.cancel.store(true, Ordering::Release);
             // Give CopyFileEx a chance to remove its incomplete destination
             // before Windows tears down the process on an external close.
             if self.exit {
                 let _ = job.receiver.recv_timeout(Duration::from_millis(500));
-            } else if matches!(&self.s.work.request, Some(Request::Change(op)) if op.steps().len() > 1 || matches!(op, Operation::Undo(t) if t.count() > 1))
-            {
-                self.stopped = Some(job);
+            } else {
+                self.stopped = Some((operation, job));
             }
-            // It may have done something after what this one undoes.
-            self.s.work.undo = None;
         }
         self.leave_files();
         self.visible = false;
@@ -1359,38 +1378,13 @@ impl Shell {
 
     fn finish_jobs(&mut self) -> bool {
         self.follow_folder();
-        let change = self.change.as_ref().and_then(Job::poll);
+        let change = self.change.as_ref().and_then(|(_, job)| job.poll());
         let completed = change.is_some() | self.poll_copy();
-        if let Some(result) = change {
-            self.change = None;
+        if let Some(result) = change
+            && let Some((operation, _)) = self.change.take()
+        {
             self.s.work.busy = false;
-            let operation = match &self.s.work.request {
-                Some(Request::Change(operation)) => Some(operation.clone()),
-                _ => None,
-            };
-            let n = operation.as_ref().map_or(1, |op| op.steps().len());
-            let (transfer, saved): (bool, String) = match operation.as_ref().map(Operation::kind) {
-                Some(Operation::Move(_)) if n > 1 => (true, format!("Se movieron {n} elementos.")),
-                Some(Operation::Move(_)) => (true, "Elemento movido.".into()),
-                Some(Operation::Trash(_)) if n > 1 => (
-                    false,
-                    format!("{n} elementos en la Papelera. Puedes deshacerlo desde Acciones."),
-                ),
-                Some(Operation::Trash(_)) => (
-                    false,
-                    "En la Papelera. Puedes deshacerlo desde Acciones.".into(),
-                ),
-                Some(Operation::Rename(..)) => (false, "Nombre cambiado.".into()),
-                Some(Operation::Undo(t)) if t.count() > 1 => (false, "Cambios deshechos.".into()),
-                Some(Operation::Undo(_)) => (false, "Cambio deshecho.".into()),
-                Some(Operation::CreateText(_)) => (false, "Documento creado.".into()),
-                Some(Operation::CreateFolder(_)) => (false, "Carpeta creada.".into()),
-                _ => (false, "Cambios guardados.".into()),
-            };
-            let deleted = matches!(
-                operation.as_ref().map(Operation::kind),
-                Some(Operation::Trash(_))
-            );
+            let deleted = matches!(operation.kind(), Operation::Trash(_));
             let unknown = if deleted {
                 "Comprueba la Papelera antes de volver a intentarlo."
             } else {
@@ -1412,11 +1406,11 @@ impl Shell {
                     stop: None,
                 })) => {
                     self.s.work.undo = undo;
-                    if transfer {
+                    if matches!(operation.kind(), Operation::Move(_)) {
                         self.s.work.transfer = None;
                     }
                     self.s.files.end_selection();
-                    self.tell(&saved);
+                    self.tell(&saved(&operation));
                     self.read_folder(Some((beside.unwrap_or(name), 0)));
                 }
                 Some(Ok(Change {
@@ -1424,17 +1418,14 @@ impl Shell {
                     undo,
                     stop: Some(stop),
                 })) => {
-                    if let Some(op) = &operation {
-                        self.s.keep_partial(op, undo, stop.done);
-                    }
+                    self.s.keep_partial(&operation, undo, stop.done);
                     self.tell(&stop.notice);
                     self.read_folder((!name.is_empty()).then_some((name, 0)));
                 }
                 other => {
                     // Some of a batch undoing may be back already: its
                     // receipt would fail at the first of those for good.
-                    if other.is_none()
-                        && matches!(&operation, Some(Operation::Undo(t)) if t.count() > 1)
+                    if other.is_none() && matches!(&operation, Operation::Undo(t) if t.count() > 1)
                     {
                         self.s.work.undo = None;
                     }
@@ -1541,16 +1532,24 @@ impl Shell {
 
     fn report_stopped(&mut self) -> bool {
         // Not Job::poll: hiding ended its session, and it may still be at work.
-        let result = match self.stopped.as_ref().map(|job| job.receiver.try_recv()) {
+        let result = match self
+            .stopped
+            .as_ref()
+            .map(|(_, job)| job.receiver.try_recv())
+        {
             None | Some(Err(mpsc::TryRecvError::Empty)) => return false,
-            Some(result) => result,
+            Some(result) => result.unwrap_or(Err(UNCHECKED)),
         };
-        self.stopped = None;
-        if let Ok(Ok(Change { undo, stop, .. })) = result {
-            self.s.work.undo = undo;
-            if let Some(stop) = stop {
-                self.tell(&stop.notice);
+        let Some((operation, _)) = self.stopped.take() else {
+            return false;
+        };
+        match result {
+            Ok(Change { undo, stop, .. }) => {
+                let done = stop.as_ref().map_or(1, |stop| stop.done);
+                self.s.keep_partial(&operation, undo, done);
+                self.tell(&stop.map_or_else(|| saved(&operation), |stop| stop.notice));
             }
+            Err(why) => self.tell(why),
         }
         true
     }
@@ -2141,10 +2140,12 @@ impl Shell {
                 let beat = Arc::new(AtomicU64::new(now()));
                 let moved = Arc::clone(&beat);
                 let progress = CopyProgress::ticking(move || moved.store(now(), Ordering::Release));
+                let wanted = operation.clone();
                 self.change =
                     Job::start_beating(self.hwnd, self.session, limit, Some(beat), move |permit| {
-                        location.change_with_progress(operation, permit, &progress)
-                    });
+                        location.change_with_progress(wanted, permit, &progress)
+                    })
+                    .map(|job| (operation, job));
                 self.s.work.busy = self.change.is_some();
                 if !self.s.work.busy {
                     self.tell("No se pudo iniciar la operación.")
@@ -3151,7 +3152,7 @@ impl Shell {
             return true;
         }
         let (command, selection) = match (control, shift, v) {
-            (true, _, VK_TAB) => {
+            (true, _, VK_TAB) | (true, false, VK_W) => {
                 if !self.permitted() {
                     return true;
                 }
@@ -3703,6 +3704,7 @@ fn save_preferences(p: &Preferences) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use legion_panel::files::Stop;
     #[test]
     fn standalone_dock_collects_start_after_the_overlay_closes() {
         let mut shell = Shell::new(std::ptr::null_mut(), false);
@@ -3931,22 +3933,45 @@ mod tests {
 
     #[test]
     fn a_batch_still_at_work_when_the_panel_reopens_is_told_later() {
-        let mut shell = Shell::new(std::ptr::null_mut(), false);
-        let (sender, receiver) = mpsc::channel();
-        shell.stopped = Some(Job {
-            receiver,
-            cancel: Arc::default(),
-            // Hiding ended its session.
-            deadline: Deadline {
-                session: SESSION.id().wrapping_sub(1),
-                started: 0,
-            },
-            limit: Some(Deadline::TIMEOUT_MS),
-            beat: None,
-        });
-        assert!(!shell.report_stopped() && shell.stopped.is_some());
-        sender.send(Err("")).unwrap();
-        assert!(shell.report_stopped() && shell.stopped.is_none());
+        let two = || Operation::batch(vec![Operation::Move(any_item()); 2]).unwrap();
+        // How it ended, what is said and whether it can still be pasted.
+        let end = |done: usize| {
+            let notice = format!("{done} de 2");
+            let stop = (done < 2).then_some(Stop { done, notice });
+            let (name, undo) = (String::new(), None);
+            Ok(Change { name, undo, stop })
+        };
+        for (result, said, left) in [
+            (end(2), "Se movieron 2 elementos.", false),
+            (end(1), "1 de 2", false),
+            (end(0), "0 de 2", true),
+            (Err("No cabe."), "No cabe.", true),
+        ] {
+            let mut shell = Shell::new(std::ptr::null_mut(), false);
+            let (sender, receiver) = mpsc::channel();
+            let job = Job {
+                receiver,
+                cancel: Arc::default(),
+                // Hiding ends its session.
+                deadline: Deadline {
+                    session: SESSION.id().wrapping_sub(1),
+                    started: 0,
+                },
+                limit: Some(Deadline::TIMEOUT_MS),
+                beat: None,
+            };
+            let cancel = Arc::clone(&job.cancel);
+            shell.s.work.transfer = Some(two());
+            shell.change = Some((two(), job));
+            shell.hide();
+            assert!(cancel.load(Ordering::Acquire) && shell.change.is_none());
+            assert!(!shell.report_stopped() && shell.stopped.is_some());
+            sender.send(result).unwrap();
+            assert!(shell.report_stopped() && shell.stopped.is_none());
+            assert_eq!(shell.s.notice, said);
+            assert_eq!(shell.s.work.transfer.is_some(), left, "{said}");
+            assert!(!shell.report_stopped());
+        }
     }
 
     #[test]
