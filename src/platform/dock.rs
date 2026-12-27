@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::Shell::{
     SHQueryUserNotificationState, SetWindowSubclass,
 };
 
-const TIMER: usize = 35;
+pub(super) const TIMER: usize = 35;
 const MOTION: usize = 36;
 const BAR_MESSAGE: u32 = WM_APP + 36;
 pub(super) const INVOKE: u32 = WM_APP + 37;
@@ -483,6 +483,7 @@ impl Dock {
     }
 
     fn refresh(&mut self, pins_changed: bool) {
+        cover::WAKE.set(self.hwnd);
         // A strip in motion is still in the starting coordinate system.
         // Negotiate space once when the transition settles, never per frame.
         if self

@@ -1,11 +1,28 @@
 //! Keeps the Windows taskbar out of sight behind the landscape of Home. No
 //! setting changes: the window goes with its process, and the taskbar is there.
-use super::win::*;
+use super::{dock::TIMER, win::*};
 use legion_panel::{
     home::{self, Theme},
     layout::Rect,
     ui::Palette,
 };
+use std::cell::Cell;
+use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+
+thread_local! {
+    /// The strip whose timer looks at everything again. Asked once each time.
+    pub(super) static WAKE: Cell<HWND> = const { Cell::new(null_mut()) };
+}
+
+/// Explorer moved its taskbar up or down. Waiting for the next tick would let
+/// it be seen for almost half a second.
+unsafe extern "system" fn moved(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    let strip = WAKE.replace(null_mut());
+    if !strip.is_null() {
+        // SAFETY: posting to a window that is gone only fails.
+        unsafe { PostMessageW(strip, WM_TIMER, TIMER, 0) };
+    }
+}
 
 /// The main taskbar and how tall it is, if it takes the whole foot of `screen`.
 /// Hidden, floating or on another edge it is left alone.
@@ -44,6 +61,8 @@ pub(super) struct Look {
 pub(super) struct Cover {
     hwnd: HWND,
     shown: Option<Look>,
+    /// Listens to the thread of the taskbar.
+    hook: Option<(HWINEVENTHOOK, u32)>,
 }
 
 impl Cover {
@@ -52,20 +71,60 @@ impl Cover {
         if self.hwnd.is_null() {
             self.hwnd = super::dock::surface(null());
         }
-        let new = self.shown != Some(look);
-        if new && !self.paint(&look) {
+        self.listen(tray);
+        let first = self.shown.is_none();
+        if self.shown != Some(look) && !self.paint(&look) {
             return self.hide();
         }
-        if new || self.below(tray) {
+        self.shown = Some(look);
+        let place = if first {
+            Some(HWND_TOPMOST)
+        } else {
+            self.behind(tray)
+        };
+        if let Some(after) = place {
             let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
             // SAFETY: both windows belong to this thread. The strip goes
             // first so that it is never seen behind the cover.
             unsafe {
-                SetWindowPos(strip, HWND_TOPMOST, 0, 0, 0, 0, flags);
+                if after != strip {
+                    SetWindowPos(strip, after, 0, 0, 0, 0, flags);
+                }
                 SetWindowPos(self.hwnd, strip, 0, 0, 0, 0, flags | SWP_SHOWWINDOW);
             }
         }
-        self.shown = Some(look);
+    }
+
+    /// Explorer can restart, and its taskbar is then of another thread.
+    fn listen(&mut self, tray: HWND) {
+        let mut pid = 0;
+        // SAFETY: only asks about a window, which can go at any moment.
+        let thread = unsafe { GetWindowThreadProcessId(tray, &mut pid) };
+        if thread == 0 || self.hook.is_some_and(|(_, old)| old == thread) {
+            return;
+        }
+        self.deafen();
+        let event = EVENT_OBJECT_REORDER;
+        // SAFETY: called on this thread, between messages, until it is removed.
+        let hook = unsafe {
+            SetWinEventHook(
+                event,
+                event,
+                null_mut(),
+                Some(moved),
+                pid,
+                thread,
+                WINEVENT_OUTOFCONTEXT,
+            )
+        };
+        self.hook = (!hook.is_null()).then_some((hook, thread));
+    }
+
+    fn deafen(&mut self) {
+        if let Some((hook, _)) = self.hook.take() {
+            // SAFETY: ours, and removed once from the thread that set it.
+            unsafe { UnhookWinEvent(hook) };
+        }
     }
 
     fn paint(&self, look: &Look) -> bool {
@@ -86,18 +145,34 @@ impl Cover {
         bitmap.present(self.hwnd, area.x, area.y, 255)
     }
 
-    /// Explorer can raise the taskbar again. Anything else that is over the
-    /// strip, such as a menu, has its reasons and stays.
-    fn below(&self, tray: HWND) -> bool {
-        let mut above = self.hwnd;
+    /// Explorer can raise the taskbar again, or the Start button, which can be
+    /// a window of its own. Says what to go behind to be right over them. Only
+    /// that far: a menu that is open over the strip has its reasons and stays.
+    fn behind(&self, tray: HWND) -> Option<HWND> {
+        let place = |w| {
+            let (mut pid, mut r) = (0, RECT::default());
+            // SAFETY: only asks about a window, which can go at any moment.
+            unsafe {
+                GetWindowThreadProcessId(w, &mut pid);
+                GetWindowRect(w, &mut r);
+            }
+            (pid, from_rect(r))
+        };
+        let (explorer, bar) = place(tray);
+        let (mut above, mut after) = (self.hwnd, None);
         // Windows that move meanwhile could make this go round for ever.
         for _ in 0..256 {
             above = unsafe { GetWindow(above, GW_HWNDPREV) };
-            if above.is_null() || above == tray {
+            if above.is_null() {
                 break;
             }
+            let (pid, r) = place(above);
+            let inside = r.w > 0 && r.h > 0 && r.intersect(bar) == r;
+            if pid == explorer && inside && unsafe { IsWindowVisible(above) } != 0 {
+                after = Some(unsafe { GetWindow(above, GW_HWNDPREV) });
+            }
         }
-        above == tray
+        after.map(|w| if w.is_null() { HWND_TOPMOST } else { w })
     }
 
     pub fn hide(&mut self) {
@@ -109,6 +184,7 @@ impl Cover {
 
 impl Drop for Cover {
     fn drop(&mut self) {
+        self.deafen();
         if !self.hwnd.is_null() {
             unsafe { DestroyWindow(self.hwnd) };
         }

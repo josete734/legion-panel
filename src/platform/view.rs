@@ -270,6 +270,12 @@ impl View {
         dwm(self.hwnd, DWMWA_CLOAK, true);
         unsafe {
             ShowWindow(self.hwnd, SW_SHOW);
+            // Being in front of the rest does not put it over the bar of the
+            // desktop, which goes up again each time that it is shown.
+            if GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 {
+                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+            }
             let all = RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN;
             RedrawWindow(self.hwnd, null(), null_mut(), all);
             GdiFlush();
