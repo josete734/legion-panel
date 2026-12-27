@@ -33,13 +33,20 @@ pub(crate) fn apply(
         Command::Read => return Some((level, muted)),
         Command::Step(delta) => {
             let target = level.saturating_add_signed(delta).min(100);
-            if level == target {
+            // As with the volume keys, turning it up brings the sound back.
+            let unmute = muted && delta > 0;
+            if level == target && !unmute {
                 return Some((level, muted));
             }
             if !permitted() {
                 return None;
             }
-            device.set_level(f32::from(target) / 100.0)?;
+            if level != target {
+                device.set_level(f32::from(target) / 100.0)?;
+            }
+            if unmute {
+                device.set_muted(false)?;
+            }
         }
         Command::Toggle => {
             if !permitted() {
@@ -164,7 +171,7 @@ pub fn read() -> Option<(u8, bool)> {
     apply(system::output(), Command::Read, || true)
 }
 
-/// Adjust in percentage points, preserving mute.
+/// Adjust in percentage points. Only turning it up ends a mute.
 #[cfg(windows)]
 pub fn step(delta: i8, permitted: impl FnOnce() -> bool) -> Option<(u8, bool)> {
     apply(system::output(), Command::Step(delta), permitted)
@@ -251,17 +258,21 @@ mod tests {
     }
 
     #[test]
-    fn device_readback_preserves_mute_clamps_steps_and_releases_once() {
+    fn device_readback_clamps_steps_ends_mute_only_upwards_and_releases_once() {
         let fake = Fake::default();
         fake.level.set(0.5);
         fake.muted.set(true);
         let run = |cmd| apply(Some(Handle(&fake)), cmd, || true);
         assert_eq!(run(Command::Read), Some((50, true)));
-        assert_eq!(run(Command::Step(5)), Some((56, true)));
-        assert_eq!(run(Command::Step(i8::MIN)), Some((0, true)));
-        assert_eq!(run(Command::Toggle), Some((0, false)));
+        assert_eq!(run(Command::Step(-5)), Some((46, true)));
+        assert_eq!(run(Command::Step(0)), Some((46, true)));
+        assert_eq!(run(Command::Step(5)), Some((52, false)));
+        assert_eq!(run(Command::Step(i8::MIN)), Some((0, false)));
         assert_eq!(run(Command::Step(i8::MAX)), Some((100, false)));
-        assert_eq!(fake.releases.get(), 5);
+        // Already at the top, there is still a mute to end.
+        assert_eq!(run(Command::Toggle), Some((100, true)));
+        assert_eq!(run(Command::Step(5)), Some((100, false)));
+        assert_eq!(fake.releases.get(), 8);
     }
 
     #[test]
@@ -287,12 +298,14 @@ mod tests {
     #[test]
     fn focus_lost_during_lookup_cannot_change_volume_or_mute() {
         let fake = Fake::default();
-        fake.level.set(0.7);
-        for cmd in [Command::Toggle, Command::Step(5), Command::Step(-5)] {
-            assert_eq!(apply(Some(Handle(&fake)), cmd, || false), None);
-            assert_eq!(fake.level.get(), 0.7);
-            assert!(!fake.muted.get());
+        for muted in [false, true] {
+            fake.level.set(0.7);
+            fake.muted.set(muted);
+            for cmd in [Command::Toggle, Command::Step(5), Command::Step(-5)] {
+                assert_eq!(apply(Some(Handle(&fake)), cmd, || false), None);
+                assert_eq!((fake.level.get(), fake.muted.get()), (0.7, muted));
+            }
         }
-        assert_eq!(fake.releases.get(), 3);
+        assert_eq!(fake.releases.get(), 6);
     }
 }

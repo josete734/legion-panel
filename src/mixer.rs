@@ -414,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn levels_use_fresh_values_preserve_mute_and_keep_rows_in_place() {
+    fn levels_use_fresh_values_and_keep_rows_in_place() {
         let volume = Volume::default();
         volume.level.set(0.98);
         volume.muted.set(true);
@@ -422,14 +422,14 @@ mod tests {
         let row = demo.at(0).unwrap().clone();
         let mut changed =
             change_level(&row, row.clone(), &volume, Change::Step(5), || true).unwrap();
-        assert_eq!((changed.level, changed.muted), (100, true));
+        assert_eq!((changed.level, changed.muted), (100, false));
         assert!(demo.update(&changed));
         assert_eq!(demo.at(1).unwrap().level, 35);
         changed = change_level(&row, changed, &volume, Change::Toggle, || true).unwrap();
-        assert!(!changed.muted);
+        assert!(changed.muted);
         changed.id.instance.push('1');
         assert!(!demo.update(&changed));
-        assert!(demo.at(0).unwrap().muted);
+        assert!(!demo.at(0).unwrap().muted);
     }
 
     #[test]
