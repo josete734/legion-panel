@@ -382,6 +382,16 @@ impl Operation {
         &self.steps()[0]
     }
 
+    /// How long each item may take.
+    pub fn time_limit(&self) -> u64 {
+        use crate::panel::Deadline;
+        // The shell measures a whole folder before recycling or restoring it.
+        match self.kind() {
+            Self::Trash(_) | Self::Undo(_) => Deadline::TRASH_MS,
+            _ => Deadline::TIMEOUT_MS,
+        }
+    }
+
     /// The item of a copy, move or deletion.
     pub(crate) fn item(&self) -> Option<&Item> {
         match self {
@@ -504,22 +514,34 @@ pub struct Stop {
     pub notice: String,
 }
 
+/// What a batch says it did: to one, to several and to none.
+type Verb = [&'static str; 3];
+const COPIED: Verb = ["Se copió", "Se copiaron", "No se copió nada"];
+const MOVED: Verb = ["Se movió", "Se movieron", "No se movió nada"];
+const BINNED: Verb = [
+    "Se envió a la Papelera",
+    "Se enviaron a la Papelera",
+    "No se envió nada a la Papelera",
+];
+const UNDONE: Verb = ["Se deshizo", "Se deshicieron", "No se deshizo nada"];
+
 impl Stop {
     fn new(
-        verb: &str,
+        verb: Verb,
         done: usize,
         total: usize,
         name: String,
         why: &'static str,
         cancelled: bool,
     ) -> Self {
-        let count = format!("{verb} {done} de {total}");
+        let count = format!("{} {done} de {total}", verb[usize::from(done != 1)]);
         let notice = if cancelled {
             let left = if why == INCOMPLETE {
                 " Revisa «Copia incompleta»."
             } else {
                 ""
             };
+            let count = if done == 0 { verb[2] } else { &count };
             format!("Cancelado. {count}.{left}")
         } else if done == 0 {
             format!("«{}»: {why}", short(&name))
@@ -664,14 +686,7 @@ impl Undo {
                     return Ok(Change {
                         name,
                         undo: Change::receipt(left),
-                        stop: Some(Stop::new(
-                            "Se deshicieron",
-                            done,
-                            total,
-                            failed,
-                            why,
-                            cancelled,
-                        )),
+                        stop: Some(Stop::new(UNDONE, done, total, failed, why, cancelled)),
                     });
                 }
             }
@@ -1288,9 +1303,9 @@ impl Location {
     ) -> Change {
         let total = steps.len();
         let verb = match steps[0] {
-            Operation::Copy(_) => "Se copiaron",
-            Operation::Move(_) => "Se movieron",
-            _ => "A la Papelera fueron",
+            Operation::Copy(_) => COPIED,
+            Operation::Move(_) => MOVED,
+            _ => BINNED,
         };
         let stopped = |step: &Operation, done: usize, why, tickets| {
             let name = step.item().map(Item::label).unwrap_or_default();
@@ -3275,6 +3290,54 @@ mod tests {
     }
 
     #[test]
+    fn after_a_batch_stops_halfway_what_was_done_is_offered_back() {
+        use crate::{panel::Page, tasks::Command, ui::State};
+        for kind in [Operation::Move, Operation::Trash] {
+            let (_dir, b, dest) = marked(3);
+            let op = batch(&b, kind);
+            let trash = matches!(op.kind(), Operation::Trash(_));
+            let at = if trash { b.location.clone() } else { dest };
+            let change = at.change(op.clone(), &|| true).unwrap();
+            let mut s = State::default();
+            s.nav.push(Page::Files);
+            s.files = b;
+            s.files.location = at;
+            // A move is pasted after choosing has ended; a deletion is not.
+            if !trash {
+                s.files.end_selection();
+                s.work.transfer = Some(op.clone());
+            }
+            s.keep_partial(&op, change.undo, 2);
+            assert!(!s.files.selecting() && s.work.transfer.is_none());
+            let menu = s.file_actions(None).unwrap();
+            assert!(menu.entries.contains(&Command::Undo), "{:?}", menu.entries);
+        }
+    }
+
+    #[test]
+    fn undoing_gets_as_long_per_item_as_recycling() {
+        use crate::panel::Deadline;
+        let (_dir, b, dest) = marked(2);
+        let op = batch(&b, Operation::Move);
+        assert_eq!(op.time_limit(), Deadline::TIMEOUT_MS);
+        assert_eq!(batch(&b, Operation::Trash).time_limit(), Deadline::TRASH_MS);
+        let ticket = dest.change(op, &|| true).unwrap().undo.unwrap();
+        assert_eq!(Operation::Undo(ticket).time_limit(), Deadline::TRASH_MS);
+    }
+
+    #[test]
+    fn a_stopped_batch_agrees_in_number() {
+        let say =
+            |done, why, cancelled| Stop::new(MOVED, done, 4, "1".into(), why, cancelled).notice;
+        assert_eq!(
+            say(1, CONFLICT, false),
+            format!("Se movió 1 de 4. «1»: {CONFLICT}")
+        );
+        assert_eq!(say(0, CANCELLED, true), "Cancelado. No se movió nada.");
+        assert_eq!(say(1, CANCELLED, true), "Cancelado. Se movió 1 de 4.");
+    }
+
+    #[test]
     fn a_batch_is_undone_from_the_last_and_stops_where_it_cannot() {
         for kind in [Operation::Move, Operation::Trash] {
             let (dir, b, dest) = marked(3);
@@ -3290,10 +3353,7 @@ mod tests {
             let half = at.change(Operation::Undo(ticket), &|| true).unwrap();
             let stop = half.stop.unwrap();
             assert_eq!(stop.done, 1);
-            assert_eq!(
-                stop.notice,
-                format!("Se deshicieron 1 de 3. «1»: {CONFLICT}")
-            );
+            assert_eq!(stop.notice, format!("Se deshizo 1 de 3. «1»: {CONFLICT}"));
             assert_eq!(names(&dir.0.join("A")), ["1", "2"]);
             let left = half.undo.unwrap();
             assert_eq!(left.count(), 2);

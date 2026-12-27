@@ -1406,18 +1406,20 @@ impl Shell {
                     undo,
                     stop: Some(stop),
                 })) => {
-                    // With nothing done, what could be undone or pasted stays.
-                    if stop.done > 0 {
-                        self.s.work.undo = undo;
-                        if transfer && let Some(op) = &operation {
-                            self.s.work.transfer =
-                                Operation::batch(op.steps()[stop.done..].to_vec());
-                        }
+                    if let Some(op) = &operation {
+                        self.s.keep_partial(op, undo, stop.done);
                     }
                     self.tell(&stop.notice);
                     self.read_folder((!name.is_empty()).then_some((name, 0)));
                 }
                 other => {
+                    // Some of a batch undoing may be back already: its
+                    // receipt would fail at the first of those for good.
+                    if other.is_none()
+                        && matches!(&operation, Some(Operation::Undo(t)) if t.count() > 1)
+                    {
+                        self.s.work.undo = None;
+                    }
                     self.tell(other.and_then(Result::err).unwrap_or(unknown));
                     self.read_folder(None);
                 }
@@ -1515,11 +1517,13 @@ impl Shell {
     }
 
     fn report_stopped(&mut self) -> bool {
-        let Some(result) = self.stopped.as_ref().and_then(Job::poll) else {
-            return false;
+        // Not Job::poll: hiding ended its session, and it may still be at work.
+        let result = match self.stopped.as_ref().map(|job| job.receiver.try_recv()) {
+            None | Some(Err(mpsc::TryRecvError::Empty)) => return false,
+            Some(result) => result,
         };
         self.stopped = None;
-        if let Some(Ok(Change { undo, stop, .. })) = result {
+        if let Ok(Ok(Change { undo, stop, .. })) = result {
             self.s.work.undo = undo;
             if let Some(stop) = stop {
                 self.tell(&stop.notice);
@@ -2109,12 +2113,7 @@ impl Shell {
                     return self.start_copy(operation, item);
                 }
                 let location = self.s.files.location.clone();
-                // The shell measures a whole folder before recycling it.
-                let limit = if matches!(operation.kind(), Operation::Trash(_)) {
-                    Deadline::TRASH_MS
-                } else {
-                    Deadline::TIMEOUT_MS
-                };
+                let limit = operation.time_limit();
                 // Each item of a batch gets that long, not all of them together.
                 let beat = Arc::new(AtomicU64::new(now()));
                 let moved = Arc::clone(&beat);
@@ -3824,6 +3823,26 @@ mod tests {
         shell.hide();
         shell.files(Some(0));
         assert_eq!(shell.s.files.title(), "Descargas");
+    }
+
+    #[test]
+    fn a_batch_still_at_work_when_the_panel_reopens_is_told_later() {
+        let mut shell = Shell::new(std::ptr::null_mut(), false);
+        let (sender, receiver) = mpsc::channel();
+        shell.stopped = Some(Job {
+            receiver,
+            cancel: Arc::default(),
+            // Hiding ended its session.
+            deadline: Deadline {
+                session: SESSION.id().wrapping_sub(1),
+                started: 0,
+            },
+            limit: Some(Deadline::TIMEOUT_MS),
+            beat: None,
+        });
+        assert!(!shell.report_stopped() && shell.stopped.is_some());
+        sender.send(Err("")).unwrap();
+        assert!(shell.report_stopped() && shell.stopped.is_none());
     }
 
     #[test]

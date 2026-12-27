@@ -392,6 +392,25 @@ impl State {
             .map_or([None; 2], |at| self.files.preview_neighbours(at))
     }
 
+    /// A batch that stopped after `done` items. What was done can be undone,
+    /// so neither the selection nor the rest of a move hides that.
+    pub fn keep_partial(
+        &mut self,
+        operation: &crate::files::Operation,
+        undo: Option<Box<crate::files::Undo>>,
+        done: usize,
+    ) {
+        // With nothing done, what could be undone or pasted stays.
+        if done == 0 {
+            return;
+        }
+        self.files.end_selection();
+        self.work.undo = undo;
+        if matches!(operation.kind(), crate::files::Operation::Move(_)) {
+            self.work.transfer = None;
+        }
+    }
+
     pub fn file_actions(&self, index: Option<usize>) -> Option<crate::tasks::Menu> {
         if self.nav.page() != Page::Files || self.work.busy || self.typing {
             return None;
@@ -400,10 +419,8 @@ impl State {
         if self.paste_here().is_none() {
             menu.entries.retain(|entry| *entry != Task::Paste);
         }
-        if self.files.selecting() {
-            return Some(menu);
-        }
-        if self.work.transfer.is_none()
+        if !self.files.selecting()
+            && self.work.transfer.is_none()
             && self
                 .work
                 .undo
@@ -1801,7 +1818,8 @@ impl<'a> Pen<'a> {
                 format!("«{}»", files.query)
             };
             let count = crate::tasks::selection_title(files.mark_count());
-            self.header(s, &count, &note, &[actions, find])
+            let note = copying.as_deref().unwrap_or(&note);
+            self.header(s, &count, note, &[actions, find])
         } else if !files.query.is_empty() {
             let extras = [(EXTRA, icons::X, "Borrar la búsqueda"), find];
             self.header(
@@ -6006,6 +6024,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn choosing_keeps_a_running_copy_in_sight_and_names_the_folder() {
+        use crate::tasks::{Command, Menu};
+        let mut s = choosing();
+        s.copy = documents_with_a_copy().copy;
+        let menu = s.file_actions(None).unwrap();
+        assert_eq!(menu.entries[0], Command::CopyStatus);
+        let f = frame(&s, 1280, 800);
+        check(&f, "selecting while copying");
+        s.files.end_selection();
+        assert!(s.files.select());
+        let empty = Menu::files(&s.files, None, false).unwrap();
+        assert_eq!(empty.title, s.files.title());
+    }
+
+    #[test]
     fn a_batch_is_pasted_elsewhere_but_never_into_one_of_its_folders() {
         use crate::{files::Listing, files::Operation};
         let mut s = choosing();
@@ -6033,6 +6066,7 @@ pub(crate) mod tests {
         for notice in [
             "Se copiaron 12 de 2048. «Itinerario de dicie…sto.pdf»: Copia sin terminar. Revisa «Copia incompleta» en el destino.",
             "Cancelado. Se copiaron 1999 de 2048. Revisa «Copia incompleta».",
+            "Se enviaron a la Papelera 1999 de 2048. «Itinerario de dicie…sto.pdf»: El elemento cambió. Actualiza la carpeta.",
         ] {
             let lines = wrap(Semi, 0.27 * l.unit as f32, notice, max, 2);
             assert!(!lines.last().unwrap().ends_with('…'), "{lines:?}");

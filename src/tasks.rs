@@ -155,7 +155,11 @@ impl Menu {
             entries.extend([SelectAll, EndSelection]);
             let names: Vec<_> = items.iter().map(Item::label).collect();
             return Some(Self {
-                title: crate::files::summary(&names),
+                title: if names.is_empty() {
+                    b.title()
+                } else {
+                    crate::files::summary(&names)
+                },
                 note: selection_title(items.len()),
                 target: Target::Marked(items),
                 entries,
