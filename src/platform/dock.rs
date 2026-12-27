@@ -952,10 +952,10 @@ impl Drop for Dock {
 }
 
 /// The bar goes to the screen in use. The one of a desktop stays with Home, on
-/// the main one, whatever there is on the others.
+/// the main one, whatever there is on the others. None if a window covers it.
 fn available(reserved: bool, home: bool) -> Option<(Rect, Rect)> {
     unsafe {
-        let front = GetForegroundWindow();
+        let mut front = GetForegroundWindow();
         let used = MonitorFromWindow(front, MONITOR_DEFAULTTOPRIMARY);
         let main = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
         let elsewhere = home && used != main;
@@ -971,6 +971,14 @@ fn available(reserved: bool, home: bool) -> Option<(Rect, Rect)> {
         {
             return None;
         }
+        if elsewhere {
+            // A game keeps this screen while the focus is on another one.
+            let middle = POINT {
+                x: (area.left + area.right) / 2,
+                y: (area.top + area.bottom) / 2,
+            };
+            front = GetAncestor(WindowFromPoint(middle), GA_ROOT);
+        }
         let mut bounds = RECT::default();
         let mut class = [0u16; 64];
         let n = GetClassNameW(front, class.as_mut_ptr(), class.len() as i32);
@@ -982,7 +990,9 @@ fn available(reserved: bool, home: bool) -> Option<(Rect, Rect)> {
         {
             return None;
         }
-        if !matches!(name.as_str(), "Progman" | "WorkerW" | "LegionPanel.Home.v1") {
+        if !front.is_null()
+            && !matches!(name.as_str(), "Progman" | "WorkerW" | "LegionPanel.Home.v1")
+        {
             // The invisible resize border on maximized windows can extend
             // beyond the work area. Prefer the actual frame seen by the user.
             let framed = DwmGetWindowAttribute(
