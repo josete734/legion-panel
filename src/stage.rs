@@ -9,15 +9,20 @@ use crate::{
 use std::rc::Rc;
 
 /// All the islands share one spring: the gaps between them never change.
-const MOVE: (f32, f32) = (21., 0.87);
-const FOCUS: (f32, f32) = (32., 0.90);
-/// The old content leaves before the new one is readable.
-const LEAVE: f64 = 0.065;
-const ENTER: (f64, f64) = (0.032, 0.135);
-const DUSK: f64 = 0.15;
+const MOVE: (f32, f32) = (28., 0.92);
+const FOCUS: (f32, f32) = (38., 0.93);
+/// Short overlap so that flipping pages never flashes an empty sheet.
+const LEAVE: f64 = 0.100;
+const ENTER: (f64, f64) = (0.012, 0.144);
+const DUSK: f64 = 0.14;
 const RELEASE: f64 = 0.11;
 /// How far from its control goes the ring on a coloured card, in units.
 pub(crate) const OUTSIDE: f32 = 0.11;
+
+fn smooth(t: f64) -> f64 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
 
 #[derive(Clone, Copy)]
 struct Spring {
@@ -99,6 +104,7 @@ struct Face {
     /// Open cards hang from their top edge, closed pills sit on the bottom one.
     hangs: bool,
 }
+
 impl Face {
     fn origin(&self, s: Shape) -> (i32, i32) {
         let x = s.x + (s.w - self.image.w as f32) / 2.;
@@ -111,13 +117,23 @@ impl Face {
     }
 }
 
+/// Retain at most one departing face. Its weight and position start at the
+/// last sample, including when a second page turn interrupts the first.
+struct Outgoing {
+    face: Face,
+    weight: u32,
+    x: i32,
+}
+
 struct Piece {
     key: Key,
     body: Spring,
     home: Shape,
     fill: (u32, u32),
     face: Face,
-    before: Option<Face>,
+    before: Option<Outgoing>,
+    /// Horizontal travel in pixels for a page turn within one open island.
+    slide: f32,
     changed: f64,
     scene: Scene,
     wave: Option<(Rect, u32, bool)>,
@@ -136,8 +152,29 @@ impl Piece {
     /// Opacity of the old and the new content.
     fn fade(&self, now: f64) -> (u32, u32) {
         let t = now - self.changed;
-        let part = |v: f64| (v.clamp(0., 1.) * 256.) as u32;
-        (part(1. - t / LEAVE), part((t - ENTER.0) / ENTER.1))
+        let weight = self.before.as_ref().map_or(0, |f| f.weight);
+        let old = weight as f64 * (1. - smooth(t / LEAVE));
+        let new = 256. * smooth((t - ENTER.0) / ENTER.1);
+        (old.round() as u32, new.round() as u32)
+    }
+
+    /// Images move by whole pixels so letters remain sharp. The body keeps
+    /// its spring across navigation, the content moves only on page changes.
+    fn offsets(&self, now: f64) -> (i32, i32) {
+        let t = now - self.changed;
+        let enter = ((t - ENTER.0) / ENTER.1).clamp(0., 1.) as f32;
+        let leave = smooth(t / LEAVE) as f32;
+        let old = self.before.as_ref().map_or(0, |f| f.x);
+        let dx = self.slide * (1. - enter).powi(2);
+        (
+            old - (0.48 * self.slide * leave).round() as i32,
+            dx.round() as i32,
+        )
+    }
+
+    fn origin(&self, s: Shape, now: f64) -> (i32, i32) {
+        let (x, y) = self.face.origin(s);
+        (x + self.offsets(now).1, y)
     }
 }
 
@@ -151,7 +188,7 @@ struct Ring {
 /// What was last put on the surface, to redraw only what is different.
 #[derive(Clone, Copy, PartialEq)]
 enum Look {
-    Body(Shape, u32, [(usize, u32); 2]),
+    Body(Shape, u32, [(usize, u32, i32); 2]),
     Wave(Rect, u32, u32),
     Ring(Shape, u32, u32),
     Press(Shape, u32),
@@ -274,11 +311,29 @@ impl Stage {
             if let Some(p) = self.pieces.iter_mut().find(|p| p.key == i.key) {
                 p.body.aim(to, now);
                 if p.scene != i.scene {
-                    let (_, seen) = p.fade(now);
+                    let (old, seen) = p.fade(now);
+                    let (left, current) = p.offsets(now);
                     p.fill.0 = mix(p.fill.0, p.fill.1, seen);
-                    // Something still faint is not worth a farewell.
-                    let old = std::mem::replace(&mut p.face, face);
-                    p.before = (seen > 128).then_some(old);
+                    let last = std::mem::replace(&mut p.face, face);
+                    p.before = if old > seen {
+                        p.before.take().map(|f| Outgoing {
+                            face: f.face,
+                            weight: old,
+                            x: left,
+                        })
+                    } else {
+                        (seen > 0).then_some(Outgoing {
+                            face: last,
+                            weight: seen,
+                            x: current,
+                        })
+                    };
+                    p.slide = if p.scene.2 && i.scene.2 {
+                        let forward = if i.scene > p.scene { 1. } else { -1. };
+                        forward * self.unit * 0.42
+                    } else {
+                        0.
+                    };
                     p.changed = now;
                 } else if *p.face.image != *i.face {
                     p.face = face;
@@ -302,6 +357,7 @@ impl Stage {
                     ),
                     face,
                     before: None,
+                    slide: 0.,
                     changed: if visible { f64::NEG_INFINITY } else { now },
                     scene: i.scene,
                     wave: i.wave,
@@ -352,14 +408,62 @@ impl Stage {
         (self.pressed, self.outlined) = (pressed, outlined);
     }
 
+    /// Hit boxes and their highlights travel with the same pixels as the text.
+    /// A target is inert until its face is readable and most of the target is
+    /// inside the growing card. This matters when search leaves the keyboard.
+    pub fn control_area(&self, target: Rect, now: f64) -> Rect {
+        let Some(p) = self.pieces.iter().find(|p| {
+            !p.leaving
+                && p.key != Key::Toast
+                && shape(p.body.to).snapped().intersect(target) == target
+        }) else {
+            return Rect::default();
+        };
+        let (old, new) = p.fade(now);
+        if new < 120 || old > new {
+            return Rect::default();
+        }
+        let body = shape(p.body.state(now).0);
+        let (x, y) = p.origin(body, now);
+        let end = shape(p.body.to).snapped();
+        let moved = Rect::new(
+            x + target.x - end.x,
+            y + target.y - end.y,
+            target.w,
+            target.h,
+        );
+        let area = moved.intersect(body.snapped());
+        if area.w * 3 < target.w * 2 || area.h * 3 < target.h * 2 {
+            return Rect::default();
+        }
+        area
+    }
+
+    /// A tap on an arriving or departing card is not a tap on the desktop.
+    pub fn outside(&self, x: i32, y: i32, now: f64) -> bool {
+        let slack = self.unit as i32 / 5;
+        let finger = Rect::new(x - slack, y - slack, 2 * slack, 2 * slack);
+        self.pieces
+            .iter()
+            .all(|p| shape(p.body.state(now).0).bounds().intersect(finger).w == 0)
+    }
+
+    fn highlight(&self, s: Shape, now: f64) -> Option<Shape> {
+        let area = self.control_area(s.snapped(), now);
+        (area.w > 0).then(|| Shape::of(area, s.r))
+    }
+
     fn touch(&self, now: f64) -> Option<(Shape, u32)> {
         if let Some(s) = self.pressed {
-            return Some((s, 46));
+            return Some((self.highlight(s, now)?, 46));
         }
         let (s, at) = self.released?;
         let fraction = (1. - (now - at) / RELEASE).clamp(0., 1.);
         let alpha = (46. * fraction * fraction).round() as u32;
-        (alpha > 0).then_some((s, alpha))
+        if alpha == 0 {
+            return None;
+        }
+        Some((self.highlight(s, now)?, alpha))
     }
 
     /// Repaints everything next time, for a different ground.
@@ -378,8 +482,28 @@ impl Stage {
                 .any(|p| p.leaving || !p.body.state(now).2 || now - p.changed < ENTER.0 + ENTER.1)
     }
 
+    /// DWM thumbnails can fade in once the card has landed. Repeated focus
+    /// moves, press feedback or a departing toast must not delay them.
+    pub fn card_ready(&self, now: f64) -> bool {
+        self.pieces.iter().any(|p| {
+            p.scene.2 && !p.leaving && p.body.state(now).2 && now - p.changed >= ENTER.0 + ENTER.1
+        })
+    }
+
     pub fn calm(&self) -> bool {
         self.calm
+    }
+
+    /// Settings can change while a scene is in flight. Enabling motion again
+    /// animates the next interaction, never the end of the interrupted one.
+    pub fn set_calm(&mut self, calm: bool) {
+        if self.calm != calm {
+            self.calm = calm;
+            self.born = f64::NEG_INFINITY;
+            self.released = None;
+            self.settle();
+            self.refresh();
+        }
     }
 
     /// Whether there are bars following the music.
@@ -398,11 +522,7 @@ impl Stage {
         self.pieces.sort_by_key(Piece::layer);
         let full = Rect::new(0, 0, self.size.0, self.size.1);
         let looks = self.looks(now);
-        let dusk = if self.calm {
-            1.
-        } else {
-            ((now - self.born) / DUSK).clamp(0., 1.) as f32
-        };
+        let dusk = smooth((now - self.born) / DUSK) as f32;
         let regions = if std::mem::take(&mut self.fresh) || dusk < 1. {
             // One more after the last step of the fade.
             self.fresh = dusk < 1.;
@@ -432,7 +552,7 @@ impl Stage {
                     ((alpha * 3) << 24) | self.palette.text & 0xff_ffff,
                 );
             }
-            if let Some(s) = self.outlined {
+            if let Some(s) = self.outlined.and_then(|s| self.highlight(s, now)) {
                 c.stroke(self.rim(s), (self.unit * 0.04).max(2.), self.palette.blue);
             }
         }
@@ -453,11 +573,19 @@ impl Stage {
             let s = shape(p.body.state(now).0);
             let (old, new) = p.fade(now);
             let left = p.before.as_ref().filter(|_| old > 0);
-            let faces = [(left.map_or(0, |f| f.id), old), (p.face.id, new)];
+            let (dx, x) = p.offsets(now);
+            let faces = [
+                (
+                    left.map_or(0, |f| f.face.id),
+                    old,
+                    if left.is_some() { dx } else { 0 },
+                ),
+                (p.face.id, new, x),
+            ];
             let fill = mix(p.fill.0, p.fill.1, new);
             out.push((Look::Body(s, fill, faces), s.grown(self.halo()).bounds()));
             if let Some((area, color, _)) = p.wave {
-                let (x, y) = p.face.origin(s);
+                let (x, y) = p.origin(s, now);
                 let at = Rect::new(area.x + x, area.y + y, area.w, area.h);
                 out.push((Look::Wave(at, self.beat(p, now), color), at));
             }
@@ -472,6 +600,7 @@ impl Stage {
         );
         out.extend(
             self.outlined
+                .and_then(|s| self.highlight(s, now))
                 .map(|s| (Look::Outline(s), self.rim(s).bounds())),
         );
         out
@@ -479,7 +608,7 @@ impl Stage {
 
     fn beat(&self, p: &Piece, now: f64) -> u32 {
         match p.wave {
-            Some((_, _, true)) if !self.calm => (now * 30.) as u32 | 1,
+            Some((_, _, true)) if !self.calm => ((now * 48.) as u32).saturating_add(1),
             Some((_, _, true)) => 7,
             _ => 0,
         }
@@ -487,7 +616,7 @@ impl Stage {
 
     fn ring(&self, p: &Piece, s: Shape, now: f64) -> Option<(Shape, u32)> {
         let f = self.focus.as_ref().filter(|f| f.key == p.key)?;
-        let (x, y) = p.face.origin(s);
+        let (x, y) = p.origin(s, now);
         let ring = shape(f.at.state(now).0).moved(x as f32, y as f32);
         // Round controls on a colour get their ring outside, clear of the edge.
         let out = if f.color == self.palette.island {
@@ -547,11 +676,18 @@ impl Stage {
             c.shadow(s, self.halo(), 0.34);
         }
         c.fill(s, mix(p.fill.0, p.fill.1, new));
-        if let Some(face) = p.before.as_ref().filter(|_| old > 0) {
-            let (x, y) = face.origin(s);
-            c.paste(&face.image, x, y, s, old, face.base);
+        if let Some(before) = p.before.as_ref().filter(|_| old > 0) {
+            let (x, y) = before.face.origin(s);
+            c.paste(
+                &before.face.image,
+                x + p.offsets(now).0,
+                y,
+                s,
+                old,
+                before.face.base,
+            );
         }
-        let (x, y) = p.face.origin(s);
+        let (x, y) = p.origin(s, now);
         c.paste(&p.face.image, x, y, s, new, p.face.base);
         let hair = (self.unit / 90.).max(1.).round();
         if pal.high {
@@ -561,12 +697,15 @@ impl Stage {
         }
         if let Some((area, color, _)) = p.wave {
             let at = Rect::new(area.x + x, area.y + y, area.w, area.h);
+            let prior = c.clip;
+            c.within(prior.intersect(s.bounds()));
             bars(
                 c,
                 at,
                 self.beat(p, now),
                 color & 0xff_ffff | (new * 255 / 256) << 24,
             );
+            c.within(prior);
         }
         if let Some((ring, alpha)) = self.ring(p, s, now) {
             let color = self.focus.as_ref().map_or(0, |f| f.color) & 0xff_ffff;
@@ -595,7 +734,7 @@ fn bars(c: &mut Canvas, area: Rect, step: u32, color: u32) {
     let w = (pitch * 0.46).max(1.);
     let middle = area.y as f32 + area.h as f32 / 2.;
     for i in 0..5 {
-        let (t, n) = (step as f32 * 0.2, i as f32);
+        let (t, n) = (step as f32 * 0.125, i as f32);
         let swing = (t * (1. + 0.31 * n) + 1.9 * n).sin() * 0.6 + (t * 0.63 + 2.7 * n).sin() * 0.4;
         let tall = if step == 0 {
             [0.3, 0.55, 0.42, 0.6, 0.3][i]
@@ -797,6 +936,98 @@ mod tests {
             stage.aim(&ui::frame(&state(Page::Windows, 4), 1280, 800), 1.15);
             assert!(stage.touch(1.15).is_none());
         }
+    }
+
+    #[test]
+    fn pencil_and_press_follow_the_sheet_as_the_keyboard_closes() {
+        let mut s = state(Page::Library, 4);
+        for (w, h) in [(1280, 800), (2560, 1600), (1600, 2560)] {
+            s.write(true);
+            let mut stage = Stage::new(0., false);
+            stage.aim(&ui::frame(&s, w, h), 0.);
+            s.write(false);
+            let frame = ui::frame(&s, w, h);
+            let pencil = frame.target(ui::EXTRA).unwrap();
+            let area = pencil.area;
+            stage.aim(&frame, 1.);
+            stage.mark(Some(Shape::of(area, pencil.radius)), None, 1.);
+            let first = stage.control_area(area, 1.);
+            assert!(first.y < area.y && first.w == area.w);
+            for tick in 0..65 {
+                let t = 1. + f64::from(tick) / 144.;
+                let hit = stage.control_area(area, t);
+                let card = stage.pieces.iter().find(|p| p.scene.2).unwrap();
+                let body = shape(card.body.state(t).0);
+                let header_y = area.y - frame.islands[0].shape.snapped().y;
+                assert_eq!(hit.y, body.y.round() as i32 + header_y);
+                assert_eq!(hit, stage.touch(t).unwrap().0.snapped());
+                assert!(!stage.outside(hit.x + hit.w / 2, hit.y + hit.h / 2, t));
+            }
+            assert_eq!(stage.control_area(area, 1.45), area);
+        }
+    }
+
+    #[test]
+    fn pages_move_with_direction_and_rapid_reversal_keeps_the_visible_face() {
+        let mut s = state(Page::Help, 4);
+        let first = ui::frame(&s, 1280, 800);
+        s.nav.select(Page::Help.per_page());
+        let next = ui::frame(&s, 1280, 800);
+        let mut stage = Stage::new(0., false);
+        stage.aim(&first, 0.);
+        stage.aim(&next, 1.);
+        let card = &stage.pieces[0];
+        assert!(card.slide > 0.);
+        let id = card.before.as_ref().unwrap().face.id;
+        let weight = card.fade(1.025).0;
+        let shift = card.offsets(1.025).0;
+        assert_eq!(
+            stage.control_area(next.targets[0].area, 1.025),
+            Rect::default()
+        );
+        stage.aim(&first, 1.025);
+        let card = &stage.pieces[0];
+        assert!(card.slide < 0.);
+        assert_eq!(id, card.before.as_ref().unwrap().face.id);
+        assert_eq!(weight, card.fade(1.025).0);
+        assert_eq!(shift, card.offsets(1.025).0);
+        assert_eq!(card.offsets(1.2).1, 0);
+        assert_eq!(card.fade(1.2), (0, 256));
+        for t in &first.targets {
+            assert_eq!(stage.control_area(t.area, 1.5), t.area);
+        }
+    }
+
+    #[test]
+    fn changing_windows_motion_policy_settles_without_replaying() {
+        let mut stage = Stage::new(0., false);
+        let frame = ui::frame(&state(Page::Music, 4), 960, 600);
+        stage.aim(&frame, 0.);
+        assert!(stage.busy(0.03));
+        stage.set_calm(true);
+        assert!(!stage.busy(0.03) && !stage.lively());
+        for t in &frame.targets {
+            assert_eq!(stage.control_area(t.area, 0.03), t.area);
+        }
+        stage.set_calm(false);
+        assert!(!stage.busy(0.04));
+        stage.aim(&ui::frame(&state(Page::Apps, 4), 960, 600), 0.05);
+        assert!(stage.busy(0.06));
+    }
+
+    #[test]
+    fn focus_motion_does_not_hold_back_live_thumbnails() {
+        let mut stage = Stage::new(0., false);
+        let mut s = state(Page::Windows, 9);
+        stage.aim(&ui::frame(&s, 1280, 800), 0.);
+        assert!(!stage.card_ready(0.01));
+        s.nav.select(1);
+        stage.aim(&ui::frame(&s, 1280, 800), 0.5);
+        assert!(stage.busy(0.53) && stage.card_ready(0.53));
+        s.nav.select(Page::Windows.per_page());
+        stage.aim(&ui::frame(&s, 1280, 800), 0.55);
+        assert!(!stage.card_ready(0.58));
+        assert!(stage.card_ready(1.));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use crate::{
     canvas::{
         Face::{Medium, Semi},
-        Image, Shape, measure, tabular,
+        Image, Shape, measure, mix, tabular,
     },
     icons,
     layout::{Layout, Rect},
@@ -16,6 +16,18 @@ pub enum Shortcut {
     Open(Page),
     Favorite(usize),
     Fold,
+}
+
+impl Shortcut {
+    /// Keep a stable, spoken name for each action, including icon-only pins.
+    pub fn label(self, pin: Option<&str>, folded: bool) -> String {
+        match self {
+            Self::Open(page) => page.title().into(),
+            Self::Favorite(_) => pin.unwrap_or("Favorito").into(),
+            Self::Fold if folded => "Desplegar barra".into(),
+            Self::Fold => "Plegar barra".into(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -48,14 +60,74 @@ impl Strip {
             .find(|(r, _)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom())
             .map(|(_, a)| *a)
     }
+
+    /// Endpoints stay rasterized. Move whole glyphs into place without
+    /// stretching text or rebuilding the strip for every animation frame.
+    /// Only the settled strip accepts input.
+    pub fn folding(&self, compact: &Strip, openness: f32) -> Image {
+        let (full, clock) = (&self.image, &compact.image);
+        let p = openness.clamp(0., 1.);
+        let mut frame = Image::new(full.w as i32, full.h as i32, 0);
+        let mut layer = |src: &Image, left: usize, width: usize, x: usize, fade: f32| {
+            let alpha = (fade.clamp(0., 1.) * 256.).round() as u32;
+            if alpha == 0 {
+                return;
+            }
+            for (to, row) in frame
+                .px
+                .chunks_exact_mut(full.w)
+                .zip(src.px.chunks_exact(src.w))
+            {
+                for (dst, &px) in to[x..].iter_mut().zip(&row[left..left + width]) {
+                    if px == 0 {
+                        continue;
+                    }
+                    let fg = mix(0, px, alpha);
+                    let coverage = fg >> 24;
+                    *dst = mix(*dst, 0, coverage + (coverage >> 7)).wrapping_add(fg);
+                }
+            }
+        };
+        for &(r, _) in &self.targets {
+            let center = (full.w as f32 - r.w as f32) * 0.5;
+            let x = (r.x as f32 + (center - r.x as f32) * (1. - p) * 0.18).round();
+            layer(
+                full,
+                r.x as usize,
+                r.w as usize,
+                x as usize,
+                (p - 0.15) / 0.74,
+            );
+        }
+        layer(
+            clock,
+            0,
+            clock.w,
+            full.w.saturating_sub(clock.w) / 2,
+            1. - p / 0.65,
+        );
+        frame
+    }
+}
+
+fn unit(width: i32, height: i32) -> i32 {
+    Layout::build(width, height, false)
+        .unit
+        .min(width / 9)
+        .max(10)
+}
+
+/// Independent of the work area, which already excludes registered appbars.
+pub fn reserved_height(width: i32, height: i32) -> i32 {
+    let pill = (unit(width, height) as f32 * 0.9).round() as i32;
+    pill + 2 * (pill / 10)
 }
 
 impl Status {
     pub fn draw(self, pressed: Option<Shortcut>, pins: &[(usize, std::rc::Rc<Image>)]) -> Strip {
         use Shortcut::*;
         let p = self.palette;
-        let l = Layout::build(self.width, self.height, false);
-        let unit = l.unit.min(self.width / 9).max(10);
+        let unit = unit(self.width, self.height);
         let u = unit as f32;
         let gap = (0.12 * u).round() as i32;
         let h = (0.9 * u).round() as i32;
@@ -182,6 +254,61 @@ impl Status {
 mod tests {
     use super::*;
     use crate::ui::DARK;
+
+    #[test]
+    fn folding_keeps_glyphs_sharp_and_controls_within_the_reserved_band() {
+        let pins = [(4, std::rc::Rc::new(Image::new(8, 8, 0xff20_76f0)))];
+        for (width, height) in crate::layout::SCREENS {
+            let status = Status {
+                width,
+                height,
+                clock: Clock::default(),
+                palette: DARK,
+                folded: false,
+                battery: Some((100, true)),
+            };
+            let full = status.draw(None, &pins);
+            let compact = Status {
+                folded: true,
+                ..status
+            }
+            .draw(None, &pins);
+            let band = reserved_height(width, height);
+            assert!(full.image.h < band as usize && band < height / 4);
+            assert_eq!(full.image.h, compact.image.h);
+            assert!(full.image.w <= width as usize);
+            assert_eq!(full.folding(&compact, 1.), full.image);
+            let first = full.folding(&compact, 0.);
+            let x = (full.image.w - compact.image.w) / 2;
+            for (p, clock) in first
+                .px
+                .chunks_exact(first.w)
+                .zip(compact.image.px.chunks_exact(compact.image.w))
+            {
+                assert_eq!(&p[x..x + clock.len()], clock);
+                assert!(p[..x].iter().all(|px| *px == 0));
+                assert!(p[x + clock.len()..].iter().all(|px| *px == 0));
+            }
+            let mid = full.folding(&compact, 0.5);
+            assert_ne!(mid, first);
+            assert_ne!(mid, full.image);
+            assert!(mid.px.iter().all(|p| {
+                let [b, g, r, a] = p.to_le_bytes();
+                r.max(g).max(b) <= a
+            }));
+        }
+    }
+
+    #[test]
+    fn spoken_labels_distinguish_clock_actions_and_use_the_correct_pin() {
+        assert_eq!(Shortcut::Fold.label(None, false), "Plegar barra");
+        assert_eq!(Shortcut::Fold.label(None, true), "Desplegar barra");
+        assert_eq!(
+            Shortcut::Open(Page::Help).label(None, false),
+            "Mandos y ayuda"
+        );
+        assert_eq!(Shortcut::Favorite(40).label(Some("T3"), false), "T3");
+    }
 
     #[test]
     fn all_islands_fit_and_gaps_are_transparent() {

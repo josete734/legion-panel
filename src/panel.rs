@@ -16,6 +16,9 @@ pub enum Page {
     Game,
     Options,
     Files,
+    Actions,
+    Name,
+    Confirm,
 }
 
 impl Page {
@@ -33,6 +36,9 @@ impl Page {
             Self::Game => "Antes de jugar",
             Self::Options => "Preferencias",
             Self::Files => "Archivos",
+            Self::Actions => "Acciones",
+            Self::Name => "Nombre",
+            Self::Confirm => "Confirmar",
         }
     }
 
@@ -41,6 +47,9 @@ impl Page {
             Self::Windows => 0,
             Self::Apps
             | Self::Files
+            | Self::Actions
+            | Self::Name
+            | Self::Confirm
             | Self::Library
             | Self::Edit
             | Self::Replace
@@ -57,6 +66,7 @@ impl Page {
         match self {
             Self::Windows | Self::Matches | Self::Replace | Self::Files => 6,
             Self::Library | Self::Edit => 7,
+            Self::Actions => 6,
             Self::Help => 4,
             // The rest always fit whole.
             _ => 16,
@@ -72,14 +82,15 @@ impl Page {
                 .collect::<Vec<_>>()
         };
         match self {
-            Self::Windows | Self::Matches | Self::Game => by(2, count),
+            Self::Windows | Self::Matches | Self::Game | Self::Confirm => by(2, count),
             Self::Replace => by(3, count),
             // Two full-width actions follow the favorites.
             Self::Apps => [by(3, count.saturating_sub(2)), by(1, count.min(2))].concat(),
             // Play, both skips and the volume row, which is all there is in silence.
             Self::Music if count == MUSIC => vec![1, 2, 4],
             Self::Music => by(4, count),
-            Self::Controls if count == CONTROLS => vec![1, 1, 5, 1, 1],
+            Self::Controls if count == CONTROLS => vec![1, 1, 5, 1, 1, 1],
+            Self::Controls if count == CONTROLS - 1 => vec![1, 1, 5, 1, 1],
             _ => vec![1; count],
         }
     }
@@ -88,15 +99,15 @@ impl Page {
     pub fn slides(self, index: usize) -> bool {
         match self {
             Self::Controls => index < 2,
-            Self::Options => matches!(index, 4 | 5),
+            Self::Options => matches!(index, 5 | 6),
             _ => false,
         }
     }
 }
 
 pub const MUSIC: usize = 7;
-pub const CONTROLS: usize = 9;
-pub const OPTIONS: usize = 6;
+pub const CONTROLS: usize = 10;
+pub const OPTIONS: usize = 7;
 /// The switch for reading the pad, on the options page.
 pub const PAD_SETTING: usize = 0;
 pub const TABS: [Page; 5] = [
@@ -593,11 +604,12 @@ pub struct Deadline {
 }
 impl Deadline {
     pub const TIMEOUT_MS: u64 = 4000;
+    pub const COPY_MS: u64 = 120_000;
     pub fn current(self, session: &Session, now: u64) -> bool {
-        session.valid(self.session)
-            && now
-                .checked_sub(self.started)
-                .is_some_and(|t| t < Self::TIMEOUT_MS)
+        self.within(session, now, Self::TIMEOUT_MS)
+    }
+    pub fn within(self, session: &Session, now: u64, limit: u64) -> bool {
+        session.valid(self.session) && now.checked_sub(self.started).is_some_and(|t| t < limit)
     }
 }
 
@@ -632,6 +644,10 @@ mod focus_tests {
         assert!(!job.current(&session, 99));
         assert!(job.current(&session, 4099));
         assert!(!job.current(&session, 4100));
+        assert!(job.within(&session, 4100, Deadline::COPY_MS));
+        assert!(!job.within(&session, 120100, Deadline::COPY_MS));
+        session.invalidate();
+        assert!(!job.within(&session, 4101, Deadline::COPY_MS));
         assert!(!job.current(&session, u64::MAX));
     }
 }

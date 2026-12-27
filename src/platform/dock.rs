@@ -1,18 +1,24 @@
-//! Optional floating shortcuts. An unowned layered window lets transparent
-//! pixels pass through to the desktop without changing the Windows work area.
+//! A non-activating layered strip, floating or with a shell-managed reservation.
+//! Neither mode edits taskbar visibility or persists changes to the work area.
 use super::{keyboard, win::*};
 use legion_panel::{
     canvas::Image,
     desktop,
-    dock::{Shortcut, Status, Strip},
+    dock::{Shortcut, Status, Strip, reserved_height},
     input::Swipe,
+    layout::Rect,
 };
 use windows_sys::Win32::UI::Shell::{
-    QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
-    SHQueryUserNotificationState,
+    ABE_BOTTOM, ABM_ACTIVATE, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABM_WINDOWPOSCHANGED,
+    ABN_POSCHANGED, APPBARDATA, DefSubclassProc, QUNS_BUSY, QUNS_NOT_PRESENT,
+    QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, RemoveWindowSubclass, SHAppBarMessage,
+    SHQueryUserNotificationState, SetWindowSubclass,
 };
 
 const TIMER: usize = 35;
+const MOTION: usize = 36;
+const BAR_MESSAGE: u32 = WM_APP + 36;
+const INVOKE: u32 = WM_APP + 37;
 const CLASS: *const u16 = w!("LegionPanel.Strip.v1");
 const INTERVAL: u32 = 500;
 
@@ -20,10 +26,62 @@ const INTERVAL: u32 = 500;
 // The procedure must not borrow Dock, which owns the current press.
 thread_local! {
     static CANCELLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static REGISTERED: std::cell::Cell<HWND> = const { std::cell::Cell::new(null_mut()) };
+    static RESTARTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static NOTIFYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static RECHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TASKBAR_CREATED: u32 = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+}
+
+fn message(hwnd: HWND, op: u32, area: &mut RECT) -> bool {
+    let mut data = APPBARDATA {
+        cbSize: size_of::<APPBARDATA>() as u32,
+        hWnd: hwnd,
+        uCallbackMessage: BAR_MESSAGE,
+        uEdge: ABE_BOTTOM,
+        rc: *area,
+        ..Default::default()
+    };
+    // SAFETY: the shell copies APPBARDATA during this synchronous call.
+    let ok = unsafe { SHAppBarMessage(op, &mut data) != 0 };
+    *area = data.rc;
+    ok
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
     match msg {
+        BAR_MESSAGE => {
+            // SETPOS broadcasts to every AppBar, including this one. Coalesce
+            // notifications and never negotiate space from inside the callback.
+            if w as u32 == ABN_POSCHANGED {
+                RECHECK.set(true);
+            }
+            0
+        }
+        WM_WINDOWPOSCHANGED | WM_ACTIVATE
+            if REGISTERED.get() == hwnd && !NOTIFYING.replace(true) =>
+        {
+            let op = if msg == WM_ACTIVATE {
+                ABM_ACTIVATE
+            } else {
+                ABM_WINDOWPOSCHANGED
+            };
+            message(hwnd, op, &mut RECT::default());
+            NOTIFYING.set(false);
+            unsafe { DefWindowProcW(hwnd, msg, w, l) }
+        }
+        _ if msg >= 0xc000 && TASKBAR_CREATED.with(|&m| m == msg) => {
+            // TaskbarCreated can also follow a DPI change. Remove any old
+            // registration before asking for a new one, outside this callback.
+            RESTARTED.set(true);
+            0
+        }
+        WM_COMMAND if w >> 16 == BN_CLICKED as usize && l != 0 => {
+            unsafe { PostMessageW(hwnd, INVOKE, w & 0xffff, l) };
+            0
+        }
+        WM_DRAWITEM => 1,
+        WM_CTLCOLORBTN => unsafe { GetStockObject(NULL_BRUSH) as isize },
         WM_CAPTURECHANGED | WM_CANCELMODE => {
             CANCELLED.set(true);
             unsafe { DefWindowProcW(hwnd, msg, w, l) }
@@ -32,6 +90,131 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isiz
         WM_CLOSE => 0,
         _ => unsafe { DefWindowProcW(hwnd, msg, w, l) },
     }
+}
+
+// Named native buttons supply Windows' standard accessibility providers.
+// The parent already draws them and handles pointer capture and cancellation.
+unsafe extern "system" fn button_proc(
+    hwnd: HWND,
+    msg: u32,
+    w: usize,
+    l: isize,
+    id: usize,
+    _: usize,
+) -> isize {
+    unsafe {
+        match msg {
+            WM_NCHITTEST => HTTRANSPARENT as isize,
+            WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
+            BM_CLICK => {
+                PostMessageW(GetParent(hwnd), INVOKE, id, hwnd as isize);
+                0
+            }
+            WM_NCDESTROY => {
+                RemoveWindowSubclass(hwnd, Some(button_proc), id);
+                DefSubclassProc(hwnd, msg, w, l)
+            }
+            _ => DefSubclassProc(hwnd, msg, w, l),
+        }
+    }
+}
+
+fn from_rect(r: RECT) -> Rect {
+    Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top)
+}
+
+fn request(screen: Rect, query: Rect) -> Option<Rect> {
+    let h = reserved_height(screen.w, screen.h);
+    let slot = Rect::new(query.x, query.bottom() - h, query.w, h);
+    (slot.w >= 320 && slot.y >= screen.y + 180 && screen.intersect(slot) == slot).then_some(slot)
+}
+
+#[derive(Default)]
+struct AppBar {
+    last: Option<Allocation>,
+}
+
+struct Allocation {
+    screen: Rect,
+    proposed: Rect,
+    approved: Rect,
+}
+
+impl AppBar {
+    fn register(&mut self, hwnd: HWND) -> bool {
+        if RESTARTED.replace(false) {
+            self.release(hwnd);
+        }
+        if REGISTERED.get() == hwnd {
+            return true;
+        }
+        self.last = None;
+        if !message(hwnd, ABM_NEW, &mut RECT::default()) {
+            return false;
+        }
+        REGISTERED.set(hwnd);
+        true
+    }
+
+    fn place(&mut self, hwnd: HWND, screen: Rect) -> Option<Rect> {
+        if !self.register(hwnd) {
+            return None;
+        }
+        self.negotiate(screen, RECHECK.replace(false), |op, rc| {
+            message(hwnd, op, rc)
+        })
+    }
+
+    fn negotiate(
+        &mut self,
+        screen: Rect,
+        dirty: bool,
+        mut send: impl FnMut(u32, &mut RECT) -> bool,
+    ) -> Option<Rect> {
+        let last = self.last.as_ref().filter(|a| a.screen == screen);
+        if !dirty && let Some(a) = last {
+            return Some(a.approved);
+        }
+        // Start from rcMonitor, not rcWork, which already excludes our last
+        // allocation. The Windows taskbar and other AppBars get first choice.
+        let mut proposed = rect(request(screen, screen)?);
+        if !send(ABM_QUERYPOS, &mut proposed) {
+            return None;
+        }
+        let desired = request(screen, from_rect(proposed))?;
+        if let Some(a) = last
+            && a.proposed == desired
+        {
+            return Some(a.approved);
+        }
+        let mut approved = rect(desired);
+        if !send(ABM_SETPOS, &mut approved) {
+            return None;
+        }
+        let slot = from_rect(approved);
+        if slot.w < 320 || slot.h < desired.h || slot.intersect(screen) != slot {
+            return None;
+        }
+        self.last = Some(Allocation {
+            screen,
+            proposed: desired,
+            approved: slot,
+        });
+        Some(slot)
+    }
+
+    fn release(&mut self, hwnd: HWND) {
+        if !hwnd.is_null() && REGISTERED.get() == hwnd {
+            REGISTERED.set(null_mut());
+            message(hwnd, ABM_REMOVE, &mut RECT::default());
+        }
+        self.last = None;
+    }
+}
+
+struct Motion {
+    from: Strip,
+    start: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -54,8 +237,16 @@ impl Press {
 #[derive(Default)]
 pub(super) struct Dock {
     hwnd: HWND,
-    shown: Option<(Status, RECT, Strip)>,
+    shown: Option<(Status, Rect, Strip)>,
     pressed: Option<Press>,
+    reserved: bool,
+    floating_fallback: bool,
+    unconfirmed: Option<(Rect, u64)>,
+    appbar: AppBar,
+    buttons: Vec<HWND>,
+    bitmap: Option<Bitmap>,
+    labels: Vec<(usize, String)>,
+    motion: Option<Motion>,
     folded: bool,
     timer: bool,
     last_release: u64,
@@ -101,6 +292,9 @@ impl Dock {
         !self.hwnd.is_null()
     }
     fn hide(&mut self) {
+        self.bitmap = None;
+        self.finish_motion();
+        self.clear_buttons();
         if self.shown.take().is_some() {
             self.cancel();
             unsafe {
@@ -110,22 +304,32 @@ impl Dock {
     }
     pub fn before_capture(&mut self) {
         let visible = self.shown.is_some();
-        self.pause();
+        self.conceal();
         if visible {
             unsafe {
                 DwmFlush();
             }
         }
     }
-    pub fn pause(&mut self) {
+    /// Opening a panel hides the strip but retains the reservation. Otherwise
+    /// maximized windows would resize twice on every panel interaction.
+    pub fn conceal(&mut self) {
         if self.timer {
             unsafe {
                 KillTimer(self.hwnd, TIMER);
             }
             self.timer = false;
             self.pins.clear();
+            self.labels.clear();
         }
         self.hide();
+    }
+    pub fn pause(&mut self) {
+        self.conceal();
+        self.appbar.release(self.hwnd);
+        self.reserved = false;
+        self.floating_fallback = false;
+        self.unconfirmed = None;
     }
     fn cancel(&mut self) {
         self.pressed = None;
@@ -138,66 +342,141 @@ impl Dock {
     /// Run only when the panel is hidden and the option is on. A failure to
     /// create the strip must not take away the hotkey or the desktop.
     pub fn enable(&mut self, shell: &super::Shell) -> bool {
+        if self.reserved != shell.dock_reserved() {
+            self.pause();
+            self.reserved = shell.dock_reserved();
+        }
         if self.timer {
             return true;
         }
         self.pins = shell.pins();
+        self.labels = self
+            .pins
+            .iter()
+            .filter_map(|(id, _)| shell.dock_label(*id).map(|name| (*id, name)))
+            .collect();
         if !self.create() {
+            self.pause();
             return false;
         }
         self.timer = unsafe { SetTimer(self.hwnd, TIMER, INTERVAL, None) != 0 };
         if self.timer {
             self.refresh();
+        } else {
+            self.pause();
         }
         self.timer
     }
     fn refresh(&mut self) {
-        let Some(work) = available() else {
+        let Some((screen, work)) = available(self.reserving()) else {
             return self.hide();
+        };
+        let slot = if self.reserving() {
+            if let Some(r) = self.appbar.place(self.hwnd, screen)
+                && self.confirm_space(r, work, now())
+            {
+                r
+            } else {
+                self.appbar.release(self.hwnd);
+                self.floating_fallback = true;
+                work
+            }
+        } else {
+            work
         };
         let status = Status {
             clock: clock(),
             battery: battery(),
             palette: system_palette().unwrap_or(legion_panel::ui::DARK),
             folded: self.folded,
-            width: work.right - work.left,
-            height: work.bottom - work.top,
+            width: slot.w,
+            height: if self.reserving() { screen.h } else { slot.h },
         };
         if let Some((old, r, _)) = &self.shown
             && *old == status
-            && r.left == work.left
-            && r.top == work.top
+            && *r == slot
         {
             if self.pressed.is_some_and(|p| p.cancelled(now())) {
                 self.cancel();
-                self.paint(status, work);
+                self.paint(status, slot);
             }
             return;
         }
         self.cancel();
-        self.paint(status, work);
+        self.paint(status, slot);
     }
-    fn paint(&mut self, status: Status, work: RECT) {
+    fn paint(&mut self, status: Status, slot: Rect) {
+        self.finish_motion();
         let strip = status.draw(self.pressed.map(|p| p.action), &self.pins);
-        if !self.upload(&strip, status, work) {
+        let changed = self.buttons.is_empty()
+            || self
+                .shown
+                .as_ref()
+                .is_none_or(|(_, r, old)| *r != slot || old.targets != strip.targets);
+        if !self.upload(&strip.image, slot) {
             return self.hide();
+        }
+        if changed {
+            self.arrange(&strip, slot);
         }
         unsafe {
             if self.shown.is_none() {
                 ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             }
         }
-        self.shown = Some((status, work, strip));
+        self.shown = Some((status, slot, strip));
     }
-    fn upload(&self, strip: &Strip, status: Status, work: RECT) -> bool {
-        let (w, h) = (strip.image.w as i32, strip.image.h as i32);
-        let Some(mut surface) = Bitmap::new(w, h) else {
+    fn reserving(&self) -> bool {
+        self.reserved && !self.floating_fallback
+    }
+    // SETPOS may return success before the work area changes. Give the
+    // shell time to apply a new allocation and check the actual monitor.
+    fn confirm_space(&mut self, slot: Rect, work: Rect, t: u64) -> bool {
+        if work.bottom() <= slot.y {
+            self.unconfirmed = None;
+            return true;
+        }
+        if let Some((old, start)) = self.unconfirmed
+            && old == slot
+        {
+            return t.saturating_sub(start) < 2000;
+        }
+        self.unconfirmed = Some((slot, t));
+        true
+    }
+    fn surface(&self, slot: Rect, height: i32) -> Rect {
+        if self.reserving() {
+            slot
+        } else {
+            Rect::new(slot.x, slot.bottom() - height - height / 6, slot.w, height)
+        }
+    }
+    fn upload(&mut self, image: &Image, slot: Rect) -> bool {
+        let surface_rect = self.surface(slot, image.h as i32);
+        let (w, h) = (surface_rect.w, surface_rect.h);
+        if image.w > w as usize || image.h > h as usize {
+            return false;
+        }
+        if self.bitmap.as_ref().is_none_or(|s| s.w != w || s.h != h) {
+            self.bitmap = Bitmap::new(w, h);
+        }
+        let Some(surface) = self.bitmap.as_mut() else {
             return false;
         };
-        surface.pixels().copy_from_slice(&strip.image.px);
+        let x = (w as usize - image.w) / 2;
+        let y = (h as usize - image.h) / 2;
+        let dst = surface.pixels();
+        dst.fill(0);
+        for (row, src) in dst
+            .chunks_exact_mut(w as usize)
+            .skip(y)
+            .zip(image.px.chunks_exact(image.w))
+        {
+            row[x..x + image.w].copy_from_slice(src);
+        }
         let pos = POINT {
-            x: work.left + (status.width - w) / 2,
-            y: work.bottom - h - h / 6,
+            x: surface_rect.x,
+            y: surface_rect.y,
         };
         let alpha = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -221,12 +500,131 @@ impl Dock {
             ) != 0
         }
     }
+    fn clear_buttons(&mut self) {
+        for hwnd in self.buttons.drain(..) {
+            unsafe { DestroyWindow(hwnd) };
+        }
+    }
+
+    fn offset(&self, strip: &Strip, slot: Rect) -> (i32, i32) {
+        let surface = self.surface(slot, strip.image.h as i32);
+        (
+            (surface.w - strip.image.w as i32) / 2,
+            (surface.h - strip.image.h as i32) / 2,
+        )
+    }
+
+    fn arrange(&mut self, strip: &Strip, slot: Rect) {
+        self.clear_buttons();
+        let (x, y) = self.offset(strip, slot);
+        for (i, &(r, action)) in strip.targets.iter().enumerate() {
+            let name = self
+                .labels
+                .iter()
+                .find(|(j, _)| action == Shortcut::Favorite(*j));
+            let label = action.label(name.map(|(_, s)| s.as_str()), self.folded);
+            let id = i + 1;
+            // SAFETY: a real, visible child control per shortcut. Its hit
+            // testing defers to the parent's per-pixel shape, not a bounding box.
+            unsafe {
+                let button = CreateWindowExW(
+                    WS_EX_NOACTIVATE,
+                    w!("BUTTON"),
+                    wide(&label.replace('&', "&&")).as_ptr(),
+                    WS_CHILD | BS_OWNERDRAW as u32,
+                    x + r.x,
+                    y + r.y,
+                    r.w,
+                    r.h,
+                    self.hwnd,
+                    id as HMENU,
+                    GetModuleHandleW(null()),
+                    null(),
+                );
+                if button.is_null() || SetWindowSubclass(button, Some(button_proc), id, 0) == 0 {
+                    if !button.is_null() {
+                        DestroyWindow(button);
+                    }
+                    self.clear_buttons();
+                    return;
+                }
+                self.buttons.push(button);
+                ShowWindow(button, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+
+    fn finish_motion(&mut self) {
+        if self.motion.take().is_some() {
+            unsafe {
+                KillTimer(self.hwnd, MOTION);
+            }
+        }
+    }
+
+    fn fold(&mut self) {
+        let Some(&(mut status, slot, _)) = self.shown.as_ref() else {
+            return;
+        };
+        self.clear_buttons();
+        self.folded = !self.folded;
+        if !calm() && !status.palette.high && unsafe { SetTimer(self.hwnd, MOTION, 12, None) != 0 }
+        {
+            self.motion = Some(Motion {
+                from: status.draw(None, &self.pins),
+                start: now(),
+            });
+            status.folded = self.folded;
+            self.shown = Some((status, slot, status.draw(None, &self.pins)));
+            self.step();
+        } else {
+            status.folded = self.folded;
+            self.paint(status, slot);
+        }
+    }
+
+    fn step(&mut self) {
+        let (Some(motion), Some((status, slot, to))) = (&self.motion, &self.shown) else {
+            return;
+        };
+        let elapsed = now().saturating_sub(motion.start) as f32;
+        let duration = if status.folded { 145. } else { 185. };
+        if elapsed >= duration {
+            self.paint(*status, *slot);
+            return;
+        }
+        let remaining = (1. - elapsed / duration).powi(3);
+        let image = if status.folded {
+            motion.from.folding(to, remaining)
+        } else {
+            to.folding(&motion.from, 1. - remaining)
+        };
+        if !self.upload(&image, *slot) {
+            self.hide();
+        }
+    }
+
+    fn activate(&mut self, action: Shortcut) -> Option<Shortcut> {
+        self.last_release = now();
+        if action == Shortcut::Fold {
+            self.fold();
+            None
+        } else {
+            self.before_capture();
+            Some(action)
+        }
+    }
+
     pub fn owns(&self, msg: &MSG) -> bool {
         !self.hwnd.is_null() && msg.hwnd == self.hwnd
     }
     /// Returns Err when the flight exclusion check fails. No XInput or screen
     /// capture while hidden. Input is accepted only on release in the same pill.
     pub fn handle(&mut self, msg: &MSG) -> Result<Option<Shortcut>, ()> {
+        if msg.message == WM_TIMER && msg.wParam == MOTION {
+            self.step();
+            return Ok(None);
+        }
         if msg.message == WM_TIMER && msg.wParam == TIMER {
             if self.timer {
                 if now() >= self.next_check {
@@ -239,6 +637,18 @@ impl Dock {
             }
             return Ok(None);
         }
+        if msg.message == INVOKE {
+            let index = msg.wParam.wrapping_sub(1);
+            if self.buttons.get(index) == Some(&(msg.lParam as HWND))
+                && self.pressed.is_none()
+                && now().saturating_sub(self.last_release) > 240
+                && let Some((_, _, strip)) = &self.shown
+                && let Some(&(_, action)) = strip.targets.get(index)
+            {
+                return Ok(self.activate(action));
+            }
+            return Ok(None);
+        }
         if !matches!(
             msg.message,
             WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP | WM_CAPTURECHANGED | WM_CANCELMODE
@@ -246,12 +656,16 @@ impl Dock {
             dispatch(msg);
             return Ok(None);
         }
+        if self.motion.is_some() {
+            return Ok(None);
+        }
         let Some((status, work, strip)) = &self.shown else {
             return Ok(None);
         };
         let (status, work) = (*status, *work);
-        let x = msg.lParam as i16 as i32;
-        let y = (msg.lParam >> 16) as i16 as i32;
+        let (left, top) = self.offset(strip, work);
+        let x = msg.lParam as i16 as i32 - left;
+        let y = (msg.lParam >> 16) as i16 as i32 - top;
         let hit = strip.hit(x, y);
         if msg.message == WM_LBUTTONDOWN {
             if let Some(action) = hit
@@ -280,18 +694,7 @@ impl Dock {
         }
         self.cancel();
         if msg.message == WM_LBUTTONUP && valid {
-            self.last_release = now();
-            match action {
-                Shortcut::Fold => {
-                    self.folded = !self.folded;
-                    self.refresh();
-                    return Ok(None);
-                }
-                Shortcut::Open(_) | Shortcut::Favorite(_) => {
-                    self.before_capture();
-                    return Ok(Some(action));
-                }
-            }
+            return Ok(self.activate(action));
         }
         self.paint(status, work);
         Ok(None)
@@ -308,7 +711,7 @@ impl Drop for Dock {
     }
 }
 
-fn available() -> Option<RECT> {
+fn available(reserved: bool) -> Option<(Rect, Rect)> {
     unsafe {
         let mut state = 0;
         if SHQueryUserNotificationState(&mut state) >= 0 && occupied(state) {
@@ -330,7 +733,8 @@ fn available() -> Option<RECT> {
             return None;
         }
         let (area, work) = (info.rcMonitor, info.rcWork);
-        if work.right - work.left < 320 || work.bottom - work.top < 240 {
+        if work.right - work.left < 320 || work.bottom - work.top < if reserved { 180 } else { 240 }
+        {
             return None;
         }
         let mut bounds = RECT::default();
@@ -361,7 +765,7 @@ fn available() -> Option<RECT> {
         if keyboard::shown() {
             return None;
         }
-        Some(work)
+        Some((from_rect(area), from_rect(work)))
     }
 }
 
@@ -412,17 +816,102 @@ mod tests {
             battery: Some((94, true)),
             clock: Default::default(),
         };
-        let work = RECT {
-            left: 0,
-            top: 0,
-            right: 2560,
-            bottom: 1504,
-        };
+        let work = Rect::new(0, 0, 2560, 1504);
         for folded in [false, true, false] {
             let frame = Status { folded, ..status };
-            assert!(dock.upload(&frame.draw(None, &[]), frame, work));
+            let strip = frame.draw(None, &[]);
+            dock.folded = folded;
+            assert!(dock.upload(&strip.image, work));
+            dock.arrange(&strip, work);
+            assert_eq!(dock.buttons.len(), strip.targets.len());
+            for (&button, &(_, action)) in dock.buttons.iter().zip(&strip.targets) {
+                let mut text = [0u16; 64];
+                let n = unsafe { GetWindowTextW(button, text.as_mut_ptr(), text.len() as i32) };
+                assert_eq!(
+                    String::from_utf16_lossy(&text[..n as usize]),
+                    action.label(None, folded)
+                );
+                assert_eq!(
+                    unsafe { SendMessageW(button, WM_NCHITTEST, 0, 0) },
+                    HTTRANSPARENT as isize
+                );
+            }
             assert_eq!(unsafe { IsWindowVisible(dock.hwnd) }, 0);
         }
+        let screen = Rect::new(0, 0, 2560, 1600);
+        dock.reserved = true;
+        dock.appbar.negotiate(screen, true, |_, _| true).unwrap();
+        dock.conceal();
+        dock.conceal();
+        assert!(dock.buttons.is_empty());
+        assert!(dock.bitmap.is_none());
+        assert!(dock.appbar.last.is_some());
+        dock.pause();
+        dock.pause();
+        assert!(dock.appbar.last.is_none());
+        assert!(!dock.reserved);
+    }
+
+    #[test]
+    fn unverified_reservations_degrade_after_the_grace_period() {
+        let mut dock = Dock::default();
+        let slot = Rect::new(0, 900, 1280, 80);
+        let full = Rect::new(0, 0, 1280, 980);
+        assert!(dock.confirm_space(slot, full, 100));
+        assert!(dock.confirm_space(slot, full, 2099));
+        assert!(!dock.confirm_space(slot, full, 2100));
+        assert!(dock.confirm_space(slot, Rect::new(0, 0, 1280, 900), 2110));
+        assert!(dock.confirm_space(slot, full, 2150));
+    }
+    #[test]
+    fn appbar_uses_the_adjusted_edge_even_on_a_negative_origin_monitor() {
+        let screen = Rect::new(-2560, -1600, 2560, 1600);
+        let ours = request(screen, screen).unwrap();
+        assert_eq!(ours.bottom(), 0);
+        let available = Rect::new(-2510, ours.y, 2510, ours.h - 96);
+        let slot = request(screen, available).unwrap();
+        assert_eq!(slot.bottom(), -96);
+        assert_eq!(slot.h, ours.h);
+        assert_eq!(slot.x, -2510);
+        assert_eq!(request(screen, slot), Some(slot));
+        assert_eq!(request(screen, Rect::new(0, 0, 1920, 1080)), None);
+        assert_eq!(request(screen, Rect::new(-2560, -1600, 2560, 100)), None);
+    }
+
+    #[test]
+    fn appbar_keeps_the_approved_slot_without_setting_it_again_on_its_own_notification() {
+        let screen = Rect::new(0, 0, 2560, 1600);
+        let mut bar = AppBar::default();
+        let mut events = Vec::new();
+        let mut shell = |op, rc: &mut RECT| {
+            events.push(op);
+            match op {
+                ABM_QUERYPOS => rc.bottom -= 96,
+                ABM_SETPOS => {
+                    // The shell adjusted the position again between calls.
+                    rc.bottom -= 4;
+                    rc.top -= 4;
+                }
+                _ => panic!("unexpected message"),
+            }
+            true
+        };
+        let first = bar.negotiate(screen, true, &mut shell).unwrap();
+        assert_eq!(first.bottom(), 1500);
+        assert_eq!(bar.negotiate(screen, false, &mut shell), Some(first));
+        assert_eq!(bar.negotiate(screen, true, &mut shell), Some(first));
+        assert_eq!(events, vec![ABM_QUERYPOS, ABM_SETPOS, ABM_QUERYPOS]);
+        let moved = bar
+            .negotiate(screen, true, |op, rc| {
+                if op == ABM_QUERYPOS {
+                    rc.bottom -= 80;
+                }
+                true
+            })
+            .unwrap();
+        assert_eq!(moved.bottom(), 1520);
+        bar.release(null_mut());
+        assert!(bar.last.is_none());
     }
 
     #[test]

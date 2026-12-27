@@ -38,7 +38,7 @@ const AGAIN: usize = 1 << 15;
 const HOTKEY: i32 = 648;
 const INPUT_TIMER: usize = 11;
 const VERIFY_TIMER: usize = 12;
-const CLASS: *const u16 = w!("LegionPanel.Window.v1");
+pub(crate) const CLASS: *const u16 = w!("LegionPanel.Window.v1");
 const TITLE: *const u16 = w!("Legion Panel");
 
 fn down(v: u16) -> bool {
@@ -161,10 +161,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isiz
     }
 }
 
-fn message_loop(hwnd: HWND, hotkey: bool) {
+fn message_loop(hwnd: HWND, hotkey: bool, desktop_mode: bool) -> bool {
     let mut dock = dock::Dock::default();
     let mut shell = Shell::new(hwnd, hotkey);
-    shell.open();
+    if desktop_mode {
+        shell.open_desktop();
+    } else {
+        shell.open();
+    }
     if available_session()
         && !shell.exit
         && !shell.visible()
@@ -191,14 +195,23 @@ fn message_loop(hwnd: HWND, hotkey: bool) {
             Some(false) => shell.view.step(),
             None => break,
         }
-        if shell.visible() || !shell.dock_enabled() || shell.exit || !available_session() {
+        if shell.visible()
+            && shell.dock_enabled()
+            && shell.dock_reserved()
+            && !shell.exit
+            && available_session()
+        {
+            dock.conceal();
+        } else if shell.visible() || !shell.dock_enabled() || shell.exit || !available_session() {
             dock.pause();
         } else if !dock.enable(&shell) {
             shell.dock_failed();
         }
     }
     dock.pause();
+    shell.exit = true;
     shell.hide();
+    shell.start_rehearsal
 }
 
 fn handle(shell: &mut Shell, hwnd: HWND, msg: &MSG) {
@@ -252,6 +265,12 @@ fn handle(shell: &mut Shell, hwnd: HWND, msg: &MSG) {
         }
         WM_KEYDOWN if shell.active() => {
             let v = w as u16;
+            if v == VK_F5 {
+                if l & (1 << 30) == 0 {
+                    shell.reload();
+                }
+                return;
+            }
             if v == VK_TAB {
                 return shell.tab_focus(down(VK_SHIFT));
             }
@@ -289,13 +308,14 @@ fn handle(shell: &mut Shell, hwnd: HWND, msg: &MSG) {
     }
 }
 
-fn warn(s: &str) {
+pub(crate) fn warn(s: &str) {
     unsafe {
         MessageBoxW(null_mut(), wide(s).as_ptr(), TITLE, MB_OK | MB_ICONWARNING);
     }
 }
 
-pub fn run<const PRACTICE: bool>() {
+pub fn run<const PRACTICE: bool>(desktop_mode: bool) -> bool {
+    let mut rehearse = false;
     let class_name = if PRACTICE {
         w!("LegionPanel.Practice.v1")
     } else {
@@ -307,7 +327,7 @@ pub fn run<const PRACTICE: bool>() {
         TITLE
     };
     if !desktop::allowed() {
-        return;
+        return false;
     }
     // What is opened from here inherits the folder, and would lock that of the panel.
     if let Some(home) = std::env::home_dir() {
@@ -318,14 +338,14 @@ pub fn run<const PRACTICE: bool>() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let lock = CreateMutexW(null(), 0, w!("Local\\LegionPanel.Instance.v1"));
         if lock.is_null() {
-            return;
+            return false;
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let first = FindWindowW(class_name, null());
             if first.is_null() || PRACTICE {
                 CloseHandle(lock);
                 warn("Cierra la otra instancia de Legion Panel o Práctica antes de continuar.");
-                return;
+                return false;
             }
             if !first.is_null() {
                 let mut pid = 0u32;
@@ -336,13 +356,13 @@ pub fn run<const PRACTICE: bool>() {
                 PostMessageW(first, INVOKE, 0, 0);
             }
             CloseHandle(lock);
-            return;
+            return false;
         }
         let com = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
         if com < 0 {
             CloseHandle(lock);
             warn("Windows no pudo preparar el escritorio.");
-            return;
+            return false;
         }
         let instance = GetModuleHandleW(null());
         let class = WNDCLASSW {
@@ -389,7 +409,7 @@ pub fn run<const PRACTICE: bool>() {
             if PRACTICE {
                 practice::run(hwnd);
             } else {
-                message_loop(hwnd, hotkey);
+                rehearse = message_loop(hwnd, hotkey, desktop_mode);
             }
             if power != 0 {
                 UnregisterPowerSettingNotification(power);
@@ -405,6 +425,7 @@ pub fn run<const PRACTICE: bool>() {
         CoUninitialize();
         CloseHandle(lock);
     }
+    rehearse
 }
 
 #[cfg(test)]

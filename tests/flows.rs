@@ -191,6 +191,9 @@ fn every_item_can_be_reached_and_left_with_the_cross_alone() {
         Page::Game,
         Page::Options,
         Page::Files,
+        Page::Actions,
+        Page::Name,
+        Page::Confirm,
     ] {
         for count in 1..=15 {
             let (mut seen, mut next) = (vec![0], 0);

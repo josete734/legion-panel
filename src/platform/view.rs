@@ -16,7 +16,7 @@ use std::{
 
 const SOLID: u32 = 0xff26_272c;
 /// Seconds that the live windows take to appear.
-const FADE: f64 = 0.12;
+const FADE: f64 = 0.1;
 /// A press this old lost its end somewhere.
 const HELD: f64 = 3.;
 
@@ -152,9 +152,35 @@ fn button(parent: HWND, id: usize) -> HWND {
     }
 }
 
+/// One transaction for a moving card, without a second paint by each BUTTON.
+/// The parent copies the composited pixels for this sample immediately after.
+fn place_buttons(moves: &[(HWND, Rect)]) {
+    if moves.is_empty() {
+        return;
+    }
+    let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS | SWP_NOREDRAW | SWP_SHOWWINDOW;
+    // SAFETY: all handles are live children of the same view. A failed
+    // DeferWindowPos invalidates the batch, so never end it after failure.
+    unsafe {
+        let mut batch = BeginDeferWindowPos(moves.len() as i32);
+        for &(h, r) in moves {
+            if batch.is_null() {
+                break;
+            }
+            batch = DeferWindowPos(batch, h, null_mut(), r.x, r.y, r.w, r.h, flags);
+        }
+        if batch.is_null() || EndDeferWindowPos(batch) == 0 {
+            for &(h, r) in moves {
+                SetWindowPos(h, null_mut(), r.x, r.y, r.w, r.h, flags);
+            }
+        }
+    }
+}
+
 pub struct View {
     hwnd: HWND,
     children: [HWND; LIMIT],
+    areas: [Option<Rect>; LIMIT],
     surface: Option<Bitmap>,
     back: Option<Desk>,
     solid: bool,
@@ -162,6 +188,7 @@ pub struct View {
     stage: Option<Stage>,
     /// The stage counts from the moment the window is seen.
     clock: Instant,
+    presented: f64,
     thumbs: Vec<Thumbnail>,
     /// When they were put in place and how visible they are.
     placed: Option<f64>,
@@ -178,12 +205,14 @@ impl View {
         Self {
             hwnd,
             children: [null_mut(); LIMIT],
+            areas: [None; LIMIT],
             surface: None,
             back: None,
             solid: false,
             frame: None,
             stage: None,
             clock: Instant::now(),
+            presented: 0.,
             thumbs: vec![],
             placed: None,
             opacity: 0,
@@ -202,6 +231,9 @@ impl View {
     /// copy of what is on it, which is only possible before the panel is.
     pub fn place(&mut self, source: HWND, desktop: bool) -> Option<(i32, i32)> {
         let at = size_to_monitor(self.hwnd, source)?;
+        if let Some(stage) = &mut self.stage {
+            stage.set_calm(calm());
+        }
         if self
             .surface
             .as_ref()
@@ -270,6 +302,7 @@ impl View {
     fn arrange(&mut self, old: &[Target], new: &[Target]) {
         for t in old.iter().filter(|t| new.iter().all(|n| n.id != t.id)) {
             let h = self.children[t.id];
+            self.areas[t.id] = None;
             unsafe {
                 if GetFocus() == h && GetForegroundWindow() == self.hwnd {
                     SetFocus(self.hwnd);
@@ -279,7 +312,12 @@ impl View {
             }
         }
         for t in new {
-            let (before, r) = (old.iter().find(|o| o.id == t.id), t.area);
+            let before = old.iter().find(|o| o.id == t.id);
+            if before != Some(t) {
+                // Until the first paint, the reused HWND still occupies the
+                // last command's rectangle. It cannot accept a new press yet.
+                self.areas[t.id] = None;
+            }
             if self.children[t.id].is_null() {
                 self.children[t.id] = button(self.hwnd, t.id);
             }
@@ -287,10 +325,6 @@ impl View {
             unsafe {
                 if before.is_none_or(|o| o.name != t.name) {
                     SetWindowTextW(h, wide(&t.name).as_ptr());
-                }
-                if before.is_none_or(|o| o.area != r) {
-                    let how = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS | SWP_SHOWWINDOW;
-                    SetWindowPos(h, null_mut(), r.x, r.y, r.w, r.h, how);
                 }
             }
         }
@@ -376,6 +410,27 @@ impl View {
         };
         let (from, w, h) = (surface.dc, surface.w, surface.h);
         let regions = stage.draw(&mut Canvas::new(surface.pixels(), w, h), &ground, now);
+        self.presented = now;
+        // A compositor wait can skip the last few milliseconds of a move.
+        // Always render one settled sample before the event loop goes idle.
+        self.dirty = stage.busy(now);
+        let capture = unsafe { GetCapture() };
+        let mut moves = Vec::new();
+        for target in &frame.targets {
+            let id = target.id;
+            let h = self.children[id];
+            // A valid down stays on the same button through release, even if
+            // the sheet finishes moving under the finger in the meantime.
+            if h.is_null() || capture == h {
+                continue;
+            }
+            let area = stage.control_area(target.area, now);
+            if self.areas[id] != Some(area) {
+                moves.push((h, area));
+                self.areas[id] = Some(area);
+            }
+        }
+        place_buttons(&moves);
         unsafe {
             let dc = GetDC(self.hwnd);
             for r in regions {
@@ -392,7 +447,10 @@ impl View {
         let (Some(frame), Some(stage)) = (&self.frame, &self.stage) else {
             return;
         };
-        if self.opacity == 255 || self.placed.is_none() && stage.busy(now) {
+        if frame.thumbs.is_empty()
+            || self.opacity == 255
+            || self.placed.is_none() && !stage.card_ready(self.presented)
+        {
             return;
         }
         let since = *self.placed.get_or_insert_with(|| {
@@ -405,7 +463,7 @@ impl View {
         } else {
             ((now - since) / FADE).min(1.)
         };
-        self.opacity = (part * 255.) as u8;
+        self.opacity = (part * part * (3. - 2. * part) * 255.).round() as u8;
         self.thumbs.iter().for_each(|t| t.fade(self.opacity));
     }
 
@@ -423,6 +481,11 @@ impl View {
         let (x, y) = (msg.pt.x, msg.pt.y);
         if matches!(msg.message, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
             self.swipe = None;
+            if let Some(id) = self.children.iter().position(|&h| h == msg.hwnd)
+                && self.areas[id].is_none_or(|r| r.w == 0)
+            {
+                return Release::Cancel;
+            }
             if from_touch()
                 && let Some(f) = &self.frame
                 && f.targets.iter().any(|t| {
@@ -521,6 +584,7 @@ impl View {
     pub fn owns(&self, id: usize, handle: isize) -> bool {
         handle != 0
             && self.children.get(id).is_some_and(|&h| h as isize == handle)
+            && self.areas[id].is_some_and(|r| r.w > 0)
             && self.frame.as_ref().is_some_and(|f| f.target(id).is_some())
             && unsafe { IsWindowVisible(handle as HWND) != 0 }
     }
@@ -531,5 +595,58 @@ impl View {
         self.frame
             .as_ref()
             .is_some_and(|f| f.outside(x.into(), y.into()))
+            && self
+                .stage
+                .as_ref()
+                .is_some_and(|s| s.outside(x.into(), y.into(), self.presented))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "Checks Windows hit rectangles under a hidden parent"]
+    fn buttons_move_in_one_batch_and_can_be_inert() {
+        // SAFETY: private unshown window; the creating thread owns and
+        // destroys the parent and both of its child controls.
+        unsafe {
+            let parent = CreateWindowExW(
+                0,
+                w!("STATIC"),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                640,
+                480,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            assert!(!parent.is_null());
+            let (a, b) = (button(parent, 10), button(parent, 11));
+            let bounds = |hwnd| {
+                let mut r = RECT::default();
+                assert_ne!(GetWindowRect(hwnd, &mut r), 0);
+                MapWindowPoints(null_mut(), parent, (&raw mut r).cast(), 2);
+                Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top)
+            };
+            for y in [0, 16, 48, 96, 144, 176, 192, 0] {
+                let first = Rect::new(60, y, 80, 80);
+                let second = if y > 48 {
+                    Rect::new(190, y, 80, 80)
+                } else {
+                    Rect::default()
+                };
+                place_buttons(&[(a, first), (b, second)]);
+                assert_eq!(bounds(a), first);
+                assert_eq!(bounds(b), second);
+                assert_eq!(IsWindowVisible(parent), 0);
+            }
+            DestroyWindow(parent);
+        }
     }
 }

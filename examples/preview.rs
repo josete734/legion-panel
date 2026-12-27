@@ -1,5 +1,6 @@
 //! Renders the panel on the Mac with the code the console runs.
 //! cargo run --release --example preview -- <material> <output> [film | part of a name]
+//! cargo run --release --example preview -- --demo <output>  (no material required)
 #[cfg(windows)]
 fn main() {}
 
@@ -7,11 +8,14 @@ fn main() {}
 fn main() {
     let mut args = std::env::args_os().skip(1).map(std::path::PathBuf::from);
     let (Some(from), Some(to)) = (args.next(), args.next()) else {
-        eprintln!("preview <material> <output> [film | part of a name]");
+        eprintln!("preview <material> <output> [film | part of a name]\npreview --demo <output>");
         std::process::exit(2);
     };
-    let set = mac::Set::load(&from);
     std::fs::create_dir_all(&to).unwrap();
+    if from == std::path::Path::new("--demo") {
+        return mac::demo(&to);
+    }
+    let set = mac::Set::load(&from);
     let only = args.next().map(|s| s.to_string_lossy().into_owned());
     match only.as_deref() {
         Some("film") => set.film(&to.join("panel.mp4")),
@@ -78,6 +82,360 @@ mod mac {
     fn send(out: &mut std::process::Child, img: &Image) {
         let bytes: Vec<u8> = img.px.iter().flat_map(|p| p.to_le_bytes()).collect();
         out.stdin.as_mut().unwrap().write_all(&bytes).unwrap();
+    }
+
+    // Independent of Set: the public demo never opens a capture or an app.
+    const SIZE: (i32, i32) = (1920, 1200);
+    const FPS: u32 = 60;
+
+    fn dusk() -> Image {
+        use legion_panel::canvas::{Face, mix};
+        let (w, h) = SIZE;
+        let mut wall = Image::new(w, h, 0);
+        let blend = |from, to, t: f32| mix(from, to, (256. * t.clamp(0., 1.)) as u32);
+        for x in 0..w {
+            let u = x as f32 / w as f32;
+            let ridges = [
+                (
+                    0.50 + 0.045 * (u * 11.).sin() + 0.025 * (u * 24.).sin(),
+                    0xff7476ac,
+                    0xff495687,
+                ),
+                (
+                    0.55 + 0.062 * (u * 9. + 1.).cos() + 0.017 * (u * 23.).cos(),
+                    0xff485c90,
+                    0xff314477,
+                ),
+                (
+                    0.64 - 0.083 * (u * 7.).cos() - 0.032 * (u * 14.).sin(),
+                    0xff2a4370,
+                    0xff162957,
+                ),
+                (
+                    0.75 + 0.06 * (u * 8. - 1.).sin() + 0.037 * (u * 13.).sin(),
+                    0xff172c51,
+                    0xff0a1532,
+                ),
+            ];
+            for y in 0..h {
+                let v = y as f32 / h as f32;
+                let d = ((u - 0.795) * 1.6).hypot(v - 0.31);
+                let sky = blend(0xff172b5a, 0xff8e96d5, v * 2.35);
+                let sunset = blend(sky, 0xffffba9b, (v - 0.31) * 5.5);
+                let halo = blend(sunset, 0xffffcca3, 0.77 * (-d * 6.).exp());
+                let mut color = blend(halo, 0xffffedcb, (0.060 - d) * h as f32);
+                for (ridge, top, bottom) in ridges {
+                    let t = v - ridge;
+                    if t > 0. {
+                        color = blend(color, blend(top, bottom, t * 3.5), t * h as f32);
+                    }
+                }
+                wall.px[(y * w + x) as usize] = color;
+            }
+        }
+        let mut c = wall.canvas();
+        c.text(Face::Display, 50., 96., 102., 0xffffffff, "Legion Panel");
+        c.text(
+            Face::Medium,
+            25.,
+            98.,
+            160.,
+            0xffd9e8ff,
+            concat!("Demostración  ·  ", env!("CARGO_PKG_VERSION")),
+        );
+        wall
+    }
+
+    fn demo_state() -> State {
+        use legion_panel::icons;
+        let apps = [
+            ("Notas", icons::PENCIL, 0xffffce7b),
+            ("Galería", icons::IMAGE, 0xffa4bcff),
+            ("Terminal", icons::TERMINAL, 0xff71e2c0),
+            ("Mapas", icons::GLOBE, 0xff86d5ff),
+            ("Carpetas", icons::FOLDER, 0xffffa176),
+            ("Reloj", icons::CLOCK, 0xffd5aafa),
+        ];
+        let mut catalog = launch::catalog(
+            apps.iter()
+                .enumerate()
+                .map(|(i, &(name, _, _))| launch::Installed {
+                    name: name.into(),
+                    id: format!("demo!{i}"),
+                    path: Some(format!("demo{i}.exe")),
+                    options: None,
+                })
+                .collect(),
+        );
+        catalog.retain(|app| app.id.starts_with("demo!"));
+        catalog.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(catalog.len(), apps.len());
+        let icons: Vec<_> = apps
+            .iter()
+            .map(|&(_, glyph, color)| {
+                let mut img = Image::new(160, 160, 0);
+                let mut c = img.canvas();
+                c.fill(Shape::new(0., 0., 160., 160., 42.), color);
+                c.icon(glyph, 96., 80., 80., 0xff111c35);
+                Some(Rc::new(img))
+            })
+            .collect();
+        let windows = ["Lista de viaje", "Paisajes", "Proyecto", "Ruta de montaña"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, title)| Window {
+                hwnd: i as isize + 1,
+                pid: 1,
+                exe: catalog[i].exe.clone(),
+                title: title.into(),
+            })
+            .collect();
+        let looks = (0..4)
+            .map(|i| Look {
+                name: catalog[i].name.clone(),
+                icon: icons[i].clone(),
+            })
+            .collect();
+        State {
+            windows,
+            looks,
+            icons,
+            favorites: (0..apps.len()).collect(),
+            filtered: launch::filtered(&catalog, ""),
+            catalog,
+            volume: Some((62, false)),
+            brightness: Some(70),
+            battery: Some((87, false)),
+            online: true,
+            pad: Pad::Ready,
+            clock: Clock {
+                hour: 18,
+                minute: 42,
+                weekday: 6,
+                day: 26,
+                month: 12,
+            },
+            prefs: ui::Preferences {
+                dock: true,
+                previews: false,
+                ..Default::default()
+            },
+            ..State::default()
+        }
+    }
+
+    fn demo_bar(out: &mut std::process::Child, wall: &Image, s: &State, fold: bool) {
+        use legion_panel::dock::{Shortcut, Status};
+        let (width, height) = SIZE;
+        let pins: Vec<_> = s
+            .icons
+            .iter()
+            .take(3)
+            .enumerate()
+            .map(|(i, image)| (i, image.clone().unwrap()))
+            .collect();
+        let status = Status {
+            width,
+            height,
+            clock: s.clock,
+            battery: s.battery,
+            palette: ui::DARK,
+            folded: false,
+        };
+        let full = status.draw(None, &pins);
+        let compact = Status {
+            folded: true,
+            ..status
+        }
+        .draw(None, &pins);
+        let pressed = status.draw(Some(Shortcut::Open(Page::Windows)), &pins);
+        let mut show = |bar: &Image, count| {
+            let mut img = wall.clone();
+            let (w, h) = (bar.w as i32, bar.h as i32);
+            img.canvas().image(
+                bar,
+                Shape::of(Rect::new((width - w) / 2, height - h - h / 10, w, h), 0.),
+            );
+            for _ in 0..count {
+                send(out, &img)
+            }
+        };
+        show(if fold { &full.image } else { &compact.image }, 36);
+        // Same curve and durations as the desktop strip in platform/dock.rs.
+        let duration = if fold { 0.145 } else { 0.185 };
+        for n in 0..(duration * FPS as f32).ceil() as usize {
+            let remaining = (1. - n as f32 / (duration * FPS as f32)).powi(3);
+            show(
+                &full.folding(&compact, if fold { remaining } else { 1. - remaining }),
+                1,
+            );
+        }
+        if fold {
+            show(&compact.image, 42);
+        } else {
+            show(&full.image, 64);
+            show(&pressed.image, 6);
+        }
+    }
+
+    pub fn demo(to: &Path) {
+        use legion_panel::{
+            files::Listing,
+            icons,
+            tasks::{Menu, Request},
+        };
+        let path = to.join(format!(
+            "legion-panel-{}.mp4",
+            env!("CARGO_PKG_VERSION").replace('.', "")
+        ));
+        let mut out = ffmpeg(
+            SIZE,
+            FPS,
+            &path,
+            &[
+                "-an",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "15",
+                "-pix_fmt",
+                "yuv420p",
+                "-threads",
+                "3",
+                "-movflags",
+                "+faststart",
+            ],
+        );
+        let mut s = demo_state();
+        let wall = dusk();
+        demo_bar(&mut out, &wall, &s, false);
+        let desk = Desk::new(wall.clone(), SIZE.1);
+        let mut screen = wall.clone();
+        let mut stage = Stage::new(0., false);
+        let mut tick = 0;
+        let mut hold = |s: &State, frames: usize, press: Option<usize>| {
+            let frame = ui::frame(s, SIZE.0, SIZE.1);
+            let time = |n: usize| n as f64 / f64::from(FPS);
+            stage.mark(None, None, time(tick));
+            stage.aim(&frame, time(tick));
+            for i in 0..frames {
+                if i + 6 == frames
+                    && let Some(id) = press
+                {
+                    let target = frame.target(id).expect("visible demo control");
+                    stage.mark(
+                        Some(Shape::of(target.area, target.radius)),
+                        None,
+                        time(tick),
+                    );
+                }
+                stage.draw(&mut screen.canvas(), &Ground::Desktop(&desk), time(tick));
+                send(&mut out, &screen);
+                tick += 1;
+            }
+        };
+        hold(&s, 70, None);
+        s.nav.select(1);
+        hold(&s, 32, Some(ui::MORE + 1));
+        s.work.menu = Some(Menu::window(
+            s.windows[1].clone(),
+            s.looks[1].name.clone(),
+            false,
+            false,
+            false,
+        ));
+        s.nav.push(Page::Actions);
+        hold(&s, 46, None);
+        s.nav.select(2);
+        hold(&s, 33, None);
+        s.nav.select(3);
+        hold(&s, 38, Some(ui::CARD + 3));
+        s.work.request = Some(Request::Close(s.windows[1].clone()));
+        s.nav.push(Page::Confirm);
+        hold(&s, 100, Some(ui::CARD));
+        s.nav.back();
+        s.nav.back();
+        s.work = Default::default();
+        hold(&s, 32, None);
+        s.nav.tab(1);
+        hold(&s, 60, None);
+        s.nav.select(s.favorites.len() + 1);
+        hold(&s, 33, Some(ui::CARD + s.nav.selected()));
+        s.nav.push(Page::Files);
+        hold(&s, 50, None);
+        s.nav.select(1);
+        hold(&s, 33, Some(ui::CARD + 1));
+
+        // Reuse the built-in folder names as a mock directory snapshot.
+        let mut entries = [3, 5, 4].map(|i| s.files.list.entries[i].clone());
+        for e in &mut entries {
+            e.glyph = icons::FOLDER;
+        }
+        assert!(s.files.enter(1));
+        s.files.finish(
+            Some(Listing {
+                entries: entries[..2].to_vec(),
+                partial: false,
+            }),
+            None,
+        );
+        s.nav.select(0);
+        hold(&s, 60, Some(ui::EXTRA));
+        s.work.menu = Menu::files(&s.files, None, false);
+        s.nav.push(Page::Actions);
+        hold(&s, 72, Some(ui::CARD));
+        s.work.begin_name(None);
+        s.nav.push(Page::Name);
+        hold(&s, 33, None);
+        let name = entries[2].label();
+        for c in name.chars() {
+            s.work.type_char(c);
+            hold(&s, 6, None);
+        }
+        hold(&s, 36, Some(ui::CARD));
+        s.work.request = Some(Request::Change(s.work.named_operation().unwrap()));
+        s.nav.push(Page::Confirm);
+        hold(&s, 62, None);
+        s.nav.select(1);
+        hold(&s, 41, Some(ui::CARD + 1));
+        for _ in 0..3 {
+            s.nav.back();
+        }
+        assert_eq!(s.nav.page(), Page::Files);
+        s.work = Default::default();
+        let at = s.files.finish(
+            Some(Listing {
+                entries: entries.into(),
+                partial: false,
+            }),
+            Some((name, 0)),
+        );
+        s.nav.select(at);
+        s.notice = "Cambios guardados.".into();
+        hold(&s, 84, None);
+        s.notice.clear();
+        s.nav.tab(3);
+        hold(&s, 56, None);
+        s.nav.select(7);
+        hold(&s, 35, Some(ui::CARD + 7));
+        s.nav.push(Page::Options);
+        hold(&s, 45, None);
+        s.nav.select(4);
+        hold(&s, 76, Some(ui::HEADER_BACK));
+        s.nav.back();
+        s.nav.select(8);
+        hold(&s, 57, Some(ui::CARD + 8));
+        s.work.request = Some(Request::Rehearse);
+        s.nav.push(Page::Confirm);
+        hold(&s, 123, Some(ui::CARD));
+        s.nav.back();
+        hold(&s, 24, None);
+        demo_bar(&mut out, &wall, &s, true);
+        drop(out.stdin.take());
+        assert!(out.wait().unwrap().success());
+        println!("{}", path.display());
     }
 
     impl Set {

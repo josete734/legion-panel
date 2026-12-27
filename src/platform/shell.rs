@@ -10,11 +10,12 @@ use legion_panel::{
     audio, brightness,
     canvas::legible,
     desktop::{self, Window},
-    files::{Browser, Listing},
+    files::{Browser, Listing, Operation},
     input::{Action, Input},
     launch::{self, App, FavoriteEditor},
     media::{self, Command, Watch},
     panel::{Deadline, Effect, Guard, MUSIC, PAD_SETTING, Page, is_game_client, move_origin_last},
+    tasks::{Command as Task, Menu, Request, Target as Subject, Tasks},
     ui::*,
 };
 use std::{
@@ -41,12 +42,21 @@ struct Job<T> {
     cancel: Arc<AtomicBool>,
     receiver: Receiver<T>,
     deadline: Deadline,
+    limit: u64,
 }
 
 impl<T: Send + 'static> Job<T> {
     fn start(
         owner: HWND,
         session: usize,
+        work: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static,
+    ) -> Option<Self> {
+        Self::start_for(owner, session, Deadline::TIMEOUT_MS, work)
+    }
+    fn start_for(
+        owner: HWND,
+        session: usize,
+        limit: u64,
         work: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static,
     ) -> Option<Self> {
         let (sender, receiver) = mpsc::channel();
@@ -61,7 +71,7 @@ impl<T: Send + 'static> Job<T> {
             .name("system-control".into())
             .spawn(move || {
                 let current =
-                    || !token.load(Ordering::Acquire) && deadline.current(&SESSION, now());
+                    || !token.load(Ordering::Acquire) && deadline.within(&SESSION, now(), limit);
                 let permitted = || {
                     current()
                         && desktop::allowed()
@@ -77,12 +87,13 @@ impl<T: Send + 'static> Job<T> {
             cancel,
             receiver,
             deadline,
+            limit,
         })
     }
     /// Some once it is over: its result, or None if it never came.
     fn poll(&self, t: u64) -> Option<Option<T>> {
         match self.receiver.try_recv() {
-            Err(mpsc::TryRecvError::Empty) if self.deadline.current(&SESSION, t) => None,
+            Err(mpsc::TryRecvError::Empty) if self.deadline.within(&SESSION, t, self.limit) => None,
             result => Some(result.ok()),
         }
     }
@@ -97,6 +108,7 @@ pub(super) struct Shell {
     hwnd: HWND,
     pub view: View,
     pub exit: bool,
+    pub start_rehearsal: bool,
     hotkey: bool,
     visible: bool,
     session: usize,
@@ -127,6 +139,8 @@ pub(super) struct Shell {
     dimming: i32,
     light_read: bool,
     folder: Option<Job<Option<Listing>>>,
+    change: Option<Job<Result<String, &'static str>>>,
+    confirm_after: u64,
     cursor: Option<(String, usize)>,
     opened: u64,
     closed: u64,
@@ -152,6 +166,7 @@ impl Shell {
             hwnd,
             view: View::new(hwnd),
             exit: false,
+            start_rehearsal: false,
             hotkey,
             visible: false,
             session: SESSION.id(),
@@ -183,6 +198,8 @@ impl Shell {
             dimming: 0,
             light_read: false,
             folder: None,
+            change: None,
+            confirm_after: 0,
             cursor: None,
             opened: 0,
             closed: 0,
@@ -205,7 +222,7 @@ impl Shell {
         self.s.nav.editing()
     }
     pub fn searching(&self) -> bool {
-        self.s.nav.page() == Page::Library
+        matches!(self.s.nav.page(), Page::Library | Page::Name)
             || self.s.nav.page() == Page::Files && self.s.files.searchable()
     }
     pub fn active(&self) -> bool {
@@ -446,12 +463,34 @@ impl Shell {
     pub fn dock_enabled(&self) -> bool {
         self.s.prefs.dock
     }
+    pub fn dock_reserved(&self) -> bool {
+        self.s.prefs.reserved
+    }
+    pub fn dock_label(&self, index: usize) -> Option<String> {
+        self.s.catalog.get(index).map(|app| app.name.clone())
+    }
     pub fn dock_failed(&mut self) {
+        if self.s.rehearsal {
+            // Return to the supervisor if both the reserved and the
+            // floating bar failed. A hidden panel is not a desktop.
+            self.exit = true;
+            return;
+        }
         self.s.prefs.dock = false;
         self.tell("Barra no disponible. El panel sigue funcionando con su atajo.");
     }
     pub fn open(&mut self) {
         self.open_at(None);
+    }
+    pub fn open_desktop(&mut self) {
+        self.s.rehearsal = true;
+        self.s.prefs.dock = true;
+        self.s.prefs.reserved = unsafe { !GetShellWindow().is_null() };
+        self.open_at(Some(Page::Apps));
+        if self.active() {
+            self.tell("Ensayo de escritorio · Ctrl + Mayús + F11 para salir");
+            self.render();
+        }
     }
     pub fn open_at(&mut self, page: Option<Page>) {
         if self.active() || !self.permitted() {
@@ -570,6 +609,15 @@ impl Shell {
         self.cancel_jobs();
         self.music = None;
         self.folder = None;
+        if let Some(job) = self.change.take() {
+            job.cancel.store(true, Ordering::Release);
+            // Give CopyFileEx a chance to remove its incomplete destination
+            // before Windows tears down the process on an external close.
+            if self.exit {
+                let _ = job.receiver.recv_timeout(Duration::from_millis(500));
+            }
+        }
+        self.s.work = Tasks::default();
         self.cursor = None;
         self.s.files = Browser::default();
         self.visible = false;
@@ -713,6 +761,34 @@ impl Shell {
     }
 
     fn finish_jobs(&mut self, t: u64) -> bool {
+        let change = self.change.as_ref().and_then(|job| job.poll(t));
+        let completed = change.is_some();
+        if let Some(result) = change {
+            self.change = None;
+            self.s.work.busy = false;
+            let transfer = matches!(
+                self.s.work.request.as_ref(),
+                Some(Request::Change(Operation::Copy(_) | Operation::Move(_)))
+            );
+            self.leave_actions();
+            match result {
+                Some(Ok(name)) => {
+                    if transfer {
+                        self.s.work.transfer = None;
+                    }
+                    self.tell("Cambios guardados.");
+                    self.read_folder(Some((name, 0)));
+                }
+                other => {
+                    self.tell(
+                        other
+                            .and_then(Result::err)
+                            .unwrap_or("Comprueba el destino antes de volver a intentarlo."),
+                    );
+                    self.read_folder(None);
+                }
+            }
+        }
         let light = self.light.as_ref().and_then(|job| job.poll(t));
         let player = self.player.as_ref().and_then(|job| job.poll(t));
         let listing = self
@@ -720,7 +796,7 @@ impl Shell {
             .as_ref()
             .filter(|_| self.s.nav.page() == Page::Files)
             .and_then(|job| job.poll(t));
-        let any = listing.is_some() || light.is_some() || player.is_some();
+        let any = completed || listing.is_some() || light.is_some() || player.is_some();
         if let Some(result) = listing {
             self.folder = None;
             let at = self.s.files.finish(result.flatten(), self.cursor.take());
@@ -760,6 +836,24 @@ impl Shell {
         any
     }
 
+    pub fn reload(&mut self) {
+        if self.s.work.busy || !self.active() {
+            return;
+        }
+        match self.s.nav.page() {
+            Page::Windows => {
+                self.refresh_windows();
+                self.s.nav.select(0);
+            }
+            Page::Files if !self.s.files.home() && !self.s.files.loading => {
+                self.typing(false);
+                let i = self.s.nav.selected();
+                self.read_folder(self.s.files.at(i).map(|item| (item.label(), i)));
+            }
+            _ => return,
+        }
+        self.render();
+    }
     fn files(&mut self) {
         self.folder = None;
         self.cursor = None;
@@ -768,6 +862,7 @@ impl Shell {
     }
     fn read_folder(&mut self, restore: Option<(String, usize)>) {
         self.s.nav.select(0);
+        self.s.files.pending();
         self.cursor = restore;
         let location = self.s.files.location.clone();
         self.folder = Job::start(self.hwnd, self.session, move |permit| location.read(permit));
@@ -796,6 +891,197 @@ impl Shell {
             self.hide()
         } else if self.active() {
             self.tell("El elemento ya no está disponible. Vuelve y entra de nuevo.");
+        }
+    }
+
+    fn open_menu(&mut self, menu: Menu) {
+        self.typing(false);
+        self.s.notice.clear();
+        self.s.work.menu = Some(menu);
+        self.s.nav.push(Page::Actions);
+        self.rearm_pad();
+    }
+    fn file_menu(&mut self, index: Option<usize>) {
+        if let Some(menu) = Menu::files(&self.s.files, index, self.s.work.transfer.is_some()) {
+            if let Some(i) = index {
+                self.s.nav.select(i)
+            }
+            self.open_menu(menu);
+        }
+    }
+    fn window_menu(&mut self, i: usize) {
+        let Some(w) = self.s.windows.get(i).cloned() else {
+            return;
+        };
+        if !desktop::valid(&w) {
+            return self.stale();
+        }
+        self.s.nav.select(i);
+        let hwnd = w.hwnd as HWND;
+        // SAFETY: query only. The handle is validated again on execution.
+        let (maximized, minimized) = unsafe { (IsZoomed(hwnd) != 0, IsIconic(hwnd) != 0) };
+        let game = is_game_client(&w.exe)
+            || self
+                .s
+                .catalog
+                .iter()
+                .any(|a| a.game && a.exe.eq_ignore_ascii_case(&w.exe));
+        self.open_menu(Menu::window(
+            w,
+            self.s.window_name(i).into(),
+            maximized,
+            minimized,
+            game,
+        ));
+    }
+    fn leave_actions(&mut self) {
+        self.typing(false);
+        while self.s.nav.nested()
+            && matches!(
+                self.s.nav.page(),
+                Page::Actions | Page::Name | Page::Confirm
+            )
+        {
+            self.s.nav.back();
+        }
+        let transfer = self.s.work.transfer.take();
+        self.s.work = Tasks {
+            transfer,
+            ..Tasks::default()
+        };
+        self.rearm_pad();
+    }
+    fn prepare(&mut self, request: Request) {
+        self.typing(false);
+        self.s.work.request = Some(request);
+        // No release or delayed click from the source button can confirm.
+        self.confirm_after = now() + 350;
+        self.s.nav.push(Page::Confirm);
+        self.rearm_pad();
+    }
+    fn task(&mut self, index: usize) {
+        let Some(menu) = &self.s.work.menu else {
+            return;
+        };
+        let Some(&cmd) = menu.entries.get(index) else {
+            return;
+        };
+        let target = menu.target.clone();
+        match (cmd, target) {
+            (Task::Minimize | Task::Maximize | Task::Restore, Subject::Window(w)) => {
+                self.manage_window(cmd, &w)
+            }
+            (Task::Activate, Subject::Window(w)) => {
+                self.leave_actions();
+                self.choose_window(w)
+            }
+            (Task::Close, Subject::Window(w)) => self.prepare(Request::Close(w)),
+            (Task::Refresh, Subject::Window(_)) => {
+                self.leave_actions();
+                self.refresh_windows();
+                self.s.nav.select(0);
+            }
+            (Task::Refresh, Subject::Directory) => {
+                self.leave_actions();
+                self.read_folder(None);
+            }
+            (Task::ShowFolder, Subject::Directory) => self.explore(None),
+            (Task::Open, Subject::Entry(item, _)) if item.can_open() => {
+                self.prepare(Request::Open(item))
+            }
+            (Task::Reveal, Subject::Entry(_, at)) => self.explore(Some(at)),
+            (Task::NewFolder, _) | (Task::Rename, Subject::Entry(..)) => {
+                let rename = match &menu.target {
+                    Subject::Entry(item, _) if cmd == Task::Rename => Some(item.clone()),
+                    _ => None,
+                };
+                self.s.work.begin_name(rename);
+                self.s.nav.push(Page::Name);
+                self.typing(true);
+            }
+            (Task::Copy | Task::Move, Subject::Entry(item, _)) => {
+                self.leave_actions();
+                self.s.work.transfer = Some(if cmd == Task::Copy {
+                    Operation::Copy(item)
+                } else {
+                    Operation::Move(item)
+                });
+                self.tell("Entra en la carpeta de destino y elige «Pegar aquí».");
+            }
+            (Task::CancelTransfer, _) => {
+                self.s.work.transfer = None;
+                self.leave_actions();
+                self.tell("Transferencia cancelada.");
+            }
+            (Task::Paste, _) => {
+                if let Some(op) = self.s.work.transfer.clone() {
+                    self.prepare(Request::Change(op));
+                }
+            }
+            _ => (),
+        }
+    }
+    fn manage_window(&mut self, cmd: Task, w: &Window) {
+        if !self.may_write() || !desktop::valid(w) {
+            return self.stale();
+        }
+        let hwnd = w.hwnd as HWND;
+        // SAFETY: same window, PID and executable as at selection. Ask the
+        // application to handle close/save itself, never terminate a process.
+        let sent = unsafe {
+            match cmd {
+                Task::Close => PostMessageW(hwnd, WM_CLOSE, 0, 0),
+                Task::Minimize => ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE),
+                Task::Maximize => ShowWindowAsync(hwnd, SW_MAXIMIZE),
+                Task::Restore => ShowWindowAsync(hwnd, SW_RESTORE),
+                _ => 0,
+            }
+        };
+        if sent != 0 {
+            self.hide()
+        } else {
+            self.tell("Windows no pudo cambiar esa ventana.")
+        }
+    }
+    fn confirm_task(&mut self, index: usize) {
+        if index == 0 {
+            return self.leave_actions();
+        }
+        if now() < self.confirm_after || !self.may_write() || self.s.work.busy {
+            return;
+        }
+        let Some(request) = self.s.work.request.clone() else {
+            return;
+        };
+        match request {
+            Request::Rehearse => {
+                self.start_rehearsal = !self.s.rehearsal;
+                self.exit = true;
+            }
+            Request::Open(item) => {
+                self.cancel_jobs();
+                if item.open(|| self.may_write()) {
+                    self.hide()
+                } else {
+                    self.tell("No se pudo abrir. Comprueba el archivo y su aplicación.")
+                }
+            }
+            Request::Close(w) => self.manage_window(Task::Close, &w),
+            Request::Change(operation) => {
+                let location = self.s.files.location.clone();
+                let limit = if matches!(operation, Operation::Copy(_)) {
+                    Deadline::COPY_MS
+                } else {
+                    Deadline::TIMEOUT_MS
+                };
+                self.change = Job::start_for(self.hwnd, self.session, limit, move |permit| {
+                    location.apply(operation, permit)
+                });
+                self.s.work.busy = self.change.is_some();
+                if !self.s.work.busy {
+                    self.tell("No se pudo iniciar la operación.")
+                }
+            }
         }
     }
 
@@ -965,11 +1251,16 @@ impl Shell {
             5 => self.setting("display"),
             6 => self.setting("sound"),
             7 => self.s.nav.push(Page::Options),
-            8 => self.exit = true,
+            8 if !self.s.rehearsal => self.prepare(Request::Rehearse),
+            8 | 9 => self.exit = true,
             _ => self.slider_hint(),
         }
     }
     fn save(&mut self) {
+        if self.s.rehearsal {
+            self.tell("Preferencias temporales durante el ensayo.");
+            return;
+        }
         if !save_preferences(&self.s.prefs) {
             self.tell("Cambio activo solo durante esta sesión.")
         }
@@ -992,7 +1283,12 @@ impl Shell {
                 }
             }
             2 => prefs.previews = !prefs.previews,
+            3 if self.s.rehearsal => {
+                self.tell("Para quitar la barra, usa «Salir del panel» en Ajustes.");
+                return;
+            }
             3 => prefs.dock = !prefs.dock,
+            4 => prefs.reserved = !prefs.reserved,
             _ => return self.slider_hint(),
         }
         self.save()
@@ -1003,8 +1299,8 @@ impl Shell {
         match (self.s.nav.page(), i) {
             (Page::Controls, 0) => self.sound(Some(5 * by as i8)),
             (Page::Controls, 1) => self.dim(5 * by),
-            (Page::Options, 4 | 5) => {
-                let side = if i == 4 {
+            (Page::Options, 5 | 6) => {
+                let side = if i == 5 {
                     &mut prefs.left
                 } else {
                     &mut prefs.right
@@ -1041,7 +1337,16 @@ impl Shell {
                     self.tell("Para seguir, abre la carpeta en el Explorador.");
                 }
             }
-            Page::Files => self.explore(Some(i)),
+            Page::Files => self.file_menu(Some(i)),
+            Page::Actions => self.task(i),
+            Page::Confirm => self.confirm_task(i),
+            Page::Name => {
+                if let Some(op) = self.s.work.named_operation() {
+                    self.prepare(Request::Change(op));
+                } else {
+                    self.tell("Elige otro nombre válido.");
+                }
+            }
             Page::Apps if i == self.s.favorites.len() + 1 => self.files(),
             Page::Apps | Page::Library => match self.s.app_at(i) {
                 Some(app) => self.run_app(app, false),
@@ -1109,6 +1414,7 @@ impl Shell {
     /// What X and the round button of the header do.
     fn context(&mut self) {
         match self.s.nav.page() {
+            Page::Windows if !self.s.windows.is_empty() => self.window_menu(self.s.nav.selected()),
             Page::Windows => {
                 self.refresh_windows();
                 self.s.nav.select(0);
@@ -1120,17 +1426,31 @@ impl Shell {
             Page::Apps => self.library(),
             Page::Files if !self.s.files.query.is_empty() => self.filter_files(""),
             Page::Files if self.s.typing => self.typing(false),
-            Page::Files if !self.s.files.failed => self.explore(None),
+            Page::Files if !self.s.files.failed => self.file_menu(
+                self.s
+                    .files
+                    .at(self.s.nav.selected())
+                    .map(|_| self.s.nav.selected()),
+            ),
+            Page::Name => self.s.work.name.clear(),
             Page::Edit => self.end_edit(true),
             _ => {}
         }
     }
     fn act(&mut self, a: Action) {
+        if self.s.work.busy {
+            return;
+        }
         if !self.permitted() || !self.active() {
             return;
         }
         let page = self.s.nav.page();
         match a {
+            Action::Back if page == Page::Name && self.s.typing => self.typing(false),
+            Action::Back if matches!(page, Page::Confirm | Page::Name | Page::Actions) => {
+                self.leave_actions()
+            }
+            Action::Help if matches!(page, Page::Confirm | Page::Actions) => return,
             Action::PrevTab | Action::NextTab | Action::Help if self.editing() => self.edit_hint(),
             Action::Back if page == Page::Files && self.s.typing => self.typing(false),
             Action::Back if page == Page::Files && !self.s.files.query.is_empty() => {
@@ -1167,6 +1487,14 @@ impl Shell {
     }
     pub fn search(&mut self, c: char) {
         if !self.searching() || !self.permitted() || !self.active() {
+            return;
+        }
+        if self.s.nav.page() == Page::Name {
+            self.s.work.type_char(c);
+            unsafe {
+                SetFocus(self.hwnd);
+            }
+            self.render();
             return;
         }
         let files = self.s.nav.page() == Page::Files;
@@ -1249,6 +1577,9 @@ impl Shell {
     /// `again` is the second of two quick taps. It only counts where repeating
     /// makes sense: elsewhere it would land on whatever the first one opened.
     fn press(&mut self, id: usize, again: bool) {
+        if self.s.work.busy {
+            return;
+        }
         if !self.permitted() || !self.active() {
             return;
         }
@@ -1284,6 +1615,19 @@ impl Shell {
             SetFocus(self.hwnd);
         }
         if let Some(action) = action {
+            if id == EXTRA && self.s.nav.page() == Page::Windows {
+                self.reload();
+                return;
+            }
+            if id == EXTRA
+                && self.s.nav.page() == Page::Files
+                && !self.s.typing
+                && self.s.files.query.is_empty()
+            {
+                self.file_menu(None);
+                self.render();
+                return;
+            }
             // As in any search box, the arrow leaves and the X clears.
             if id == HEADER_BACK && self.s.nav.page() == Page::Files {
                 self.typing(false);
@@ -1302,6 +1646,8 @@ impl Shell {
             FIND => self.typing(true),
             FILES => self.files(),
             CARD..LESS => self.choose(start + id - CARD),
+            MORE.. if self.s.nav.page() == Page::Files => self.file_menu(Some(start + id - MORE)),
+            MORE.. if self.s.nav.page() == Page::Windows => self.window_menu(start + id - MORE),
             LESS..MORE => self.adjust(start + id - LESS, -1),
             MORE.. => self.adjust(start + id - MORE, 1),
             _ => {}
@@ -1310,6 +1656,10 @@ impl Shell {
     }
     /// A tap on the desktop behind closes the panel, like any menu.
     pub fn behind(&mut self, up: bool, point: isize) {
+        if self.s.work.busy {
+            self.leaving = false;
+            return;
+        }
         let hit = self.view.outside(point) && now().saturating_sub(self.opened) >= 350;
         if !up {
             // The pad can be set to move the mouse: that click is not a tap.
@@ -1433,10 +1783,16 @@ impl Shell {
         if !self.visible || self.exit {
             return;
         }
-        if !matches!(self.s.nav.page(), Page::Files | Page::Help) && !self.s.files.home() {
+        if !matches!(
+            self.s.nav.page(),
+            Page::Files | Page::Help | Page::Actions | Page::Confirm | Page::Name
+        ) {
+            self.s.work = Tasks::default();
             self.folder = None;
             self.cursor = None;
-            self.s.files = Browser::default();
+            if !self.s.files.home() {
+                self.s.files = Browser::default();
+            }
         }
         if !self.searching() {
             self.typing(false);
@@ -1497,13 +1853,22 @@ fn parse_preferences(text: &str) -> Preferences {
         *side = raise.unwrap_or(0).clamp(-2, 2);
     }
     p.dock = words.next() == Some("1");
+    // Keep an existing floating strip floating. The first activation on
+    // a new installation reserves its own space beside the native taskbar.
+    p.reserved = words.next().map_or(!p.dock, |word| word == "1");
     p
 }
 fn save_preferences(p: &Preferences) -> bool {
     use std::io::Write;
     let text = format!(
-        "v1 {} {} {} {} {} {}\n",
-        p.solid as u8, p.previews as u8, p.no_pad as u8, p.left, p.right, p.dock as u8
+        "v1 {} {} {} {} {} {} {}\n",
+        p.solid as u8,
+        p.previews as u8,
+        p.no_pad as u8,
+        p.left,
+        p.right,
+        p.dock as u8,
+        p.reserved as u8
     );
     let Some(path) = preferences_path() else {
         return false;
@@ -1536,6 +1901,10 @@ mod tests {
         assert!(!old.dock && old.solid && !old.previews && old.no_pad);
         assert_eq!((old.left, old.right), (-1, 2));
         assert!(parse_preferences("v1 1 0 1 -1 2 1").dock);
+        assert!(!parse_preferences("v1 1 0 1 -1 2 1").reserved);
+        assert!(parse_preferences("v1 1 0 1 -1 2 1 1").reserved);
+        assert!(parse_preferences("").reserved);
+        assert!(!parse_preferences("v1 0 1 0 0 0 0 0").reserved);
         assert!(!parse_preferences("").dock);
         assert!(!parse_preferences("v2 1 0 1 -1 2 1").dock);
     }

@@ -5,7 +5,7 @@ mod platform;
 
 #[cfg(windows)]
 fn main() {
-    platform::run::<true>();
+    platform::run::<true>(false);
 }
 
 #[cfg(not(windows))]

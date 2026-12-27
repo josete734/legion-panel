@@ -5,10 +5,19 @@
 mod icons;
 #[cfg(windows)]
 mod platform;
+#[cfg(any(test, windows))]
+mod recovery;
 
 #[cfg(windows)]
 fn main() {
-    platform::run::<false>();
+    let mode = std::env::args_os().nth(1);
+    let child = mode.as_deref() == Some(std::ffi::OsStr::new("--panel-escritorio"));
+    // Drop the normal panel's mutex, windows and hotkey before rehearsing.
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--escritorio"))
+        || platform::run::<false>(child) && !child
+    {
+        recovery::windows::run();
+    }
 }
 
 #[cfg(not(windows))]

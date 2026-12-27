@@ -14,4 +14,5 @@ pub mod media;
 pub mod panel;
 pub mod practice;
 pub mod stage;
+pub mod tasks;
 pub mod ui;

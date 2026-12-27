@@ -1,5 +1,5 @@
-//! A read-only folder picker. Only names and metadata for the current page of
-//! the filesystem are needed. Never open a file, even one with a familiar suffix.
+//! Local folder navigation. Reading a listing never opens its documents.
+//! Explicit operations use captured entries, never paths provided by the UI.
 use crate::{
     icons,
     launch::{Folder, known_folder},
@@ -8,7 +8,12 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
+
+#[path = "file_ops.rs"]
+mod ops;
+pub use ops::{Item, Operation, valid_name};
 
 const LIMIT: usize = 2048;
 const DEPTH: usize = 24;
@@ -24,6 +29,8 @@ const ROOTS: [(Folder, &str, char); 6] = [
 #[derive(Clone, Debug)]
 pub struct Entry {
     name: OsString,
+    created: Option<SystemTime>,
+    modified: Option<SystemTime>,
     pub directory: bool,
     pub bytes: u64,
     pub glyph: char,
@@ -56,6 +63,8 @@ impl Entry {
 pub struct Location {
     // Each level remembers the cursor in its parent, including the root card.
     stack: Vec<(Entry, usize)>,
+    // Keep an item tied to its original known folder when navigating elsewhere.
+    root: Option<PathBuf>,
 }
 
 #[derive(Default, Debug)]
@@ -79,6 +88,8 @@ impl Default for Browser {
         let entries = ROOTS
             .map(|(_, name, glyph)| Entry {
                 name: name.into(),
+                created: None,
+                modified: None,
                 glyph,
                 directory: true,
                 bytes: 0,
@@ -101,6 +112,18 @@ impl Default for Browser {
 impl Browser {
     pub fn home(&self) -> bool {
         self.location.stack.is_empty()
+    }
+    /// Even the last page of a parent precedes its first child.
+    pub fn scene_index(&self, start: usize) -> usize {
+        self.location.stack.len() * (LIMIT + 1) + start
+    }
+    pub fn trail(&self) -> String {
+        self.location
+            .stack
+            .iter()
+            .map(|(entry, _)| entry.label())
+            .collect::<Vec<_>>()
+            .join(" / ")
     }
     pub fn title(&self) -> String {
         self.location
@@ -176,11 +199,19 @@ impl Browser {
         if self.location.stack.len() >= DEPTH {
             return false;
         }
+        if self.home() {
+            // KF_FLAG_DONT_VERIFY. Only the worker accesses the filesystem.
+            self.location.root = ROOTS.get(i).and_then(|r| known_folder(r.0));
+        }
         self.location.stack.push((entry.clone(), i));
         self.pending();
         true
     }
-    fn pending(&mut self) {
+    /// Reset the visible snapshot before refreshing the current folder.
+    pub fn pending(&mut self) {
+        if self.home() {
+            return;
+        }
         self.results.clear();
         self.query.clear();
         self.list = Listing::default();
@@ -250,8 +281,8 @@ fn directory(path: &Path) -> bool {
 
 impl Location {
     fn resolve(&self) -> Option<PathBuf> {
-        let ((_, i), rest) = self.stack.split_first()?;
-        let mut path = known_folder(ROOTS.get(*i)?.0)?;
+        let (_, rest) = self.stack.split_first()?;
+        let mut path = self.root.clone()?;
         #[cfg(windows)]
         {
             use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
@@ -282,8 +313,12 @@ impl Location {
             return None;
         }
         for (entry, _) in rest {
+            if !entry.name.to_str().is_some_and(valid_name) {
+                return None;
+            }
             path.push(&entry.name);
-            if !directory(&path) {
+            let m = fs::symlink_metadata(&path).ok()?;
+            if !ordinary(&m) || !m.is_dir() || entry.created != m.created().ok() {
                 return None;
             }
         }
@@ -319,6 +354,10 @@ fn scan(path: &Path, permitted: &dyn Fn() -> bool) -> Option<Listing> {
             continue;
         }
         let name = item.file_name();
+        if !name.to_str().is_some_and(valid_name) {
+            list.partial = true;
+            continue;
+        }
         let directory = meta.is_dir();
         let glyph = if directory {
             icons::FOLDER
@@ -338,6 +377,8 @@ fn scan(path: &Path, permitted: &dyn Fn() -> bool) -> Option<Listing> {
         };
         list.entries.push(Entry {
             name,
+            created: meta.created().ok(),
+            modified: meta.modified().ok(),
             directory,
             bytes: meta.len(),
             glyph,
@@ -414,6 +455,8 @@ mod tests {
     fn entry(name: &str, directory: bool) -> Entry {
         Entry {
             name: name.into(),
+            created: None,
+            modified: None,
             directory,
             bytes: 1024,
             glyph: icons::FILE_TEXT,
@@ -424,6 +467,19 @@ mod tests {
             entries: vec![entry("A", true), entry("B", true), entry("demo.exe", false)],
             partial: false,
         }
+    }
+    #[test]
+    fn folder_transitions_preserve_direction_and_destination() {
+        let mut b = Browser::default();
+        assert!(b.enter(0));
+        b.finish(Some(sample()), None);
+        let last = b.scene_index(LIMIT - 1);
+        assert!(b.enter(1));
+        assert!(b.scene_index(0) > last);
+        assert_eq!(b.trail(), "Descargas / B");
+        b.up();
+        assert_eq!(b.trail(), "Descargas");
+        assert_eq!(b.scene_index(LIMIT - 1), last);
     }
     #[test]
     fn back_restores_by_name_even_when_the_parent_changed() {

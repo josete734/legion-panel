@@ -58,7 +58,8 @@ def executable(exe: Path, version: str, *, practice: bool = False) -> bytes:
     # shell launcher and the global shortcut API. Inspect the final linked PE.
     imports = {line.split()[-1] for line in output("llvm-objdump", "-p", str(exe)).splitlines()
                if line.strip()}
-    live_apis = {"ShellExecuteW", "RegisterHotKey", "SHOpenFolderAndSelectItems", "UpdateLayeredWindow"}
+    live_apis = {"ShellExecuteW", "RegisterHotKey", "SHOpenFolderAndSelectItems", "UpdateLayeredWindow",
+                 "SHAppBarMessage", "GetShellWindow", "CopyFileExW"}
     if ("XInputGetState" not in imports or (practice and live_apis & imports)
             or (not practice and not live_apis <= imports)):
         raise SystemExit(f"Unexpected Windows imports in {exe.name}")
