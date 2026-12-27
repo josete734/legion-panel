@@ -198,10 +198,12 @@ impl Home {
             if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
                 return None;
             }
+            // Not a tool window: when the last application goes, Windows would
+            // rather give the keyboard to its own taskbar, which is covered.
             let hwnd = CreateWindowExW(
-                WS_EX_TOOLWINDOW,
+                0,
                 CLASS,
-                w!("Legion Panel · Escritorio de ensayo"),
+                w!("Legion Panel · Inicio"),
                 WS_POPUP | WS_CLIPCHILDREN,
                 0,
                 0,
@@ -791,8 +793,8 @@ mod tests {
         let mut home = Home::create().unwrap();
         let hwnd = home.hwnd;
         let styles = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
-        assert_ne!(styles & WS_EX_TOOLWINDOW, 0);
-        assert_eq!(styles & (WS_EX_NOACTIVATE | WS_EX_TOPMOST), 0);
+        let passed_over = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+        assert_eq!(styles & passed_over, 0);
         // Ask the window procedure how it would handle a raise. No actual
         // SetWindowPos, foreground change or controller read in this test.
         for (requested, expected) in [(0, HWND_BOTTOM), (1, HWND_TOP)] {
