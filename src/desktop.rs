@@ -21,7 +21,7 @@ fn permitted_image(image: &str) -> bool {
             .any(|blocked| name.eq_ignore_ascii_case(blocked))
 }
 
-fn same_target(saved: &Window, hwnd: isize, pid: u32, exe: &str) -> bool {
+pub(crate) fn same_target(saved: &Window, hwnd: isize, pid: u32, exe: &str) -> bool {
     hwnd != 0
         && pid != 0
         && hwnd == saved.hwnd
@@ -30,11 +30,44 @@ fn same_target(saved: &Window, hwnd: isize, pid: u32, exe: &str) -> bool {
         && permitted_image(exe)
 }
 
+/// Keep shell infrastructure and the rehearsal's own helpers off the strip.
+/// Explorer folders and packaged apps hosted by ApplicationFrameHost are
+/// switchable applications. Their shell-only surfaces are filtered by class.
+pub(crate) fn running_image(exe: &str) -> bool {
+    !exe.contains(['/', '\\'])
+        && permitted_image(exe)
+        && !crate::panel::is_game_client(exe)
+        && ![
+            "legion-panel.exe",
+            "Escritorio.exe",
+            "Practicar.exe",
+            "Laboratorio.exe",
+            "ShellExperienceHost.exe",
+            "StartMenuExperienceHost.exe",
+            "ShellHost.exe",
+            "sihost.exe",
+            "SearchHost.exe",
+            "SearchApp.exe",
+            "SearchUI.exe",
+            "TextInputHost.exe",
+            "LockApp.exe",
+            "LogonUI.exe",
+            "dwm.exe",
+            "Widgets.exe",
+            "GameBar.exe",
+        ]
+        .iter()
+        .any(|name| exe.eq_ignore_ascii_case(name))
+}
+
 fn is_shell_class(class: &str) -> bool {
     matches!(
         class,
         "Progman"
+            | "LegionPanel.Window.v1"
             | "LegionPanel.Home.v1"
+            | "LegionPanel.Strip.v1"
+            | "LegionPanel.Practice.v1"
             | "WorkerW"
             | "Shell_TrayWnd"
             | "Shell_SecondaryTrayWnd"
@@ -61,12 +94,15 @@ fn exclusions_clear(
 }
 
 #[cfg(windows)]
-pub use native::{activate, allowed, foreground, is_foreground, list, valid};
+pub use native::{activate, allowed, foreground, is_foreground, list, running, valid};
 
 #[cfg(windows)]
 mod native {
     use super::*;
-    use std::mem::{size_of, size_of_val};
+    use std::{
+        collections::HashMap,
+        mem::{size_of, size_of_val},
+    };
     use windows_sys::{
         Win32::{
             Foundation::{
@@ -79,6 +115,7 @@ mod native {
                     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
                     TH32CS_SNAPPROCESS,
                 },
+                RemoteDesktop::ProcessIdToSessionId,
                 Threading::{
                     GetCurrentProcessId, OpenMutexW, OpenProcess, PROCESS_NAME_WIN32,
                     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -161,6 +198,13 @@ mod native {
         }
     }
 
+    fn session(pid: u32) -> Option<u32> {
+        let mut id = 0;
+        // An unknown session or a service desktop is never a candidate.
+        (unsafe { ProcessIdToSessionId(pid, &mut id) } != 0 && id != 0 && id != u32::MAX)
+            .then_some(id)
+    }
+
     fn executable(pid: u32) -> Option<String> {
         // SAFETY: only query the process image. len is measured in UTF-16
         // code units, including space for a terminator on input.
@@ -179,7 +223,9 @@ mod native {
             }
         }
         let path = out.get(..len as usize)?;
-        let name = path.rsplit(|&u| u == b'\\' as u16).next()?;
+        let name = path
+            .rsplit(|&u| u == b'\\' as u16 || u == b'/' as u16)
+            .next()?;
         String::from_utf16(name).ok().filter(|s| permitted_image(s))
     }
 
@@ -258,7 +304,7 @@ mod native {
         describe(unsafe { GetForegroundWindow() })
     }
 
-    pub fn list(panel: isize) -> Vec<Window> {
+    fn handles() -> Vec<HWND> {
         unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
             // SAFETY: EnumWindows runs synchronously. The callback has
             // exclusive access to this vector for this invocation.
@@ -267,11 +313,15 @@ mod native {
         }
         let mut handles: Vec<HWND> = Vec::new();
         // SAFETY: handles remains alive at a stable address during enumeration.
-        let foreground = unsafe { GetForegroundWindow() };
         if unsafe { EnumWindows(Some(collect), (&raw mut handles) as isize) } == 0 {
             return Vec::new();
         }
-        let mut windows: Vec<_> = handles
+        handles
+    }
+
+    pub fn list(panel: isize) -> Vec<Window> {
+        let foreground = unsafe { GetForegroundWindow() };
+        let mut windows: Vec<_> = handles()
             .into_iter()
             .filter(|&hwnd| hwnd as isize != panel)
             .filter_map(describe)
@@ -280,12 +330,58 @@ mod native {
         windows
     }
 
+    /// A short-lived snapshot for the strip. Never call describe() here:
+    /// even reading then discarding a caption would expose document names.
+    pub fn running() -> Vec<Window> {
+        if !crate::rescue::windows::interactive() || !allowed() {
+            return Vec::new();
+        }
+        let Some(ours) = session(std::process::id()) else {
+            return Vec::new();
+        };
+        let foreground = unsafe { GetForegroundWindow() };
+        // Query each candidate process once per snapshot. Never cache a PID
+        // across refreshes: the process or a window handle can be recycled.
+        let mut images = HashMap::new();
+        let mut windows: Vec<_> = handles()
+            .into_iter()
+            .filter_map(|hwnd| {
+                let pid = process_id(hwnd)?;
+                if !switchable(hwnd) {
+                    return None;
+                }
+                let exe = images
+                    .entry(pid)
+                    .or_insert_with(|| {
+                        if session(pid)? != ours {
+                            return None;
+                        }
+                        executable(pid).filter(|exe| running_image(exe))
+                    })
+                    .as_ref()?;
+                (process_id(hwnd)? == pid).then(|| Window {
+                    hwnd: hwnd as isize,
+                    pid,
+                    title: String::new(),
+                    exe: exe.clone(),
+                })
+            })
+            .collect();
+        if !mutex_absent() {
+            return Vec::new();
+        }
+        prioritize(&mut windows, foreground as isize);
+        windows
+    }
+
     /// Recheck the handle, owning process and image, never the mutable caption.
     pub fn valid(w: &Window) -> bool {
         let hwnd = w.hwnd as HWND;
         switchable(hwnd)
-            && process_id(hwnd).is_some_and(|pid| {
-                pid == w.pid && executable(pid).is_some_and(|exe| same_target(w, w.hwnd, pid, &exe))
+            && process_id(hwnd) == Some(w.pid)
+            && session(std::process::id()).is_some_and(|id| session(w.pid) == Some(id))
+            && executable(w.pid).is_some_and(|exe| {
+                process_id(hwnd).is_some_and(|pid| same_target(w, hwnd as isize, pid, &exe))
             })
     }
 
@@ -299,7 +395,7 @@ mod native {
 
     /// Request focus once. The caller must verify it later, without retrying.
     pub fn activate(w: &Window, still_active: impl Fn() -> bool) -> bool {
-        if !allowed() || !valid(w) || !still_active() {
+        if !allowed() || !still_active() || !valid(w) {
             return false;
         }
         // SAFETY: cross-process window operations accept opaque handles.
@@ -316,7 +412,7 @@ mod native {
                     return true;
                 }
             }
-            still_active() && SetForegroundWindow(hwnd) != 0
+            still_active() && valid(w) && SetForegroundWindow(hwnd) != 0
         }
     }
 }
@@ -351,13 +447,46 @@ mod tests {
 
     #[test]
     fn a_reused_window_handle_is_not_enough() {
-        let w = browser(42);
+        let mut w = browser(42);
         assert_eq!(w.title, "Example");
+        assert!(same_target(&w, 42, 10, "BROWSER.EXE"));
+        w.title.clear();
         assert!(same_target(&w, 42, 10, "BROWSER.EXE"));
         assert!(!same_target(&w, 42, 11, "browser.exe"));
         assert!(!same_target(&w, 42, 10, "other.exe"));
         assert!(!same_target(&w, 43, 10, "browser.exe"));
         assert!(!same_target(&browser(0), 0, 10, "browser.exe"));
+    }
+
+    #[test]
+    fn running_images_are_plain_app_names_without_system_or_game_overlays() {
+        for exe in [
+            "",
+            "Cometa.exe",
+            "ALLY-NEO.exe",
+            "steamwebhelper.exe",
+            "Legion-Panel.exe",
+            "Escritorio.exe",
+            "Practicar.exe",
+            "Laboratorio.exe",
+            "ShellExperienceHost.exe",
+            "StartMenuExperienceHost.exe",
+            "TextInputHost.exe",
+            "SearchHost.exe",
+            "GameBar.exe",
+            r"C:\apps\editor.exe",
+            "folder/app.exe",
+        ] {
+            assert!(!running_image(exe), "{exe}");
+        }
+        for exe in [
+            "Explorer.exe",
+            "ApplicationFrameHost.exe",
+            "T3 Code.exe",
+            "Taskmgr.exe",
+        ] {
+            assert!(running_image(exe), "{exe}");
+        }
     }
 
     #[test]
@@ -381,6 +510,9 @@ mod tests {
     fn skip_taskbars_and_menus_but_keep_dialogs_and_folders() {
         assert!(is_shell_class("Shell_SecondaryTrayWnd"));
         assert!(is_shell_class("LegionPanel.Home.v1"));
+        assert!(is_shell_class("LegionPanel.Strip.v1"));
+        assert!(is_shell_class("LegionPanel.Window.v1"));
+        assert!(is_shell_class("LegionPanel.Practice.v1"));
         assert!(is_shell_class("#32768"));
         assert!(!is_shell_class("#32770"));
         assert!(!is_shell_class("CabinetWClass"));

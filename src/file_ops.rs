@@ -2,8 +2,10 @@
 //! public entry points accept a path or a command to execute.
 use super::{Browser, Entry, Location};
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 #[derive(Clone, Debug)]
@@ -181,6 +183,11 @@ const CONFLICT: &str = "Ya existe ese nombre. No se reemplazó nada.";
 const CANCELLED: &str = "Operación cancelada.";
 const READ_ONLY: &str = "Unidad de solo lectura. Elige una de las seis carpetas de inicio.";
 const VOLUME: &str = "Solo puedes mover dentro de la misma unidad.";
+const TOO_DEEP: &str = "Se ha alcanzado la profundidad máxima.";
+const TOO_MANY: &str = "Más de 2048 elementos. Copia por partes.";
+const OMITTED: &str = "Hay elementos ocultos, enlaces o nombres no admitidos.";
+const NESTED: &str = "No puedes copiar una carpeta dentro de sí misma.";
+const INCOMPLETE: &str = "Copia sin terminar. Revisa «Copia incompleta» en el destino.";
 
 fn error(e: io::Error) -> &'static str {
     match e.kind() {
@@ -205,6 +212,8 @@ impl Location {
         let path = self.resolve().ok_or(STALE)?;
         #[cfg(windows)]
         let _parents = os::lock_chain(&path).map_err(error)?;
+        #[cfg(not(windows))]
+        os::check_parents(&path)?;
         // Recheck the selected directories after pinning their names.
         if self.resolve().as_ref() != Some(&path) {
             return Err(STALE);
@@ -248,11 +257,10 @@ impl Location {
             Err(e) => return Err(error(e)),
         }
         let depth_limit = self.stack.len() >= super::DEPTH;
-        let too_deep = "Se ha alcanzado la profundidad máxima.";
         match op {
             Operation::CreateFolder(_) => {
                 if depth_limit {
-                    return Err(too_deep);
+                    return Err(TOO_DEEP);
                 }
                 if !permitted() {
                     return Err(CANCELLED);
@@ -260,16 +268,17 @@ impl Location {
                 fs::create_dir(&target).map_err(error)?;
             }
             Operation::Copy(item) => {
-                if item.is_dir() {
-                    return Err("Solo puedes copiar archivos.");
-                }
                 let _quiet = super::media::Quiet::begin().ok_or(STALE)?;
-                let (_parent, source, _file) = item.locked(false)?;
+                let (_parent, source, file) = item.locked(false)?;
                 let still_here = || permitted() && item.parent.current();
                 if !still_here() {
                     return Err(CANCELLED);
                 }
-                os::copy(&source, &target, &still_here).map_err(error)?;
+                if item.is_dir() {
+                    copy_folder(&source, &file, &target, self.stack.len(), &still_here)?;
+                } else {
+                    os::copy(&file, &source, &target, &still_here).map_err(error)?;
+                }
             }
             Operation::Rename(ref item, _) | Operation::Move(ref item) => {
                 let (parent, source, file) = item.locked(true)?;
@@ -288,7 +297,7 @@ impl Location {
                 }
                 if item.is_dir() {
                     if depth_limit {
-                        return Err(too_deep);
+                        return Err(TOO_DEEP);
                     }
                     if dest.path.starts_with(&source) {
                         return Err("No puedes mover una carpeta dentro de sí misma.");
@@ -302,6 +311,188 @@ impl Location {
         }
         Ok(name)
     }
+}
+
+type Identity = (u64, u128);
+type CopyResult<T> = Result<T, &'static str>;
+
+// Keep only metadata in memory, opening at most one chain of directories.
+// The volume and file ID also work across drive letters, volume GUID paths,
+// short names and case aliases, where a textual prefix test is insufficient.
+#[derive(PartialEq, Eq)]
+struct Stamp {
+    id: Identity,
+    file: Option<(u64, SystemTime)>,
+}
+
+impl Stamp {
+    fn read(handle: &fs::File) -> CopyResult<Self> {
+        let m = handle.metadata().map_err(error)?;
+        if !super::ordinary(&m) {
+            return Err(OMITTED);
+        }
+        Ok(Self {
+            id: os::identity(handle)?,
+            file: if m.is_file() {
+                Some((m.len(), m.modified().map_err(error)?))
+            } else {
+                None
+            },
+        })
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct Tree {
+    stamp: Stamp,
+    children: BTreeMap<String, Tree>,
+}
+
+impl Tree {
+    /// Unlike browser listings this must account for *every* child. A hidden
+    /// entry, invalid name or read error aborts the whole operation.
+    fn inspect(
+        path: &Path,
+        handle: &fs::File,
+        destination: Identity,
+        depth: usize,
+        remaining: &mut usize,
+        permitted: &dyn Fn() -> bool,
+    ) -> CopyResult<Self> {
+        let stamp = Stamp::read(handle)?;
+        let mut children = BTreeMap::new();
+        if stamp.file.is_none() {
+            #[cfg(not(windows))]
+            os::verify(path, handle)?;
+            if stamp.id == destination {
+                return Err(NESTED);
+            }
+            if depth >= super::DEPTH {
+                return Err(TOO_DEEP);
+            }
+            for entry in fs::read_dir(path).map_err(error)? {
+                if *remaining == 0 {
+                    return Err(TOO_MANY);
+                }
+                // Permission also scans running processes. Limit that cost
+                // for read-only inspection, but check before every write.
+                if (*remaining).is_multiple_of(32) && !permitted() {
+                    return Err(CANCELLED);
+                }
+                *remaining -= 1;
+                let entry = entry.map_err(error)?;
+                let name = entry.file_name().into_string().map_err(|_| OMITTED)?;
+                if !valid_name(&name) || !super::ordinary(&entry.metadata().map_err(error)?) {
+                    return Err(OMITTED);
+                }
+                let child = path.join(&name);
+                let pinned = os::source(&child, false).map_err(error)?;
+                let node = Self::inspect(
+                    &child,
+                    &pinned,
+                    destination,
+                    depth + 1,
+                    remaining,
+                    permitted,
+                )?;
+                if children.insert(name, node).is_some() {
+                    return Err(STALE);
+                }
+            }
+        }
+        Ok(Self { stamp, children })
+    }
+
+    fn copy_into(
+        &self,
+        source: &Path,
+        stage: &Path,
+        guard: &fs::File,
+        permitted: &dyn Fn() -> bool,
+    ) -> CopyResult<Self> {
+        let stamp = Stamp::read(guard)?;
+        if stamp.file.is_some() {
+            return Err(STALE);
+        }
+        let mut children = BTreeMap::new();
+        for (name, entry) in &self.children {
+            let from = source.join(name);
+            let to = stage.join(name);
+            let pinned = os::source(&from, false).map_err(error)?;
+            if Stamp::read(&pinned)? != entry.stamp {
+                return Err(STALE);
+            }
+            if !permitted() {
+                return Err(CANCELLED);
+            }
+            #[cfg(not(windows))]
+            os::verify(stage, guard)?;
+            let copied = if let Some((bytes, _)) = entry.stamp.file {
+                os::copy(&pinned, &from, &to, permitted).map_err(error)?;
+                let output = os::source(&to, false).map_err(error)?;
+                let stamp = Stamp::read(&output)?;
+                if stamp.file.map(|f| f.0) != Some(bytes) {
+                    return Err(STALE);
+                }
+                Self {
+                    stamp,
+                    children: BTreeMap::new(),
+                }
+            } else {
+                fs::create_dir(&to).map_err(error)?;
+                let directory = os::source(&to, false).map_err(error)?;
+                entry.copy_into(&from, &to, &directory, permitted)?
+            };
+            children.insert(name.clone(), copied);
+        }
+        Ok(Self { stamp, children })
+    }
+}
+
+fn copy_folder(
+    source: &Path,
+    root: &fs::File,
+    target: &Path,
+    depth: usize,
+    permitted: &dyn Fn() -> bool,
+) -> CopyResult<()> {
+    let dest = target.parent().ok_or(INVALID)?;
+    let directory = os::source(dest, false).map_err(error)?;
+    let destination = Stamp::read(&directory)?.id;
+    let inspect = |path: &Path, file: &fs::File| {
+        let mut remaining = super::LIMIT;
+        Tree::inspect(path, file, destination, depth, &mut remaining, permitted)
+    };
+    let plan = inspect(source, root)?;
+    if !permitted() {
+        return Err(CANCELLED);
+    }
+    // Create exclusively beside the final name. Never merge with an old
+    // attempt, never recursively delete a tree someone else could have edited.
+    let nonce = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(|_| STALE)?;
+    let stage = dest.join(format!("Copia incompleta - {:x}", nonce.as_nanos()));
+    #[cfg(not(windows))]
+    os::verify(dest, &directory)?;
+    fs::create_dir(&stage).map_err(error)?;
+    let output = os::source(&stage, true).map_err(|_| INCOMPLETE)?;
+    let copy = || {
+        let copied = plan.copy_into(source, &stage, &output, permitted)?;
+        // Detect a new, removed or replaced entry on either side before
+        // publishing. A changed card invalidates the permission callback.
+        if !permitted() || inspect(source, root)? != plan || inspect(&stage, &output)? != copied {
+            return Err(STALE);
+        }
+        if !permitted() {
+            return Err(CANCELLED);
+        }
+        #[cfg(not(windows))]
+        os::verify(&stage, &output)?;
+        // The entire folder becomes visible under its final name at once.
+        os::rename(&output, &stage, target).map_err(error)
+    };
+    copy().map_err(|_| INCOMPLETE)
 }
 
 #[cfg(windows)]
@@ -320,6 +511,46 @@ mod os {
 
     pub fn wide(path: &Path) -> Vec<u16> {
         path.as_os_str().encode_wide().chain([0]).collect()
+    }
+
+    pub fn identity(file: &fs::File) -> CopyResult<Identity> {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the live file handle and writable structure span this call.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(error(io::Error::last_os_error()));
+        }
+        if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 && info.nNumberOfLinks > 1 {
+            return Err(OMITTED);
+        }
+        // Prefer the full ReFS identifier. Some removable filesystems only
+        // support the older file-index query above.
+        let mut id = FILE_ID_INFO::default();
+        if unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileIdInfo,
+                (&raw mut id).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        } != 0
+        {
+            return Ok((
+                id.VolumeSerialNumber,
+                u128::from_le_bytes(id.FileId.Identifier),
+            ));
+        }
+        use windows_sys::Win32::Foundation::{
+            ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+        };
+        let err = io::Error::last_os_error();
+        if !matches!(
+            err.raw_os_error().map(|e| e as u32),
+            Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER)
+        ) {
+            return Err(error(err));
+        }
+        let index = (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow);
+        Ok((u64::from(info.dwVolumeSerialNumber), index))
     }
 
     /// Pin every directory from the drive down, opening reparse points as
@@ -424,7 +655,12 @@ mod os {
         }
     }
 
-    pub fn copy(source: &Path, target: &Path, permitted: &dyn Fn() -> bool) -> io::Result<()> {
+    pub fn copy(
+        _: &fs::File,
+        source: &Path,
+        target: &Path,
+        permitted: &dyn Fn() -> bool,
+    ) -> io::Result<()> {
         // Use the native copier to retain NTFS streams, including zone
         // information. COPY_SYMLINK makes even a dangling destination link
         // conflict. The source is already verified and pinned, never a link.
@@ -463,6 +699,30 @@ mod os {
     use super::*;
     use std::io::{Read, Write};
 
+    pub fn identity(file: &fs::File) -> CopyResult<Identity> {
+        use std::os::unix::fs::MetadataExt;
+        let m = file.metadata().map_err(error)?;
+        if m.is_file() && m.nlink() > 1 {
+            return Err(OMITTED);
+        }
+        Ok((m.dev(), u128::from(m.ino())))
+    }
+
+    pub fn check_parents(path: &Path) -> CopyResult<()> {
+        if !path.ancestors().all(super::super::directory) {
+            return Err(STALE);
+        }
+        Ok(())
+    }
+
+    pub fn verify(path: &Path, guard: &fs::File) -> CopyResult<()> {
+        check_parents(path)?;
+        if identity(&fs::File::open(path).map_err(error)?)? != identity(guard)? {
+            return Err(STALE);
+        }
+        Ok(())
+    }
+
     pub fn source(path: &Path, _: bool) -> io::Result<fs::File> {
         if !super::super::ordinary(&fs::symlink_metadata(path)?) {
             return Err(io::ErrorKind::NotFound.into());
@@ -470,8 +730,12 @@ mod os {
         fs::File::open(path)
     }
 
-    pub fn copy(source: &Path, target: &Path, permitted: &dyn Fn() -> bool) -> io::Result<()> {
-        let mut input = fs::File::open(source)?;
+    pub fn copy(
+        mut input: &fs::File,
+        _: &Path,
+        target: &Path,
+        permitted: &dyn Fn() -> bool,
+    ) -> io::Result<()> {
         let mut output = fs::File::create_new(target)?;
         let mut buf = vec![0; 65536];
         let result = (|| {
@@ -770,10 +1034,10 @@ mod tests {
         );
         b.enter(0);
         assert!(b.location.apply(Move(folder.clone()), &yes).is_err());
+        assert_eq!(b.location.apply(Copy(folder.clone()), &yes), Err(NESTED));
         b.up().unwrap();
         refresh(&mut b);
         b.enter(1);
-        assert!(b.location.apply(Copy(folder.clone()), &yes).is_err());
         b.location.apply(Move(folder), &yes).unwrap();
         refresh(&mut b);
         b.location
@@ -783,6 +1047,194 @@ mod tests {
             fs::read(dir.0.join("B/Nueva/file.txt")).unwrap(),
             b"preserve"
         );
+    }
+
+    fn folder_pair() -> (Fixture, Item, Location) {
+        let dir = Fixture::new();
+        fs::create_dir(dir.0.join("A")).unwrap();
+        fs::create_dir(dir.0.join("B")).unwrap();
+        let mut b = dir.browser();
+        let source = b.item(0).unwrap();
+        assert!(b.enter(1));
+        (dir, source, b.location)
+    }
+
+    fn unfinished(dir: &Fixture) -> Option<PathBuf> {
+        fs::read_dir(dir.0.join("B"))
+            .unwrap()
+            .map(|child| child.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("Copia incompleta")
+            })
+    }
+
+    #[test]
+    fn copy_publishes_all_entries_and_never_merges_an_existing_folder() {
+        let (dir, source, dest) = folder_pair();
+        fs::create_dir_all(dir.0.join("A/Fotos/Vacía")).unwrap();
+        fs::write(dir.0.join("A/Fotos/nota.txt"), b"original").unwrap();
+        fs::write(dir.0.join("A/zero"), []).unwrap();
+        let op = Operation::Copy(source);
+        assert_eq!(dest.apply(op.clone(), &|| true).unwrap(), "A");
+        assert!(unfinished(&dir).is_none());
+        assert!(dir.0.join("B/A/Fotos/Vacía").is_dir());
+        assert_eq!(fs::read(dir.0.join("B/A/zero")).unwrap(), b"");
+        assert_eq!(
+            fs::read(dir.0.join("B/A/Fotos/nota.txt")).unwrap(),
+            b"original"
+        );
+        fs::write(dir.0.join("A/Fotos/nota.txt"), b"other").unwrap();
+        assert_eq!(dest.apply(op, &|| true), Err(CONFLICT));
+        assert_eq!(
+            fs::read(dir.0.join("B/A/Fotos/nota.txt")).unwrap(),
+            b"original"
+        );
+    }
+
+    #[test]
+    fn copy_accepts_an_empty_folder() {
+        let (dir, source, dest) = folder_pair();
+        dest.apply(Operation::Copy(source), &|| true).unwrap();
+        assert!(dir.0.join("A").is_dir());
+        assert!(dir.0.join("B/A").is_dir());
+        assert!(unfinished(&dir).is_none());
+    }
+
+    #[test]
+    fn preflight_checks_the_destination_identity_even_under_another_root() {
+        let (dir, source, _) = folder_pair();
+        fs::create_dir(dir.0.join("A/Sub")).unwrap();
+        let mut alias = dir.browser().location;
+        // Distinct lexical roots resolving to the very same directory.
+        alias.root = Some(dir.0.join("B/../A/Sub"));
+        assert_eq!(alias.apply(Operation::Copy(source), &|| true), Err(NESTED));
+        assert_eq!(fs::read_dir(dir.0.join("A/Sub")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn no_partial_listing_or_unsupported_name_becomes_a_copy() {
+        let (dir, source, dest) = folder_pair();
+        fs::create_dir(dir.0.join("A/Sub")).unwrap();
+        fs::write(dir.0.join("A/Sub/file"), b"data").unwrap();
+        let root = dir.0.join("A");
+        let file = os::source(&root, false).unwrap();
+        let other = os::source(&dir.0.join("B"), false).unwrap();
+        let id = os::identity(&other).unwrap();
+        let inspect =
+            |depth, mut budget| Tree::inspect(&root, &file, id, depth, &mut budget, &|| true).err();
+        assert_eq!(inspect(1, 1), Some(TOO_MANY));
+        assert_eq!(inspect(super::super::DEPTH - 1, 2), Some(TOO_DEEP));
+        assert_eq!(inspect(1, 2), None);
+        fs::write(dir.0.join("A/Sub/.private"), b"skip").unwrap();
+        assert_eq!(dest.apply(Operation::Copy(source), &|| true), Err(OMITTED));
+        assert_eq!(fs::read_dir(dir.0.join("B")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn hard_links_cannot_smuggle_another_file_into_a_folder_copy() {
+        let (dir, source, dest) = folder_pair();
+        let outside = dir.0.join("other.txt");
+        fs::write(&outside, b"private").unwrap();
+        fs::hard_link(&outside, dir.0.join("A/link.txt")).unwrap();
+        assert_eq!(dest.apply(Operation::Copy(source), &|| true), Err(OMITTED));
+        assert_eq!(fs::read(outside).unwrap(), b"private");
+        assert_eq!(fs::read_dir(dir.0.join("B")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn cancelled_folders_are_never_published_or_recursively_removed() {
+        let (dir, source, dest) = folder_pair();
+        fs::write(dir.0.join("A/item"), b"safe").unwrap();
+        let op = Operation::Copy(source);
+        let calls = Cell::new(0);
+        assert_eq!(
+            dest.apply(op.clone(), &|| {
+                calls.set(calls.get() + 1);
+                calls.get() < 3
+            }),
+            Err(CANCELLED)
+        );
+        assert!(unfinished(&dir).is_none());
+        let cancel = || {
+            if let Some(stage) = unfinished(&dir) {
+                fs::write(stage.join("unrelated"), b"keep").unwrap();
+                return false;
+            }
+            true
+        };
+        assert_eq!(dest.apply(op, &cancel), Err(INCOMPLETE));
+        assert_eq!(
+            fs::read(unfinished(&dir).unwrap().join("unrelated")).unwrap(),
+            b"keep"
+        );
+        assert_eq!(fs::read(dir.0.join("A/item")).unwrap(), b"safe");
+        assert!(!dir.0.join("B/A").exists());
+    }
+
+    #[test]
+    fn changes_during_transfer_do_not_publish_or_overwrite_a_folder() {
+        for extra in ["A/new", "B/A/other", "stage"] {
+            let (dir, source, dest) = folder_pair();
+            fs::write(dir.0.join("A/item"), b"safe").unwrap();
+            let changed = Cell::new(false);
+            let inject = || {
+                if let Some(stage) = unfinished(&dir)
+                    && !changed.replace(true)
+                {
+                    if extra == "B/A/other" {
+                        fs::create_dir(dir.0.join("B/A")).unwrap();
+                    }
+                    let path = if extra == "stage" {
+                        stage.join("other")
+                    } else {
+                        dir.0.join(extra)
+                    };
+                    fs::write(path, b"preserve").unwrap();
+                }
+                true
+            };
+            assert_eq!(
+                dest.apply(Operation::Copy(source), &inject),
+                Err(INCOMPLETE)
+            );
+            let path = if extra == "stage" {
+                unfinished(&dir).unwrap().join("other")
+            } else {
+                dir.0.join(extra)
+            };
+            assert_eq!(fs::read(path).unwrap(), b"preserve");
+            assert!(!dir.0.join("B/A/item").exists());
+            assert_eq!(fs::read(dir.0.join("A/item")).unwrap(), b"safe");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_copy_rejects_source_links_and_replaced_staging_directories() {
+        use std::os::unix::fs::symlink;
+        let (dir, source, dest) = folder_pair();
+        let op = Operation::Copy(source);
+        symlink(dir.0.join("B"), dir.0.join("A/link")).unwrap();
+        assert_eq!(dest.apply(op.clone(), &|| true), Err(OMITTED));
+        assert!(unfinished(&dir).is_none());
+        fs::remove_file(dir.0.join("A/link")).unwrap();
+        fs::write(dir.0.join("A/file"), b"data").unwrap();
+        fs::create_dir(dir.0.join("Other")).unwrap();
+        let replace = || {
+            if let Some(stage) = unfinished(&dir)
+                && !stage.is_symlink()
+            {
+                fs::rename(&stage, dir.0.join("Old")).unwrap();
+                symlink(dir.0.join("Other"), stage).unwrap();
+            }
+            true
+        };
+        assert_eq!(dest.apply(op, &replace), Err(INCOMPLETE));
+        assert_eq!(fs::read_dir(dir.0.join("Other")).unwrap().count(), 0);
+        assert!(!dir.0.join("B/A").exists());
     }
 
     #[test]

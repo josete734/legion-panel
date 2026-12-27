@@ -36,18 +36,20 @@ def licenses() -> bytes:
 
 def executable(exe: Path, version: str) -> bytes:
     binary = exe.read_bytes()
+    console = exe.name == "laboratorio.exe"
     if len(binary) < 64:
         raise SystemExit("Truncated executable")
     pe = struct.unpack_from("<I", binary, 60)[0]
     if (pe + 94 > len(binary) or binary[:2] != b"MZ" or binary[pe:pe+6] != b"PE\0\0\x64\x86"
             or struct.unpack_from("<H", binary, pe+24)[0] != 0x20B
-            or struct.unpack_from("<H", binary, pe+24+68)[0] != 2
+            or struct.unpack_from("<H", binary, pe+24+68)[0] != (3 if console else 2)
             or b'level="asInvoker"' not in binary or b"PerMonitorV2" not in binary):
-        raise SystemExit("Expected a Windows x64 GUI binary with a per-user DPI-aware manifest")
+        raise SystemExit(f"Unexpected x64 binary, subsystem or manifest in {exe.name}")
     manifest = (ROOT / "resources/panel.manifest").read_bytes()
     identity = exe.name
     variants = {"practicar.exe": (b"LegionPractice", b"Practicar"),
-                "escritorio.exe": (b"LegionDesktop", b"Escritorio")}
+                "escritorio.exe": (b"LegionDesktop", b"Escritorio"),
+                "laboratorio.exe": (b"LegionLab", b"Laboratorio")}
     if identity in variants:
         product, suffix = variants[identity]
         manifest = manifest.replace(b"LegionPanel", product).replace(b"Legion Panel", b"Legion Panel - " + suffix)
@@ -67,7 +69,15 @@ def executable(exe: Path, version: str) -> bytes:
         raise SystemExit(f"Missing session state check in {exe.name}")
     if identity == "escritorio.exe" and not {"EnumWindows", "ShowWindowAsync", "QueryFullProcessImageNameW"} <= imports:
         raise SystemExit("Missing desktop ownership or recovery checks")
+    if console:
+        forbidden = {"SendInput", "ExitWindowsEx", "PostMessageW", "ShowWindowAsync",
+                     "RegSetValueExW", "RegDeleteValueW", "RegCreateKeyExW", "CreateProcessW"}
+        probes = {"RegGetValueW", "IsWindowVisible", "QueryFullProcessImageNameW",
+                  "MonitorFromWindow", "DwmGetWindowAttribute", "SendMessageTimeoutW"}
+        if forbidden & imports or not probes <= imports:
+            raise SystemExit("Unexpected capabilities in the lab probe")
     required = {"practicar.exe": input_apis, "escritorio.exe": rescue_apis,
+                "laboratorio.exe": {"GetShellWindow"},
                 "legion-panel.exe": live_apis | input_apis | rescue_apis}
     if imports & required["legion-panel.exe"] != required[identity]:
         raise SystemExit(f"Unexpected Windows imports in {exe.name}")
@@ -95,13 +105,22 @@ def package(exe: Path) -> None:
         raise SystemExit("Package using the LLVM-MinGW toolchain from scripts/windows.sh")
     llvm = Path(compiler).parent.parent
     files["licenses/llvm-mingw.txt"] = (llvm / "LICENSE.TXT").read_bytes()
+    lab = {
+        "Laboratorio.exe": executable(exe.with_name("laboratorio.exe"), version),
+        "LABORATORIO.md": (ROOT / "LABORATORIO.md").read_bytes(),
+        **{k: v for k, v in files.items() if k.startswith("licenses/")},
+    }
+    write_archive(f"Legion-Panel-{version}-win-x64", files)
+    write_archive(f"Legion-Lab-{version}-win-x64", lab)
+
+
+def write_archive(name: str, files: dict[str, bytes]) -> None:
     if not all(files.values()):
         raise SystemExit("Missing package contents or license notices")
     files["SHA256SUMS.txt"] = "".join(
         f"{sha256(data).hexdigest()}  {name}\n" for name, data in sorted(files.items())
     ).encode()
     OUT.mkdir(exist_ok=True)
-    name = f"Legion-Panel-{version}-win-x64"
     archive = OUT / (name + ".zip")
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for path, data in files.items():

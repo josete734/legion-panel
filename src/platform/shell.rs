@@ -119,6 +119,9 @@ pub(super) struct Shell {
     origin: Option<Window>,
     from_home: bool,
     pub return_home: bool,
+    running: Vec<Window>,
+    running_front: isize,
+    next_tasks: u64,
     verify: Option<Window>,
     input: Input,
     slot: Option<usize>,
@@ -187,6 +190,9 @@ impl Shell {
             origin: None,
             from_home: false,
             return_home: false,
+            running: Vec::new(),
+            running_front: 0,
+            next_tasks: 0,
             verify: None,
             input: Input::default(),
             slot: None,
@@ -344,7 +350,8 @@ impl Shell {
         };
         s.looks = s.windows.iter().map(window).collect();
         // Reading them all takes time and memory, so only when they are to be seen.
-        let all = matches!(s.nav.page(), Page::Library | Page::Edit | Page::Replace);
+        let all =
+            self.visible && matches!(s.nav.page(), Page::Library | Page::Edit | Page::Replace);
         for (i, source) in self.sources.iter().enumerate() {
             if let Some(source) = source
                 && (all || s.favorites.contains(&i))
@@ -405,21 +412,161 @@ impl Shell {
     // At rehearsal startup the desktop is already usable while Windows is
     // still returning the installed apps and their icons. Drain only ready
     // replies. The dock defers this during a gesture so targets stay put.
-    pub fn refresh_pins(&mut self) -> bool {
+    pub fn refresh_pins(
+        &mut self,
+        strip: Option<&legion_panel::dock::Strip>,
+        folded: bool,
+    ) -> bool {
         if self.visible || !self.s.rehearsal {
             return false;
         }
-        let changed = self.take_apps();
+        let mut changed = self.take_apps();
         if self.icons.poll() || changed {
             self.dress();
+            changed = true;
+        }
+        let Some(strip) = strip.filter(|_| !folded) else {
+            return changed;
+        };
+        let time = now();
+        if time >= self.next_tasks {
+            self.icons.ask(&Source::Running);
+            self.next_tasks = time + 1500;
+        }
+        let front = unsafe { GetForegroundWindow() } as isize;
+        if let Some(mut tasks) = self.icons.take_running() {
+            // A narrow or rotated bar may hide the pins. Keep those apps
+            // eligible as running shortcuts when no pin can reach them.
+            let pinned: Vec<_> = strip
+                .targets
+                .iter()
+                .filter_map(|(_, action)| match *action {
+                    legion_panel::dock::Shortcut::Favorite(id) => {
+                        self.s.catalog.get(id).map(|app| app.exe.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            tasks.retain(|w| !self.game_window(w));
+            let next = legion_panel::running::ordered_for_foreground(
+                &self.running,
+                tasks,
+                &pinned,
+                3,
+                front,
+            );
+            let key = |w: &Window| (w.hwnd, w.pid);
+            changed |= self.running.iter().map(key).ne(next.iter().map(key));
+            self.running = next;
+            self.icons.keep_tasks(&self.running);
+            for w in &self.running {
+                let (hwnd, pid) = key(w);
+                self.icons.ask(&Source::Task { hwnd, pid });
+            }
+        }
+        self.update_front() || changed
+    }
+
+    pub fn update_front(&mut self) -> bool {
+        let front = unsafe { GetForegroundWindow() } as isize;
+        std::mem::replace(&mut self.running_front, front) != front
+    }
+
+    pub fn running_items(
+        &self,
+    ) -> impl Iterator<Item = (String, legion_panel::dock::Running)> + '_ {
+        self.running.iter().enumerate().map(|(index, w)| {
+            let (hwnd, pid) = (w.hwnd, w.pid);
+            let icon = self
+                .icons
+                .get(&Source::Task { hwnd, pid })
+                .and_then(|f| f.icon.clone());
+            let name = self
+                .s
+                .catalog
+                .iter()
+                .find(|app| app.exe.eq_ignore_ascii_case(&w.exe))
+                .map_or_else(|| stem(&w.exe), |app| app.name.as_str());
+            let mut label = name.to_string();
+            if self
+                .running
+                .iter()
+                .filter(|other| other.exe.eq_ignore_ascii_case(&w.exe))
+                .count()
+                > 1
+            {
+                let ordinal = self.running[..=index]
+                    .iter()
+                    .filter(|other| other.exe.eq_ignore_ascii_case(&w.exe))
+                    .count();
+                label.push_str(&format!(" · {ordinal}"));
+            }
+            (
+                label,
+                legion_panel::dock::Running {
+                    icon,
+                    active: self.running_front == hwnd,
+                },
+            )
+        })
+    }
+
+    pub fn forget_tasks(&mut self) {
+        self.running.clear();
+        self.running_front = 0;
+        self.next_tasks = 0;
+        self.icons.forget_windows();
+    }
+
+    fn game_window(&self, w: &Window) -> bool {
+        is_game_client(&w.exe)
+            || self
+                .s
+                .catalog
+                .iter()
+                .any(|a| a.game && a.exe.eq_ignore_ascii_case(&w.exe))
+    }
+
+    fn focus_shortcut(&mut self, w: &Window, front: HWND) -> bool {
+        if self.game_window(w) || !super::available_session() {
+            return false;
+        }
+        if desktop::is_foreground(w) {
             return true;
         }
-        false
+        let current = || {
+            super::available_session()
+                && unsafe { GetForegroundWindow() == front }
+                && desktop::allowed()
+        };
+        if !desktop::activate(w, current) {
+            return false;
+        }
+        self.verify = Some(Window {
+            title: String::new(),
+            ..w.clone()
+        });
+        unsafe {
+            SetTimer(self.hwnd, VERIFY_TIMER, 300, None);
+        }
+        true
     }
     pub fn shortcut(&mut self, action: legion_panel::dock::Shortcut) {
         use legion_panel::dock::Shortcut;
         match action {
             Shortcut::Open(page) => self.open_at(Some(page)),
+            Shortcut::Running(index) => {
+                if self.s.rehearsal
+                    && !self.visible
+                    && self.permitted()
+                    && let Some(w) = self.running.get(index).cloned()
+                {
+                    // A stale task never launches a replacement or activates
+                    // the next app occupying the same slot.
+                    self.focus_shortcut(&w, unsafe { GetForegroundWindow() });
+                    self.next_tasks = 0;
+                }
+            }
             Shortcut::Favorite(i) => {
                 let Some(app) = self.s.catalog.get(i).cloned() else {
                     return;
@@ -432,24 +579,14 @@ impl Shell {
                 let front = unsafe { GetForegroundWindow() };
                 let still_here = || unsafe { GetForegroundWindow() == front } && desktop::allowed();
                 if !app.game && !app.exe.is_empty() {
-                    let found: Vec<_> = desktop::list(self.hwnd as isize)
+                    let found: Vec<_> = desktop::running()
                         .into_iter()
                         .filter(|w| w.exe.eq_ignore_ascii_case(&app.exe))
                         .collect();
-                    if let [w] = found.as_slice() {
-                        if desktop::is_foreground(w) {
-                            return;
-                        }
-                        if desktop::activate(w, still_here) {
-                            self.verify = Some(Window {
-                                title: String::new(),
-                                ..w.clone()
-                            });
-                            unsafe {
-                                SetTimer(self.hwnd, VERIFY_TIMER, 300, None);
-                            }
-                            return;
-                        }
+                    if let [w] = found.as_slice()
+                        && self.focus_shortcut(w, front)
+                    {
+                        return;
                     }
                 }
                 if !still_here() {
@@ -671,7 +808,7 @@ impl Shell {
             ShowWindow(self.hwnd, SW_HIDE);
         }
         self.view.clear();
-        self.icons.forget_windows();
+        self.forget_tasks();
         (self.news, self.leaving) = (false, false);
         (self.light_read, self.out) = (false, false);
         self.origin = None;
@@ -820,6 +957,12 @@ impl Shell {
                 self.s.work.request.as_ref(),
                 Some(Request::Change(Operation::Copy(_) | Operation::Move(_)))
             );
+            let timeout = match self.s.work.request.as_ref() {
+                Some(Request::Change(Operation::Copy(item))) if item.is_dir() => {
+                    "Comprueba si quedó una «Copia incompleta» en el destino."
+                }
+                _ => "Comprueba el destino antes de volver a intentarlo.",
+            };
             self.leave_actions();
             match result {
                 Some(Ok(name)) => {
@@ -830,11 +973,7 @@ impl Shell {
                     self.read_folder(Some((name, 0)));
                 }
                 other => {
-                    self.tell(
-                        other
-                            .and_then(Result::err)
-                            .unwrap_or("Comprueba el destino antes de volver a intentarlo."),
-                    );
+                    self.tell(other.and_then(Result::err).unwrap_or(timeout));
                     self.read_folder(None);
                 }
             }
@@ -970,12 +1109,7 @@ impl Shell {
         let hwnd = w.hwnd as HWND;
         // SAFETY: query only. The handle is validated again on execution.
         let (maximized, minimized) = unsafe { (IsZoomed(hwnd) != 0, IsIconic(hwnd) != 0) };
-        let game = is_game_client(&w.exe)
-            || self
-                .s
-                .catalog
-                .iter()
-                .any(|a| a.game && a.exe.eq_ignore_ascii_case(&w.exe));
+        let game = self.game_window(&w);
         self.open_menu(Menu::window(
             w,
             self.s.window_name(i).into(),
@@ -1278,8 +1412,7 @@ impl Shell {
         }
     }
     fn choose_window(&mut self, w: Window) {
-        let known = |a: &App| a.game && a.exe.eq_ignore_ascii_case(&w.exe);
-        if is_game_client(&w.exe) || self.s.catalog.iter().any(known) {
+        if self.game_window(&w) {
             self.s.game = Some(Game::Window(w));
             self.s.nav.push(Page::Game);
             self.guard.show_game_prompt(now());
@@ -1492,16 +1625,6 @@ impl Shell {
             Page::Files if self.s.files.is_drive_list() => self.reload(),
             Page::Files if !self.s.files.query.is_empty() => self.filter_files(""),
             Page::Files if self.s.typing => self.typing(false),
-            Page::Files
-                if self.s.files.on_drive()
-                    && self
-                        .s
-                        .files
-                        .at(self.s.nav.selected())
-                        .is_some_and(|e| e.directory) =>
-            {
-                self.file_menu(None)
-            }
             Page::Files if !self.s.files.failed => self.file_menu(
                 self.s
                     .files

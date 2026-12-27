@@ -4,7 +4,7 @@ use super::{keyboard, win::*};
 use legion_panel::{
     canvas::Image,
     desktop,
-    dock::{Shortcut, Status, Strip, reserved_height},
+    dock::{FOCUS_MS, Running, Shortcut, Status, Strip, reserved_height},
     input::Swipe,
     layout::Rect,
 };
@@ -215,6 +215,7 @@ impl AppBar {
 struct Motion {
     from: Strip,
     start: u64,
+    focus_only: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -245,7 +246,8 @@ pub(super) struct Dock {
     appbar: AppBar,
     buttons: Vec<HWND>,
     bitmap: Option<Bitmap>,
-    labels: Vec<(usize, String)>,
+    labels: Vec<(Shortcut, String)>,
+    running: Vec<Running>,
     motion: Option<Motion>,
     folded: bool,
     home: bool,
@@ -321,6 +323,7 @@ impl Dock {
             }
             self.timer = false;
             self.pins.clear();
+            self.running.clear();
             self.labels.clear();
         }
         self.hide();
@@ -350,8 +353,8 @@ impl Dock {
         if self.timer {
             return true;
         }
-        self.set_pins(shell);
         self.home = shell.rehearsing();
+        self.set_pins(shell);
         if !self.create() {
             self.pause();
             return false;
@@ -366,11 +369,32 @@ impl Dock {
     }
     fn set_pins(&mut self, shell: &super::Shell) -> bool {
         let next = shell.pins();
-        let labels: Vec<_> = next
+        let mut labels: Vec<_> = next
             .iter()
-            .filter_map(|(id, _)| shell.dock_label(*id).map(|name| (*id, name)))
+            .filter_map(|(id, _)| {
+                shell
+                    .dock_label(*id)
+                    .map(|name| (Shortcut::Favorite(*id), name))
+            })
+            .collect();
+        let running: Vec<_> = shell
+            .running_items()
+            .enumerate()
+            .map(|(index, (name, item))| {
+                labels.push((Shortcut::Running(index), name));
+                item
+            })
             .collect();
         if self.labels == labels
+            && self.running.len() == running.len()
+            && self.running.iter().zip(&running).all(|(a, b)| {
+                a.active == b.active
+                    && match (&a.icon, &b.icon) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => std::rc::Rc::ptr_eq(a, b),
+                        _ => false,
+                    }
+            })
             && self.pins.len() == next.len()
             && self
                 .pins
@@ -384,6 +408,7 @@ impl Dock {
             self.clear_buttons();
         }
         self.labels = labels;
+        self.running = running;
         self.pins = next;
         true
     }
@@ -427,9 +452,16 @@ impl Dock {
         self.cancel();
         self.paint(status, slot);
     }
+    fn draw(&self, status: Status, pressed: Option<Shortcut>) -> Strip {
+        if self.home {
+            status.draw_with_running(pressed, &self.pins, &self.running)
+        } else {
+            status.draw(pressed, &self.pins)
+        }
+    }
     fn paint(&mut self, status: Status, slot: Rect) {
         self.finish_motion();
-        let strip = status.draw_with_home(self.pressed.map(|p| p.action), &self.pins, self.home);
+        let strip = self.draw(status, self.pressed.map(|p| p.action));
         let changed = self.buttons.is_empty()
             || self
                 .shown
@@ -540,10 +572,7 @@ impl Dock {
         self.clear_buttons();
         let (x, y) = self.offset(strip, slot);
         for (i, &(r, action)) in strip.targets.iter().enumerate() {
-            let name = self
-                .labels
-                .iter()
-                .find(|(j, _)| action == Shortcut::Favorite(*j));
+            let name = self.labels.iter().find(|(j, _)| action == *j);
             let label = action.label(name.map(|(_, s)| s.as_str()), self.folded);
             let id = i + 1;
             // SAFETY: a real, visible child control per shortcut. Its hit
@@ -588,23 +617,54 @@ impl Dock {
         let Some(&(mut status, slot, _)) = self.shown.as_ref() else {
             return;
         };
+        self.finish_motion();
         self.clear_buttons();
         self.folded = !self.folded;
         if !calm() && !status.palette.high && unsafe { SetTimer(self.hwnd, MOTION, 12, None) != 0 }
         {
             self.motion = Some(Motion {
-                from: status.draw_with_home(None, &self.pins, self.home),
+                from: self.draw(status, None),
                 start: now(),
+                focus_only: false,
             });
             status.folded = self.folded;
-            self.shown = Some((
-                status,
-                slot,
-                status.draw_with_home(None, &self.pins, self.home),
-            ));
+            self.shown = Some((status, slot, self.draw(status, None)));
             self.step();
         } else {
             status.folded = self.folded;
+            self.paint(status, slot);
+        }
+    }
+
+    /// React to the actual foreground after a tap, not a requested index.
+    /// Keyboard and unrelated foreground changes keep the ordinary refresh.
+    pub fn focus_changed(&mut self, shell: &mut super::Shell) {
+        let Some(&(status, slot, _)) = self.shown.as_ref() else {
+            return;
+        };
+        if !self.home
+            || self.folded
+            || !super::available_session()
+            || !shell.update_front()
+            || !self.set_pins(shell)
+        {
+            return;
+        }
+        self.finish_motion();
+        let to = self.draw(status, None);
+        if !status.palette.high
+            && !calm()
+            && !self.buttons.is_empty()
+            && let Some((_, _, from)) = self.shown.as_mut()
+            && from.targets == to.targets
+            && unsafe { SetTimer(self.hwnd, MOTION, 12, None) != 0 }
+        {
+            self.motion = Some(Motion {
+                from: std::mem::replace(from, to),
+                start: now(),
+                focus_only: true,
+            });
+        } else {
             self.paint(status, slot);
         }
     }
@@ -613,7 +673,19 @@ impl Dock {
         let (Some(motion), Some((status, slot, to))) = (&self.motion, &self.shown) else {
             return;
         };
-        let elapsed = now().saturating_sub(motion.start) as f32;
+        let elapsed = now().saturating_sub(motion.start);
+        if motion.focus_only {
+            let image = to.focus_frame(&motion.from, elapsed);
+            let slot = *slot;
+            if elapsed >= FOCUS_MS {
+                self.finish_motion();
+            }
+            if !self.upload(&image, slot) {
+                self.hide();
+            }
+            return;
+        }
+        let elapsed = elapsed as f32;
         let duration = if status.folded { 145. } else { 185. };
         if elapsed >= duration {
             self.paint(*status, *slot);
@@ -635,6 +707,12 @@ impl Dock {
         if action == Shortcut::Fold {
             self.fold();
             None
+        } else if matches!(action, Shortcut::Running(_) | Shortcut::Home) {
+            // A direct focus transfer needs neither panel nor backdrop.
+            if let Some((status, slot, _)) = self.shown.as_ref() {
+                self.paint(*status, *slot);
+            }
+            Some(action)
         } else {
             self.before_capture();
             Some(action)
@@ -662,7 +740,8 @@ impl Dock {
                 let changed = self.pressed.is_none()
                     && self.motion.is_none()
                     && now().saturating_sub(self.last_release) > 240
-                    && shell.refresh_pins()
+                    && shell
+                        .refresh_pins(self.shown.as_ref().map(|(_, _, strip)| strip), self.folded)
                     && self.set_pins(shell);
                 self.refresh(changed);
             }
@@ -687,7 +766,11 @@ impl Dock {
             dispatch(msg);
             return Ok(None);
         }
-        if self.motion.is_some() {
+        if self
+            .motion
+            .as_ref()
+            .is_some_and(|motion| !motion.focus_only)
+        {
             return Ok(None);
         }
         let Some((status, work, strip)) = &self.shown else {

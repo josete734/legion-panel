@@ -15,6 +15,7 @@ pub mod media;
 pub mod panel;
 pub mod practice;
 pub mod rescue;
+pub mod running;
 pub mod stage;
 pub mod tasks;
 pub mod ui;

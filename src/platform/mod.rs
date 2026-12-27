@@ -229,7 +229,12 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
                 Ok(Some(legion_panel::dock::Shortcut::Home)) => {
                     if let Some(home) = &mut home {
                         shell.show_home(home);
+                        dock.focus_changed(&mut shell);
                     }
+                }
+                Ok(Some(action @ legion_panel::dock::Shortcut::Running(_))) => {
+                    shell.shortcut(action);
+                    dock.focus_changed(&mut shell);
                 }
                 Ok(Some(action)) => shell.shortcut(action),
                 Ok(None) => (),
@@ -265,6 +270,9 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
             check = now() + 1000;
         }
         let current = (available_session() && !shell.exit, shell.pad_enabled());
+        if previous.0 && !current.0 && home.is_some() {
+            shell.forget_tasks();
+        }
         if std::mem::take(&mut shell.return_home)
             && current.0
             && let Some(home) = &mut home

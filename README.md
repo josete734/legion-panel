@@ -1,6 +1,13 @@
 # Legion Panel
 
-Panel portátil en español para la Lenovo Legion Go original (8APU1) con Windows 11 x64. La [guía de uso](LEEME.txt) explica los controles y la retirada. La 0.6.1 está probada por SSH en la consola bloqueada. Falta la validación interactiva.
+Panel portátil en español para la Lenovo Legion Go original (8APU1) con Windows 11 x64. La [guía de uso](LEEME.txt) explica los controles y la retirada. La 0.7.0 se ha preparado en el Mac. La última versión probada en la Legion es la 0.6.1, por SSH con la consola bloqueada. Falta la validación interactiva.
+
+## Novedades de la 0.7.0
+
+- **Aplicaciones abiertas en la barra del ensayo**. Junto a los favoritos aparecen hasta tres ventanas, según el espacio disponible. Una raya identifica la activa y un punto marca las demás. Si abres una cuarta, la activa tiene prioridad y las otras conservan su orden. La [selección de ventanas](src/running.rs) omite los juegos reconocidos y las aplicaciones que ya tienen un favorito visible. En vertical pueden reaparecer como ventanas cuando el favorito no cabe.
+- **Cambio directo de ventana**. La barra desplegada consulta las ventanas en segundo plano cada 1,5 segundos, sin leer sus títulos. Terminada la pulsación comprueba de nuevo la ventana, el proceso y la sesión antes de activarla. Al tocar un acceso, la marca de foco cambia en 145 ms solo si Windows ha cambiado el primer plano y las zonas de toque siguen en su sitio. Se omite la transición en alto contraste y con movimiento reducido. Al bloquear la sesión se descarta la lista. Para elegir por título usa Ventanas.
+- **Copiar carpetas**. Desde una carpeta conocida o la vista de una unidad, abre «Copiar a…», elige un destino en una de las seis carpetas conocidas y confirma «Pegar aquí». Se incluyen carpetas vacías. La copia se cancela si encuentra elementos ocultos, del sistema, enlaces o nombres no válidos. Admite 2.048 elementos en el árbol, 24 niveles contando el destino y dos minutos. Una copia interrumpida puede dejar una carpeta «Copia incompleta» en el destino. Revísala antes de borrarla. El panel nunca mezcla dos carpetas.
+- **[Laboratorio de recuperación](LABORATORIO.md)**. Se distribuye por separado para el invitado de Hyper-V. Comprueba en dos muestras la identidad y respuesta de las ventanas, el supervisor y la interfaz configurada. Distingue la vuelta temporal a Explorer de la reversión de la directiva. El informe local es opcional. Los resultados se deben contrastar con las pruebas interactivas.
 
 ## Novedades de la 0.6.1
 
@@ -20,7 +27,7 @@ Panel portátil en español para la Lenovo Legion Go original (8APU1) con Window
 
 ## Qué sigue dependiendo de Explorer
 
-La consola usa Windows 11 Pro, compilación 26300. Explorer conserva el escritorio de la cuenta, Inicio, su barra, la bandeja y la integración del sistema. Win, Alt+Tab y Win+E conservan su comportamiento. El panel delega en Windows las asociaciones y la localización de archivos. Usa Explorer para borrar, copiar carpetas completas, escribir fuera de las seis carpetas conocidas o acceder a ubicaciones de red. El panel no aloja los [iconos del área de notificación](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar). No hay un reemplazo completo de la shell en esta versión.
+La consola usa Windows 11 Pro, compilación 26300. Explorer conserva el escritorio de la cuenta, Inicio, su barra, la bandeja y la integración del sistema. Win, Alt+Tab y Win+E conservan su comportamiento. El panel delega en Windows las asociaciones y la localización de archivos. Usa Explorer para borrar, combinar carpetas, escribir fuera de las seis carpetas conocidas o acceder a ubicaciones de red. El panel no aloja los [iconos del área de notificación](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar). No hay un reemplazo completo de la shell en esta versión.
 
 ### Ensayo y recuperación
 
@@ -107,7 +114,7 @@ El paquete de prueba se genera desde macOS en Apple Silicon con Rust estable, el
 ./scripts/windows.sh
 ```
 
-El resultado queda en `dist`. El paquete contiene los tres ejecutables, la guía, dos scripts opcionales, avisos de terceros y un manifiesto de integridad. Los ejecutables piden un procesador con AVX2 (`x86-64-v3`), como el de la consola. No están firmados. No se debe instalar un certificado ni desactivar las protecciones de Windows para probarlos.
+En `dist` se generan dos ZIP con sus sumas SHA-256. El paquete del panel contiene los tres ejecutables, la guía, dos scripts opcionales, avisos de terceros y un manifiesto de integridad. El paquete del laboratorio incluye su propio ejecutable de consola, la guía de ensayo, licencias y manifiesto. Los ejecutables piden un procesador con AVX2 (`x86-64-v3`), como el de la consola. No están firmados. No se debe instalar un certificado ni desactivar las protecciones de Windows para probarlos.
 
 Para desarrollar en Windows x64, desde el entorno de compilación de Visual Studio con Windows SDK y `rc.exe` en la ruta, se prevé la siguiente secuencia. La ruta MSVC queda pendiente de prueba.
 
@@ -116,7 +123,7 @@ cargo test --locked --all-targets
 cargo build --locked --release
 ```
 
-La lógica portátil y todo el dibujo admiten `cargo test --locked --all-targets` en el Mac. Las pruebas compiladas para Windows necesitan ejecución nativa. Las tres entradas para macOS solo indican que la interfaz requiere Windows. [La vista previa](examples/preview.rs) genera en el Mac las mismas imágenes que verá la consola, a partir de una carpeta con escritorios, iconos y portadas de prueba. También monta un vídeo con `ffmpeg`. Para generar la demostración sin datos personales ni material externo, usa `cargo run --release --example preview -- --demo target/demo`. Lo que cuesta cada movimiento a 2560 × 1600 se mide con `cargo test --release --lib -- --ignored --nocapture time_to_draw`.
+La lógica portátil y todo el dibujo admiten `cargo test --locked --all-targets` en el Mac. Las pruebas compiladas para Windows necesitan ejecución nativa. Los ejecutables de escritorio y el laboratorio requieren Windows. [La vista previa](examples/preview.rs) genera en el Mac las mismas imágenes que verá la consola, a partir de una carpeta con escritorios, iconos y portadas de prueba. También monta un vídeo con `ffmpeg`. Para generar la demostración sin datos personales ni material externo, usa `cargo run --release --example preview -- --demo target/demo`. Lo que cuesta cada movimiento a 2560 × 1600 se mide con `cargo test --release --lib -- --ignored --nocapture time_to_draw`.
 
 ## Diseño
 
@@ -133,6 +140,11 @@ La lógica portátil y todo el dibujo admiten `cargo test --locked --all-targets
 
 Las tipografías [Inter](https://rsms.me/inter/) y los iconos de [Lucide](https://lucide.dev) y [Phosphor](https://phosphoricons.com) van dentro de los ejecutables, reducidos a los caracteres que se usan. Sus licencias están en `assets`.
 
+## Verificación de la 0.7.0
+
+- En macOS pasaron 201 ejecuciones con `--include-ignored`, incluidas 5 del laboratorio. El vídeo de demostración se generó con datos ficticios a 1920 × 1200 y 60 fps. Es un dibujo del programa y no mide la latencia en la consola.
+- La ejecución nativa en Windows, la interacción en la Legion y la recuperación en Hyper-V siguen pendientes. Los resultados anteriores corresponden exclusivamente a la versión que se indica en el apartado siguiente.
+
 ## Verificación de la 0.6.1
 
 - En macOS pasaron 178 ejecuciones con `--include-ignored`. Se verificaron formato, Clippy estricto en macOS y para Windows y compilación cruzada sin actualizar dependencias.
@@ -146,6 +158,8 @@ Las tipografías [Inter](https://rsms.me/inter/) y los iconos de [Lucide](https:
 
 | Recorrido | Resultado que se debe comprobar |
 |---|---|
+| Barra con varias aplicaciones | Abrir dos ventanas de una aplicación y una cuarta ventana de otra. Verificar selección, giro, cierre durante un toque, plegado y reanudación tras bloquear. |
+| Copia de carpetas en Windows | Probar árboles vacíos y anidados, una tarjeta de prueba, conflicto, falta de espacio e interrupción. Verificar que se conserva el original, sin sobrescribir ni publicar una carpeta parcial. |
 | Diagnóstico antes y después del ensayo | Confirmar código 0 en ambas comprobaciones y verificar Inicio, Explorador y barra manualmente. Registrar también el comportamiento al bloquear y reconectar |
 | Ensayo desde Ajustes y desde Escritorio.exe | Inicio aparece sin abrir el panel encima. Comprobar foco, F9, F10 y F11 con Ctrl + Mayús, devolución a la ventana anterior y comportamiento al bloquear y reanudar |
 | Unidades y tarjetas SD | Extraer una tarjeta de prueba sin actividad y volver a insertar otra. Verificar actualización, invalidación de selecciones y copia al destino conocido |

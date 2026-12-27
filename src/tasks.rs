@@ -112,13 +112,12 @@ impl Menu {
                 if item.can_open() {
                     entries.push(Open);
                 }
-                entries.extend([Reveal, Copy]);
+                entries.push(Reveal);
                 b.at(i)?.size()
             };
+            entries.push(Copy);
             if !b.read_only() {
                 entries.extend([Move, Rename]);
-            } else if item.is_dir() {
-                return None;
             }
             (Target::Entry(item, i), title, note)
         } else {
@@ -166,6 +165,12 @@ impl Request {
                 w.title.clone(),
                 "La aplicación puede pedirte que guardes los cambios.".into(),
                 "Cerrar",
+            ),
+            Self::Change(Operation::Copy(item)) if item.is_dir() => (
+                "Copiar carpeta",
+                item.label(),
+                format!("Se copiará con todo su contenido en {destination}"),
+                "Copiar",
             ),
             Self::Change(Operation::Copy(item)) => (
                 "Copiar archivo",
@@ -293,6 +298,7 @@ mod tests {
     #[test]
     fn a_drive_is_never_an_edit_or_paste_destination() {
         use crate::files::Listing;
+        let folders = Browser::default().list;
         let mut b = Browser::default();
         assert!(b.drives());
         b.finish(Some(Listing::sample_drives()), None);
@@ -308,6 +314,15 @@ mod tests {
                 Command::ShowFolder
             ]
         );
+        b.finish(Some(folders), None);
+        let menu = Menu::files(&b, Some(0), false).unwrap();
+        assert_eq!(menu.entries, [Command::Copy]);
+        let operation = Operation::Copy(b.item(0).unwrap());
+        let (title, name, detail, action) = Request::Change(operation).detail("Documentos / Fotos");
+        assert_eq!(title, "Copiar carpeta");
+        assert_eq!(name, "Descargas");
+        assert!(detail.contains("contenido") && detail.ends_with("Documentos / Fotos"));
+        assert_eq!(action, "Copiar");
     }
     #[test]
     fn no_actions_when_a_directory_is_unavailable() {

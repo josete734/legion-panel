@@ -116,7 +116,10 @@ pub use os::{Icons, Source, applications};
 #[cfg(windows)]
 mod os {
     use super::{Image, fit, premultiply, sane};
-    use legion_panel::launch::{self, App, Installed};
+    use legion_panel::{
+        desktop::{self, Window},
+        launch::{self, App, Installed},
+    };
     use std::{
         collections::{HashMap, HashSet},
         ptr::null_mut,
@@ -165,6 +168,11 @@ mod os {
 
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub enum Source {
+        Running,
+        Task {
+            hwnd: isize,
+            pid: u32,
+        },
         /// Absolute exe or folder path, or `shell:AppsFolder\<AUMID>`.
         Item(String),
         Window {
@@ -179,6 +187,7 @@ mod os {
     }
 
     enum Reply {
+        Running(Vec<Window>),
         New(Source, Option<String>, Option<Image>),
         /// Same result as an item already sent, so the pixels are shared.
         Same(Source, String),
@@ -188,6 +197,7 @@ mod os {
     type Known = HashMap<String, (Option<String>, bool)>;
 
     pub struct Icons {
+        running: Option<Vec<Window>>,
         hwnd: isize,
         message: u32,
         worker: Option<(Sender<Source>, Receiver<Reply>)>,
@@ -198,6 +208,7 @@ mod os {
     impl Icons {
         pub fn new(hwnd: HWND, message: u32) -> Self {
             Self {
+                running: None,
                 hwnd: hwnd as isize,
                 message,
                 worker: None,
@@ -228,7 +239,7 @@ mod os {
                 .iter()
                 .filter_map(|(source, f)| match source {
                     Source::Item(key) => Some((key.clone(), (f.name.clone(), f.icon.is_some()))),
-                    Source::Window { .. } => None,
+                    Source::Window { .. } | Source::Running | Source::Task { .. } => None,
                 })
                 .collect();
             let (hwnd, message) = (self.hwnd, self.message);
@@ -269,6 +280,11 @@ mod os {
                     break;
                 };
                 let (source, found) = match reply {
+                    Reply::Running(tasks) => {
+                        self.pending.remove(&Source::Running);
+                        self.running = Some(tasks);
+                        continue;
+                    }
                     Reply::New(source, name, icon) => {
                         let icon = icon.map(Rc::new);
                         (source, Found { name, icon })
@@ -295,10 +311,24 @@ mod os {
             self.found.get(source)
         }
 
+        pub fn take_running(&mut self) -> Option<Vec<Window>> {
+            self.running.take()
+        }
+
+        pub fn keep_tasks(&mut self, current: &[Window]) {
+            self.found.retain(|source, _| match source {
+                Source::Task { hwnd, pid } => {
+                    current.iter().any(|w| w.hwnd == *hwnd && w.pid == *pid)
+                }
+                _ => true,
+            });
+        }
+
         /// Also retires the worker: its queue and late results die with the channels,
         /// a stuck one is left behind, and no idle COM apartment outlives the panel.
         pub fn forget_windows(&mut self) {
             self.poll();
+            self.running = None;
             self.worker = None;
             self.pending.clear();
             self.found
@@ -319,6 +349,21 @@ mod os {
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             let sent = match &source {
+                Source::Running => send(Reply::Running(desktop::running())),
+                &Source::Task { hwnd, pid } => {
+                    // No titles, app paths or shell extensions for the live bar.
+                    let handle = hwnd as HWND;
+                    let owned = || {
+                        let mut owner = 0;
+                        unsafe { GetWindowThreadProcessId(handle, &mut owner) != 0 && owner == pid }
+                    };
+                    let icon = if owned() && legion_panel::rescue::windows::permitted() {
+                        window_icon(handle).filter(|_| owned())
+                    } else {
+                        None
+                    };
+                    send(Reply::New(source.clone(), None, icon))
+                }
                 Source::Item(key) => {
                     lookup(key, &mut known, &send) && send(Reply::Same(source.clone(), key.clone()))
                 }

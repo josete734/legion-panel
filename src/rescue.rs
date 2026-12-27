@@ -297,6 +297,17 @@ pub mod windows {
         unsafe { (GetShellWindow(), FindWindowW(w!("Shell_TrayWnd"), null())) }
     }
 
+    /// Only expose an owner after checking identity, session and responsiveness.
+    pub fn panel_owner(raw: isize) -> Option<u32> {
+        let hwnd = raw as HWND;
+        let id = session(std::process::id())?;
+        let expected = std::env::current_exe()
+            .ok()?
+            .with_file_name("legion-panel.exe");
+        let pid = owner(hwnd)?;
+        (verified(hwnd, &expected, id) && owner(hwnd) == Some(pid)).then_some(pid)
+    }
+
     #[cfg(test)]
     #[test]
     fn window_needs_a_matching_process_session_and_live_owner() {

@@ -7,7 +7,7 @@ fn main() {
         return;
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    for name in ["legion-panel", "practicar", "escritorio"] {
+    for name in ["legion-panel", "practicar", "escritorio", "laboratorio"] {
         let dir = out.join(name);
         fs::create_dir_all(&dir).unwrap();
         let mut rc = fs::read_to_string("resources/panel.rc").unwrap();
@@ -16,6 +16,7 @@ fn main() {
             let (identity, description) = match name {
                 "practicar" => ("LegionPractice", "Legion Panel - Practicar"),
                 "escritorio" => ("LegionDesktop", "Legion Panel - Escritorio"),
+                "laboratorio" => ("LegionLab", "Legion Panel - Laboratorio"),
                 _ => unreachable!(),
             };
             rc = rc

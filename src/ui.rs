@@ -1390,7 +1390,7 @@ impl<'a> Pen<'a> {
                         },
                     ),
                     title: e.label(),
-                    tail: if files.read_only() && e.directory {
+                    tail: if files.is_drive_list() {
                         Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim)
                     } else {
                         Tail::Actions(if e.directory { String::new() } else { e.size() })
@@ -1412,7 +1412,7 @@ impl<'a> Pen<'a> {
                     if files.is_drive_list() {
                         "Solo unidades locales disponibles"
                     } else if files.on_drive() {
-                        "Solo lectura · Copia los archivos a tus carpetas"
+                        "Solo lectura · Puedes copiar a tus carpetas"
                     } else if let Some(text) = transfer.as_deref() {
                         text
                     } else if files.list.partial {

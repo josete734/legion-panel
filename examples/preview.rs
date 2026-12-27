@@ -144,7 +144,7 @@ mod mac {
             rehearsal: true,
             looks,
             icons,
-            favorites: (0..apps.len()).collect(),
+            favorites: vec![5, 3, 4, 0, 1, 2],
             filtered: launch::filtered(&catalog, ""),
             catalog,
             volume: Some((62, false)),
@@ -169,15 +169,33 @@ mod mac {
     }
 
     fn demo_bar(out: &mut std::process::Child, wall: &Image, s: &State, fold: bool) {
-        use legion_panel::dock::Status;
+        use legion_panel::dock::{Running, Status};
         let (width, height) = SIZE;
         let pins: Vec<_> = s
-            .icons
+            .favorites
             .iter()
             .take(3)
-            .enumerate()
-            .map(|(i, image)| (i, image.clone().unwrap()))
+            .map(|&i| (i, s.icons[i].clone().unwrap()))
             .collect();
+        let pinned = pins
+            .iter()
+            .map(|(i, _)| s.catalog[*i].exe.clone())
+            .collect::<Vec<_>>();
+        let mut running = legion_panel::running::ordered(&[], s.windows.clone(), &pinned, 3)
+            .into_iter()
+            .map(|window| {
+                let i = s
+                    .windows
+                    .iter()
+                    .position(|w| w.hwnd == window.hwnd)
+                    .unwrap();
+                Running {
+                    icon: s.looks[i].icon.clone(),
+                    active: !fold && i == 0,
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(running.len(), 3);
         let status = Status {
             width,
             height,
@@ -186,12 +204,12 @@ mod mac {
             palette: ui::DARK,
             folded: false,
         };
-        let full = status.draw_with_home(None, &pins, true);
+        let full = status.draw_with_running(None, &pins, &running);
         let compact = Status {
             folded: true,
             ..status
         }
-        .draw_with_home(None, &pins, true);
+        .draw_with_running(None, &pins, &running);
         let mut show = |background: &Image, bar: &Image, count| {
             let mut img = background.clone();
             let (w, h) = (bar.w as i32, bar.h as i32);
@@ -221,7 +239,20 @@ mod mac {
         if fold {
             show(wall, &compact.image, 42);
         } else {
-            show(wall, &full.image, 50);
+            show(wall, &full.image, 25);
+            let before = full;
+            running[0].active = false;
+            running[1].active = true;
+            let next = status.draw_with_running(None, &pins, &running);
+            for frame in 0..25 {
+                let elapsed = frame * 1000 / u64::from(FPS);
+                show(wall, &next.focus_frame(&before, elapsed), 1);
+            }
+            // Home takes foreground. All three applications remain open.
+            for entry in &mut running {
+                entry.active = false;
+            }
+            let full = status.draw_with_running(None, &pins, &running);
             for focus in [0, 1] {
                 let mut active = home::draw(width, height, s.clock, None, Some(focus));
                 let rect = active.targets[focus].0;
@@ -232,7 +263,11 @@ mod mac {
                         show(&active.image, &full.image, 25 - frame);
                         break;
                     }
-                    show(&active.image, &full.image, 1);
+                    if focus == 0 && elapsed < legion_panel::dock::FOCUS_MS {
+                        show(&active.image, &full.focus_frame(&next, elapsed), 1);
+                    } else {
+                        show(&active.image, &full.image, 1);
+                    }
                 }
             }
         }
