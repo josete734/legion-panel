@@ -13,6 +13,8 @@ export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
 # Apply only to the Windows target, not the build script or the host tests.
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-C target-cpu=x86-64-v3 -C link-arg=-Wl,--no-insert-timestamp --remap-path-prefix=$HOME=build --remap-path-prefix=$HOME/.cargo/registry/src=crates --remap-path-prefix=$PWD=."
 export CARGO_TARGET_DIR="$PWD/target"
+# A build dir shared by several worktrees of this repo mixes their libraries.
+export CARGO_BUILD_BUILD_DIR="${CARGO_BUILD_BUILD_DIR:-$PWD/target}"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 if [[ "${1:-}" = --prepare ]]; then
     rustup target add "$triple"
