@@ -456,7 +456,7 @@ impl State {
             Page::Files => self.files.count(),
             Page::Actions => self.work.menu.as_ref().map_or(0, |m| m.entries.len()),
             Page::Name | Page::Preview => 1,
-            Page::Confirm if self.showing_copy() => usize::from(self.can_cancel_copy()),
+            Page::Confirm if self.showing_copy() => 2 * usize::from(self.can_cancel_copy()),
             Page::Confirm if self.work.busy => 0,
             Page::Confirm => 2,
             Page::Library if self.typing => self.filtered.len().min(FOUND),
@@ -2568,11 +2568,19 @@ impl<'a> Pen<'a> {
         let bottom = self.list(
             bottom,
             0,
-            &[Row {
-                mark: Lead::Glyph(icons::X, self.p.text),
-                title: "Cancelar copia".into(),
-                tail: Tail::Text("Intro".into()),
-            }],
+            // Going back comes first: this is also reached from a menu.
+            &[
+                Row {
+                    mark: Lead::Glyph(icons::CHEVRON_LEFT, self.p.text),
+                    title: "Volver".into(),
+                    tail: Tail::Text("Esc".into()),
+                },
+                Row {
+                    mark: Lead::Glyph(icons::X, self.p.text),
+                    title: "Cancelar copia".into(),
+                    tail: Tail::Text(String::new()),
+                },
+            ],
         );
         let label = item.label();
         self.reading(CARD, format!(". {heading} {label}. {percent}. {target}"));
@@ -4020,8 +4028,7 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
             return hints;
         }
         Page::Name => return vec![(if s.keys { "Menú" } else { "A" }, "Continuar"), b],
-        Page::Confirm if s.can_cancel_copy() => return vec![("A", "Cancelar copia"), b],
-        Page::Confirm if s.showing_copy() => return vec![b],
+        Page::Confirm if s.showing_copy() && !s.can_cancel_copy() => return vec![b],
         Page::Confirm => {
             return if s.work.busy {
                 vec![]
@@ -5078,7 +5085,7 @@ pub(crate) mod tests {
             assert!(s.can_cancel_copy());
             let f = frame(&s, w, h);
             check(&f, "duplicate progress");
-            assert!(f.target(CARD).unwrap().name.contains("Cancelar copia"));
+            assert!(f.target(CARD + 1).unwrap().name.contains("Cancelar copia"));
             s.work.request = Some(request);
             s.copy = None;
         }
@@ -5696,15 +5703,20 @@ pub(crate) mod tests {
                 s.copy.as_mut().unwrap().stage = phase;
                 let f = frame(&s, w, h);
                 check(&f, "copying");
-                assert!(f.target(CARD + 1).is_none());
+                assert!(f.target(CARD + 2).is_none());
                 assert_eq!(f.target(HEADER_BACK).unwrap().name, "Volver");
-                assert_eq!(s.items(), usize::from(phase != CopyStage::Cancelling));
-                assert_eq!(f.target(CARD).is_some(), phase != CopyStage::Cancelling);
+                let running = phase != CopyStage::Cancelling;
+                assert_eq!(s.items(), 2 * usize::from(running));
+                assert_eq!(f.target(CARD + 1).is_some(), running);
+                if running {
+                    assert!(f.target(CARD).unwrap().name.starts_with("Volver"));
+                }
                 assert_eq!(hints(&s).last(), Some(&("B", "Volver")));
                 if phase == CopyStage::Copying(37) {
+                    assert_eq!(s.nav.selected(), 0);
                     let label = f.target(CARD).unwrap().label();
-                    assert!(label.contains("37 %") && label.starts_with("Cancelar copia"));
-                    assert!(hints(&s).contains(&("A", "Cancelar copia")));
+                    assert!(label.contains("37 %") && label.starts_with("Volver"));
+                    assert!(hints(&s).contains(&("A", "Elegir")));
                 }
             }
         }

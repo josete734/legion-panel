@@ -996,12 +996,13 @@ impl Location {
                         progress,
                     )?;
                 } else {
-                    Counter::new(u128::from(item.entry.bytes), progress).file(
+                    copy_file(
                         item.entry.bytes,
                         &file,
                         &source,
                         &target,
                         &still_here,
+                        progress,
                     )?;
                 }
             }
@@ -1197,6 +1198,31 @@ impl Tree {
     }
 }
 
+/// A name of its own for what is still being written.
+fn incomplete(dest: &Path) -> CopyResult<PathBuf> {
+    let nonce = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(|_| STALE)?;
+    Ok(dest.join(format!("Copia incompleta - {:x}", nonce.as_nanos())))
+}
+
+/// Shutting down or losing power kills the copier halfway, so the final name
+/// only ever holds a whole file.
+fn copy_file(
+    bytes: u64,
+    file: &fs::File,
+    source: &Path,
+    target: &Path,
+    permitted: &dyn Fn() -> bool,
+    progress: &CopyProgress,
+) -> CopyResult<()> {
+    let stage = incomplete(target.parent().ok_or(INVALID)?)?;
+    Counter::new(u128::from(bytes), progress).file(bytes, file, source, &stage, permitted)?;
+    os::source(&stage, true)
+        .and_then(|output| os::rename(&output, &stage, target))
+        .map_err(|_| INCOMPLETE)
+}
+
 fn copy_folder(
     source: &Path,
     root: &fs::File,
@@ -1218,10 +1244,7 @@ fn copy_folder(
     }
     // Create exclusively beside the final name. Never merge with an old
     // attempt, never recursively delete a tree someone else could have edited.
-    let nonce = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_err(|_| STALE)?;
-    let stage = dest.join(format!("Copia incompleta - {:x}", nonce.as_nanos()));
+    let stage = incomplete(dest)?;
     #[cfg(not(windows))]
     os::verify(dest, &directory)?;
     fs::create_dir(&stage).map_err(error)?;
@@ -2769,6 +2792,26 @@ mod tests {
         assert!(saw_half.get());
         assert_eq!(progress.current(), CopyStage::Checking);
         assert!(dir.0.join("B/A/Inside/data").is_file());
+    }
+
+    #[test]
+    fn a_file_takes_its_final_name_only_once_it_is_whole() {
+        let (dir, _, dest) = folder_pair();
+        fs::write(dir.0.join("video.mp4"), vec![7; 200_000]).unwrap();
+        let source = dir.browser().item(2).unwrap();
+        let progress = CopyProgress::default();
+        let staged = Cell::new(false);
+        let permit = || {
+            if matches!(progress.current(), CopyStage::Copying(1..)) {
+                staged.set(unfinished(&dir).is_some() && !dir.0.join("B/video.mp4").exists());
+            }
+            true
+        };
+        dest.change_with_progress(Operation::Copy(source), &permit, &progress)
+            .unwrap();
+        assert!(staged.get());
+        assert!(unfinished(&dir).is_none());
+        assert_eq!(fs::read(dir.0.join("B/video.mp4")).unwrap().len(), 200_000);
     }
 
     #[test]

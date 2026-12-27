@@ -305,6 +305,8 @@ pub(super) struct Shell {
     preview: Option<Job<Preview>>,
     copy: Option<Transfer>,
     finished: Option<Finished>,
+    /// Where the last copy went and the name to land on, until it is reread.
+    reread: Option<(Location, Option<(String, usize)>)>,
     change: Option<Job<Result<Change, &'static str>>>,
     confirm_after: u64,
     cursor: Option<(String, usize)>,
@@ -387,6 +389,7 @@ impl Shell {
             preview: None,
             copy: None,
             finished: None,
+            reread: None,
             change: None,
             confirm_after: 0,
             cursor: None,
@@ -1070,9 +1073,6 @@ impl Shell {
             },
             move || SESSION.valid(session),
         );
-        if self.report_copy() {
-            self.render();
-        }
     }
 
     /// Before leaving. Windows forgets that the keyboard has to go if another
@@ -1325,7 +1325,9 @@ impl Shell {
                 }
             }
         }
-        let reported = self.report_copy();
+        // Said on a tick, not while opening: a shortcut that hides the panel
+        // at once would swallow it.
+        let reported = self.report_copy() | self.reread_copy();
         let light = self.light.as_ref().and_then(Job::poll);
         let player = self.player.as_ref().and_then(Job::poll);
         let listing = self
@@ -1423,8 +1425,7 @@ impl Shell {
         true
     }
 
-    /// Says how the last copy went and rereads its folder if it is on screen.
-    /// Whoever is elsewhere stays there.
+    /// Says how the last copy went.
     fn report_copy(&mut self) -> bool {
         if !self.visible {
             return false;
@@ -1458,14 +1459,26 @@ impl Shell {
                 None
             }
         };
-        if self.s.nav.page() == Page::Files
-            && !self.s.typing
+        self.reread = Some((done.folder, name));
+        true
+    }
+
+    /// The folder of a finished copy is read again if it is the one on screen,
+    /// also under a menu or a preview. Whoever is elsewhere stays there.
+    fn reread_copy(&mut self) -> bool {
+        if self.s.nav.page() != Page::Files {
+            return false;
+        }
+        let Some((folder, name)) = self.reread.take() else {
+            return false;
+        };
+        let shown = !self.s.typing
             && self.s.files.query.is_empty()
-            && self.s.files.location.same_folder(&done.folder)
-        {
+            && self.s.files.location.same_folder(&folder);
+        if shown {
             self.read_folder(name);
         }
-        true
+        shown
     }
 
     pub fn copy_percent(&self) -> Option<u8> {
@@ -1837,11 +1850,11 @@ impl Shell {
         }
     }
     fn confirm_task(&mut self, index: usize) {
-        if self.s.work.request.is_none() {
-            return self.cancel_copy();
-        }
         if index == 0 {
             return self.leave_actions();
+        }
+        if self.s.work.request.is_none() {
+            return self.cancel_copy();
         }
         if now() < self.confirm_after || !self.may_write() || self.s.work.busy {
             return;
@@ -3552,6 +3565,24 @@ mod tests {
         assert!(shell.report_copy());
         assert_eq!(shell.s.notice, "Operación cancelada.");
         assert!(!shell.report_copy());
+    }
+
+    #[test]
+    fn a_folder_under_a_preview_is_reread_on_the_way_back() {
+        let mut shell = Shell::new(std::ptr::null_mut(), false);
+        shell.visible = true;
+        shell.s.nav.push(Page::Files);
+        shell.s.nav.push(Page::Preview);
+        shell.finished = Some(Finished {
+            operation: Operation::CreateFolder(String::new()),
+            folder: shell.s.files.location.clone(),
+            result: Ok("Fotos".into()),
+        });
+        assert!(shell.report_copy() && !shell.reread_copy());
+        shell.s.nav.back();
+        assert!(shell.reread_copy() && shell.folder.is_some());
+        assert_eq!(shell.cursor, Some(("Fotos".into(), 0)));
+        assert!(!shell.reread_copy());
     }
 
     #[test]
