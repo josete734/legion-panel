@@ -6,6 +6,7 @@ use crate::{
 };
 use std::{
     cmp::Reverse,
+    collections::HashMap,
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
@@ -15,8 +16,9 @@ use std::{
 
 #[path = "file_ops.rs"]
 mod ops;
+pub(crate) use ops::summary;
 pub use ops::{
-    Change, CopyProgress, CopyStage, Item, Opening, Operation, Preview, Undo, valid_name,
+    Change, CopyProgress, CopyStage, Item, Opening, Operation, Preview, Stop, Undo, valid_name,
 };
 
 const LIMIT: usize = 2048;
@@ -331,6 +333,9 @@ pub struct Browser {
     results: Vec<usize>,
     sort: Sort,
     restore: Option<Focus>,
+    /// Set while several items are being chosen. By name, with the entry that
+    /// was marked, so that a reread only keeps the same one.
+    marks: Option<HashMap<OsString, Entry>>,
 }
 
 impl Default for Browser {
@@ -350,11 +355,96 @@ impl Default for Browser {
             results: vec![],
             sort: Sort::Name,
             restore: None,
+            marks: None,
         }
     }
 }
 
 impl Browser {
+    pub fn selecting(&self) -> bool {
+        self.marks.is_some()
+    }
+    /// True once several items can be chosen here.
+    pub fn select(&mut self) -> bool {
+        if !self.searchable() || self.failed {
+            return false;
+        }
+        self.marks.get_or_insert_default();
+        true
+    }
+    pub fn end_selection(&mut self) {
+        self.marks = None;
+    }
+    pub fn mark_count(&self) -> usize {
+        self.marks.as_ref().map_or(0, HashMap::len)
+    }
+    pub(crate) fn is_marked(&self, entry: &Entry) -> bool {
+        self.marks
+            .as_ref()
+            .is_some_and(|marks| marks.contains_key(&entry.name))
+    }
+    /// What no operation would accept is never marked.
+    fn markable(entry: &Entry) -> bool {
+        entry.name.to_str().is_some_and(valid_name)
+    }
+    /// False if that row cannot be chosen.
+    pub fn toggle_mark(&mut self, at: usize) -> bool {
+        let Some(entry) = self.index(at).and_then(|i| self.list.entries.get(i)) else {
+            return false;
+        };
+        let Some(marks) = &mut self.marks else {
+            return false;
+        };
+        if marks.remove(&entry.name).is_none() {
+            if !Self::markable(entry) {
+                return false;
+            }
+            marks.insert(entry.name.clone(), entry.clone());
+        }
+        true
+    }
+    /// Everything on show: with a search, its results.
+    pub fn mark_all(&mut self) {
+        let shown: Vec<_> = (0..self.count())
+            .filter_map(|at| self.at(at))
+            .filter(|entry| Self::markable(entry))
+            .map(|entry| (entry.name.clone(), entry.clone()))
+            .collect();
+        if let Some(marks) = &mut self.marks {
+            marks.extend(shown);
+        }
+    }
+    /// The first unmarked row from the cursor on, or before it, to land on once
+    /// the marked ones are gone.
+    pub fn beside_marked(&self, at: usize) -> Option<String> {
+        let kept = |&i: &usize| self.at(i).is_some_and(|e| !self.is_marked(e));
+        (at..self.count())
+            .find(kept)
+            .or_else(|| (0..at).rev().find(kept))
+            .and_then(|i| self.at(i))
+            .map(Entry::label)
+    }
+    fn keep_marks(&mut self) {
+        let Some(marks) = &mut self.marks else {
+            return;
+        };
+        if self.failed || self.list.entries.is_empty() {
+            self.marks = None;
+            return;
+        }
+        let same = |e: &Entry, was: &Entry| {
+            (e.directory, e.bytes, e.created, e.modified)
+                == (was.directory, was.bytes, was.created, was.modified)
+        };
+        let mut kept = HashMap::with_capacity(marks.len());
+        for entry in &self.list.entries {
+            if marks.get(&entry.name).is_some_and(|was| same(entry, was)) {
+                kept.insert(entry.name.clone(), entry.clone());
+            }
+        }
+        *marks = kept;
+    }
+
     pub fn home(&self) -> bool {
         self.location.stack.is_empty()
     }
@@ -521,6 +611,7 @@ impl Browser {
             self.location.root = ROOTS.get(i).and_then(|r| known_folder(r.0));
         }
         self.location.stack.push((entry.clone(), i));
+        self.marks = None;
         self.pending();
         true
     }
@@ -539,6 +630,7 @@ impl Browser {
     /// Reread on return. Restore the selected name, even if the order changed.
     pub fn up(&mut self) -> Option<(String, usize)> {
         let (entry, i) = self.location.stack.pop()?;
+        self.marks = None;
         if self.home() {
             *self = Self {
                 sort: self.sort,
@@ -555,6 +647,7 @@ impl Browser {
         self.failed = listing.is_none();
         self.loading = false;
         self.list = listing.unwrap_or_default();
+        self.keep_marks();
         // The worker already supplies ordinary listings in name order.
         if self.sort != Sort::Name && self.searchable() {
             self.sort.apply(&mut self.list.entries);

@@ -742,6 +742,45 @@ mod mac {
             s.write(false);
             s.nav.back();
             s.work = Default::default();
+            // Several at once, over the same captured listing.
+            assert!(s.files.select());
+            for row in [0, 2, 3] {
+                s.files.toggle_mark(row);
+            }
+            s.nav.select(2);
+            show("selecting", &s);
+            save("selecting-portrait", &panel_still(&s, (800, 1280)));
+            s.palette = Some(high);
+            show("selecting-contrast", &s);
+            s.palette = None;
+            s.work.menu = s.file_actions(None);
+            s.nav.push(Page::Actions);
+            show("batch-actions", &s);
+            s.nav.back();
+            let items = s.files.marked_items();
+            let copies = items.iter().cloned().map(Operation::Copy).collect();
+            s.work = Default::default();
+            // Seen from where they would be pasted.
+            let source = std::mem::take(&mut s.files);
+            assert!(s.files.enter(3));
+            s.files.finish(Some(Listing::default()), None);
+            s.work.request = Some(Request::Change(Operation::batch(copies).unwrap()));
+            s.nav.push(Page::Confirm);
+            show("batch-confirm", &s);
+            s.work.request = None;
+            s.copy = Some(legion_panel::tasks::Copying {
+                item: items[0].clone(),
+                destination: s.files.location.clone(),
+                stage: legion_panel::files::CopyStage::Copying(41),
+                at: 1,
+                of: items.len(),
+            });
+            show("batch-copying", &s);
+            s.copy = None;
+            s.nav.back();
+            s.work = Default::default();
+            s.files = source;
+            s.files.end_selection();
             let transfer_file = file.clone();
             s.work.transfer = Some(Operation::Move(file));
             s.file_tabs.switch(&mut s.files, 2).unwrap();
@@ -764,6 +803,8 @@ mod mac {
                 item: request.copy_source().unwrap().clone(),
                 destination: s.files.location.clone(),
                 stage: legion_panel::files::CopyStage::Copying(64),
+                at: 0,
+                of: 1,
             });
             show("copying", &s);
             s.nav.back();

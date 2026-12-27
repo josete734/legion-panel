@@ -5,6 +5,7 @@ use crate::{
     files::{Browser, CopyStage, Item, Location, Opening, Operation},
     icons,
 };
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Command {
@@ -30,6 +31,9 @@ pub enum Command {
     Duplicate,
     Move,
     Trash,
+    Select,
+    SelectAll,
+    EndSelection,
     Paste,
     CancelTransfer,
     CopyStatus,
@@ -66,6 +70,9 @@ impl Command {
             Duplicate => ("Duplicar", icons::COPY_PLUS),
             Move => ("Mover a…", icons::ARROW_RIGHT),
             Trash => ("Enviar a la Papelera", icons::TRASH_2),
+            Select => ("Seleccionar varios", icons::CHECK),
+            SelectAll => ("Seleccionar todo", icons::LAYERS),
+            EndSelection => ("Terminar selección", icons::X),
             Paste => ("Pegar aquí", icons::DOWNLOAD),
             CancelTransfer => ("Cancelar transferencia", icons::X),
             CopyStatus => ("Copia en curso", icons::LAYERS),
@@ -77,6 +84,8 @@ impl Command {
 pub enum Target {
     Window(Window),
     Entry(Item, usize),
+    /// What was marked when the menu opened.
+    Marked(Vec<Item>),
     Directory,
 }
 #[derive(Clone, Debug)]
@@ -135,6 +144,23 @@ impl Menu {
             return None;
         }
         let mut entries = Vec::new();
+        if b.selecting() {
+            let items = b.marked_items();
+            if !items.is_empty() {
+                entries.push(Copy);
+                if !b.read_only() {
+                    entries.extend([Move, Trash]);
+                }
+            }
+            entries.extend([SelectAll, EndSelection]);
+            let names: Vec<_> = items.iter().map(Item::label).collect();
+            return Some(Self {
+                title: crate::files::summary(&names),
+                note: selection_title(items.len()),
+                target: Target::Marked(items),
+                entries,
+            });
+        }
         if pending {
             if !b.read_only() {
                 entries.push(Paste);
@@ -158,6 +184,7 @@ impl Menu {
             };
             entries.push(Copy);
             entries.push(if item.previewable() { Inspect } else { Info });
+            entries.push(Select);
             if !b.read_only() {
                 entries.extend([Move, Rename]);
                 if !pending && !b.list.partial && item.duplicate_name(1).is_some() {
@@ -169,6 +196,9 @@ impl Menu {
             }
             (Target::Entry(item, i), title, note)
         } else {
+            if !b.list.entries.is_empty() {
+                entries.push(Select);
+            }
             (Target::Directory, b.title(), b.subtitle())
         };
         if !b.read_only() {
@@ -208,14 +238,45 @@ impl Request {
 
     pub(crate) fn transfer_source(&self) -> Option<String> {
         match self {
-            Self::Change(Operation::Copy(item) | Operation::Move(item)) => {
-                Some(item.source_folder())
-            }
+            Self::Change(operation) => match operation.kind() {
+                Operation::Copy(item) | Operation::Move(item) => Some(item.source_folder()),
+                _ => None,
+            },
             _ => None,
         }
     }
 
-    pub fn detail(&self, destination: &str) -> (&'static str, String, String, &'static str) {
+    /// Whether something that goes with it is a folder.
+    pub(crate) fn with_folders(&self) -> bool {
+        matches!(self, Self::Change(operation)
+            if operation.steps().iter().any(|step| step.item().is_some_and(Item::is_dir)))
+    }
+
+    pub fn detail(&self, destination: &str) -> (Cow<'static, str>, String, String, &'static str) {
+        if let Self::Change(Operation::Batch(steps)) = self {
+            let names: Vec<_> = steps
+                .iter()
+                .filter_map(Operation::item)
+                .map(Item::label)
+                .collect();
+            let n = steps.len();
+            let to = format!("Destino · {destination}");
+            let (title, detail, verb) = match steps[0] {
+                Operation::Copy(_) => (format!("Copiar {n} elementos"), to, "Copiar"),
+                Operation::Move(_) => (format!("Mover {n} elementos"), to, "Mover"),
+                _ => (
+                    format!("Enviar {n} elementos a la Papelera"),
+                    bin_note(self.with_folders()),
+                    "Enviar",
+                ),
+            };
+            return (title.into(), crate::files::summary(&names), detail, verb);
+        }
+        let (title, name, detail, verb) = self.single(destination);
+        (title.into(), name, detail, verb)
+    }
+
+    fn single(&self, destination: &str) -> (&'static str, String, String, &'static str) {
         match self {
             Self::Rehearse => (
                 "Probar escritorio",
@@ -287,16 +348,10 @@ impl Request {
             Self::Change(Operation::Trash(item)) => (
                 "Enviar a la Papelera",
                 item.label(),
-                format!(
-                    "{}Puedes deshacerlo desde Acciones.",
-                    if item.is_dir() {
-                        "Irá con todo su contenido. "
-                    } else {
-                        ""
-                    }
-                ),
+                bin_note(item.is_dir()),
                 "Enviar",
             ),
+            Self::Change(Operation::Batch(_)) => unreachable!("detail() has it"),
             Self::Change(Operation::Rename(item, name)) => (
                 "Cambiar nombre",
                 item.label(),
@@ -323,12 +378,34 @@ impl Request {
     }
 }
 
+fn bin_note(folder: bool) -> String {
+    format!(
+        "{}Puedes deshacerlo desde Acciones.",
+        if folder {
+            "Irá con todo su contenido. "
+        } else {
+            ""
+        }
+    )
+}
+
+pub(crate) fn selection_title(n: usize) -> String {
+    match n {
+        0 => "Ninguno seleccionado".into(),
+        1 => "1 seleccionado".into(),
+        n => format!("{n} seleccionados"),
+    }
+}
+
 /// A copy that goes on by itself, whatever the panel is showing.
 #[derive(Clone, Debug)]
 pub struct Copying {
     pub item: Item,
     pub destination: Location,
     pub stage: CopyStage,
+    /// From zero, the item at work and how many were asked for.
+    pub at: usize,
+    pub of: usize,
 }
 
 #[derive(Default)]
@@ -345,9 +422,14 @@ pub struct Tasks {
 }
 impl Tasks {
     pub fn transfer_label(&self) -> Option<String> {
-        match &self.transfer {
-            Some(Operation::Copy(item)) => Some(format!("Copiar · {}", item.label())),
-            Some(Operation::Move(item)) => Some(format!("Mover · {}", item.label())),
+        let operation = self.transfer.as_ref()?;
+        let what = match operation.steps() {
+            [one] => one.item()?.label(),
+            all => format!("{} elementos", all.len()),
+        };
+        match operation.kind() {
+            Operation::Copy(_) => Some(format!("Copiar · {what}")),
+            Operation::Move(_) => Some(format!("Mover · {what}")),
             _ => None,
         }
     }
@@ -507,7 +589,10 @@ mod tests {
         );
         b.finish(Some(folders), None);
         let menu = Menu::files(&b, Some(0), false).unwrap();
-        assert_eq!(menu.entries, [Command::Copy, Command::Info, Command::Sort]);
+        assert_eq!(
+            menu.entries,
+            [Command::Copy, Command::Info, Command::Select, Command::Sort]
+        );
         let operation = Operation::Copy(b.item(0).unwrap());
         let (title, name, detail, action) = Request::Change(operation).detail("Documentos / Fotos");
         assert_eq!(title, "Copiar carpeta");
@@ -538,12 +623,96 @@ mod tests {
             let request = Request::Change(Operation::Trash(b.item(at).unwrap()));
             assert!(request.copy_source().is_none() && request.transfer_source().is_none());
             let (title, name, detail, verb) = request.detail("Documentos");
-            assert_eq!((title, verb), ("Enviar a la Papelera", "Enviar"));
+            assert_eq!((&*title, verb), ("Enviar a la Papelera", "Enviar"));
             assert_eq!(name, b.at(at).unwrap().label());
             assert_eq!(detail.contains("todo su contenido"), folder);
             assert!(detail.ends_with("Puedes deshacerlo desde Acciones."));
         }
     }
+    #[test]
+    fn a_selection_is_copied_moved_or_binned_and_nothing_else() {
+        use crate::files::Listing;
+        use Command::*;
+        let mut b = Browser::default();
+        b.enter(1);
+        b.finish(Some(Listing::sample_documents()), None);
+        for menu in [None, Some(4)] {
+            let menu = Menu::files(&b, menu, false).unwrap();
+            assert!(menu.entries.contains(&Select));
+        }
+        assert!(b.select());
+        // Whatever the row under the cursor, and even with something to paste.
+        let menu = Menu::files(&b, Some(0), true).unwrap();
+        assert_eq!(menu.entries, [SelectAll, EndSelection]);
+        b.mark_all();
+        let menu = Menu::files(&b, Some(0), true).unwrap();
+        assert_eq!(menu.entries, [Copy, Move, Trash, SelectAll, EndSelection]);
+        assert_eq!(menu.note, "6 seleccionados");
+        assert!(menu.title.ends_with(" y 4 más"), "{}", menu.title);
+        let Target::Marked(items) = menu.target else {
+            panic!()
+        };
+        let batch = |kind: fn(Item) -> Operation, n: usize| {
+            Request::Change(
+                Operation::batch(items.iter().take(n).cloned().map(kind).collect()).unwrap(),
+            )
+        };
+        for (kind, title, verb) in [
+            (
+                Operation::Copy as fn(Item) -> Operation,
+                "Copiar 3 elementos",
+                "Copiar",
+            ),
+            (Operation::Move, "Mover 3 elementos", "Mover"),
+            (
+                Operation::Trash,
+                "Enviar 3 elementos a la Papelera",
+                "Enviar",
+            ),
+        ] {
+            let request = batch(kind, 3);
+            let (heading, names, detail, action) = request.detail("Fotos");
+            assert_eq!((&*heading, action), (title, verb));
+            let [a, _, c] = [0, 1, 2].map(|i| items[i].label());
+            let names = names.replace('\u{a0}', " ");
+            assert!(names.starts_with(&a) && names.ends_with(&c), "{names}");
+            if verb == "Enviar" {
+                assert!(detail.starts_with("Irá con todo su contenido."));
+                assert!(request.transfer_source().is_none());
+            } else {
+                assert_eq!(detail, "Destino · Fotos");
+                assert!(request.transfer_source().is_some());
+            }
+            // A set of one reads exactly like the single operation.
+            let one = batch(kind, 1);
+            let single = Request::Change(kind(items[0].clone()));
+            assert_eq!(one.detail("Fotos"), single.detail("Fotos"));
+        }
+        let tasks = Tasks {
+            transfer: Operation::batch(items.into_iter().map(Operation::Copy).collect()),
+            ..Tasks::default()
+        };
+        assert_eq!(tasks.transfer_label().unwrap(), "Copiar · 6 elementos");
+    }
+
+    #[test]
+    fn a_read_only_drive_is_only_copied_from() {
+        use crate::files::Listing;
+        let mut b = Browser::default();
+        assert!(b.drives());
+        b.finish(Some(Listing::sample_drives()), None);
+        assert!(!b.select());
+        assert!(b.enter(0));
+        b.finish(Some(Listing::sample_documents()), None);
+        assert!(b.select());
+        b.mark_all();
+        let menu = Menu::files(&b, None, false).unwrap();
+        assert_eq!(
+            menu.entries,
+            [Command::Copy, Command::SelectAll, Command::EndSelection]
+        );
+    }
+
     #[test]
     fn no_actions_when_a_directory_is_unavailable() {
         let mut b = Browser::default();

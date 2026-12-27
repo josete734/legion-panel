@@ -28,7 +28,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver},
     },
     time::Duration,
@@ -124,6 +124,7 @@ const RECENT: u64 = 300_000;
 /// The touch keyboard that has not come out by then is not going to.
 const PATIENCE: u64 = 900;
 const UNCHECKED: &str = "Comprueba el destino antes de volver a intentarlo.";
+const CHOOSE_DESTINATION: &str = "Elige el destino en la otra pestaña y pulsa «Pegar aquí».";
 const NO_LIGHT: &str = "El brillo no se puede cambiar desde aquí. Prueba en «Pantalla».";
 
 /// Asks Windows not to suspend while this thread works. The screen may go off.
@@ -150,6 +151,8 @@ pub(super) struct Job<T> {
     receiver: Receiver<T>,
     pub(super) deadline: Deadline,
     limit: Option<u64>,
+    /// When a batch last moved on: its limit counts from there.
+    beat: Option<Arc<AtomicU64>>,
 }
 
 impl<T: Send + 'static> Job<T> {
@@ -166,8 +169,17 @@ impl<T: Send + 'static> Job<T> {
         limit: u64,
         work: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static,
     ) -> Option<Self> {
+        Self::start_beating(owner, session, limit, None, work)
+    }
+    fn start_beating(
+        owner: HWND,
+        session: usize,
+        limit: u64,
+        beat: Option<Arc<AtomicU64>>,
+        work: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static,
+    ) -> Option<Self> {
         let owner = owner as isize;
-        Self::spawn(session, Some(limit), move |current| {
+        Self::spawn(session, Some(limit), beat, move |current| {
             work(&|| {
                 current()
                     && desktop::allowed()
@@ -180,7 +192,7 @@ impl<T: Send + 'static> Job<T> {
     }
     /// Without a window, a session or a time limit, and keeping Windows awake.
     fn background(work: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static) -> Option<Self> {
-        Self::spawn(SESSION.id(), None, move |current| {
+        Self::spawn(SESSION.id(), None, None, move |current| {
             let _awake = Awake::begin();
             work(&|| current() && desktop::allowed())
         })
@@ -188,6 +200,7 @@ impl<T: Send + 'static> Job<T> {
     fn spawn(
         session: usize,
         limit: Option<u64>,
+        beat: Option<Arc<AtomicU64>>,
         work: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static,
     ) -> Option<Self> {
         let (sender, receiver) = mpsc::channel();
@@ -197,12 +210,15 @@ impl<T: Send + 'static> Job<T> {
             started: now(),
             session,
         };
+        let beats = beat.clone();
         std::thread::Builder::new()
             .name("system-control".into())
             .spawn(move || {
                 let current = || {
                     !token.load(Ordering::Acquire)
-                        && limit.is_none_or(|limit| deadline.within(&SESSION, now(), limit))
+                        && limit.is_none_or(|limit| {
+                            since(deadline, &beats).within(&SESSION, now(), limit)
+                        })
                 };
                 let _ = sender.send(work(&current));
             })
@@ -212,6 +228,7 @@ impl<T: Send + 'static> Job<T> {
             receiver,
             deadline,
             limit,
+            beat,
         })
     }
     /// Some once it is over: its result, or None if it never came.
@@ -221,9 +238,9 @@ impl<T: Send + 'static> Job<T> {
         // its first poll cannot look like a backwards clock and cancel it.
         match self.receiver.try_recv() {
             Err(mpsc::TryRecvError::Empty)
-                if self
-                    .limit
-                    .is_none_or(|limit| self.deadline.within(&SESSION, now(), limit)) =>
+                if self.limit.is_none_or(|limit| {
+                    since(self.deadline, &self.beat).within(&SESSION, now(), limit)
+                }) =>
             {
                 None
             }
@@ -231,6 +248,13 @@ impl<T: Send + 'static> Job<T> {
         }
     }
 }
+fn since(mut deadline: Deadline, beat: &Option<Arc<AtomicU64>>) -> Deadline {
+    if let Some(beat) = beat {
+        deadline.started = beat.load(Ordering::Acquire);
+    }
+    deadline
+}
+
 impl<T> Drop for Job<T> {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release)
@@ -248,7 +272,7 @@ struct Transfer {
 struct Finished {
     operation: Operation,
     folder: Location,
-    result: Result<String, &'static str>,
+    result: Result<Change, &'static str>,
 }
 
 pub(super) struct Shell {
@@ -308,6 +332,8 @@ pub(super) struct Shell {
     /// Where the last copy went and the name to land on, until it is reread.
     reread: Option<(Location, Option<(String, usize)>)>,
     change: Option<Job<Result<Change, &'static str>>>,
+    /// A batch that the panel left halfway, to say how far it got.
+    stopped: Option<Job<Result<Change, &'static str>>>,
     confirm_after: u64,
     cursor: Option<(String, usize)>,
     opened: u64,
@@ -391,6 +417,7 @@ impl Shell {
             finished: None,
             reread: None,
             change: None,
+            stopped: None,
             confirm_after: 0,
             cursor: None,
             opened: 0,
@@ -1120,6 +1147,9 @@ impl Shell {
             // before Windows tears down the process on an external close.
             if self.exit {
                 let _ = job.receiver.recv_timeout(Duration::from_millis(500));
+            } else if matches!(&self.s.work.request, Some(Request::Change(op)) if op.steps().len() > 1 || matches!(op, Operation::Undo(t) if t.count() > 1))
+            {
+                self.stopped = Some(job);
             }
         }
         self.s.work = Tasks::default();
@@ -1280,39 +1310,76 @@ impl Shell {
         if let Some(result) = change {
             self.change = None;
             self.s.work.busy = false;
-            let (transfer, saved) = match self.s.work.request.as_ref() {
-                Some(Request::Change(Operation::Move(_))) => (true, "Elemento movido."),
-                Some(Request::Change(Operation::Trash(_))) => {
-                    (false, "En la Papelera. Puedes deshacerlo desde Acciones.")
-                }
-                Some(Request::Change(Operation::Rename(..))) => (false, "Nombre cambiado."),
-                Some(Request::Change(Operation::Undo(_))) => (false, "Cambio deshecho."),
-                Some(Request::Change(Operation::CreateText(_))) => (false, "Documento creado."),
-                Some(Request::Change(Operation::CreateFolder(_))) => (false, "Carpeta creada."),
-                _ => (false, "Cambios guardados."),
+            let operation = match &self.s.work.request {
+                Some(Request::Change(operation)) => Some(operation.clone()),
+                _ => None,
+            };
+            let n = operation.as_ref().map_or(1, |op| op.steps().len());
+            let (transfer, saved): (bool, String) = match operation.as_ref().map(Operation::kind) {
+                Some(Operation::Move(_)) if n > 1 => (true, format!("Se movieron {n} elementos.")),
+                Some(Operation::Move(_)) => (true, "Elemento movido.".into()),
+                Some(Operation::Trash(_)) if n > 1 => (
+                    false,
+                    format!("{n} elementos en la Papelera. Puedes deshacerlo desde Acciones."),
+                ),
+                Some(Operation::Trash(_)) => (
+                    false,
+                    "En la Papelera. Puedes deshacerlo desde Acciones.".into(),
+                ),
+                Some(Operation::Rename(..)) => (false, "Nombre cambiado.".into()),
+                Some(Operation::Undo(t)) if t.count() > 1 => (false, "Cambios deshechos.".into()),
+                Some(Operation::Undo(_)) => (false, "Cambio deshecho.".into()),
+                Some(Operation::CreateText(_)) => (false, "Documento creado.".into()),
+                Some(Operation::CreateFolder(_)) => (false, "Carpeta creada.".into()),
+                _ => (false, "Cambios guardados.".into()),
             };
             let deleted = matches!(
-                self.s.work.request,
-                Some(Request::Change(Operation::Trash(_)))
+                operation.as_ref().map(Operation::kind),
+                Some(Operation::Trash(_))
             );
             let unknown = if deleted {
                 "Comprueba la Papelera antes de volver a intentarlo."
             } else {
                 UNCHECKED
             };
-            let beside = match self.s.work.menu.as_ref().map(|menu| &menu.target) {
+            let mut beside = match self.s.work.menu.as_ref().map(|menu| &menu.target) {
                 Some(&Subject::Entry(_, at)) if deleted => self.s.files.beside(at),
                 _ => None,
             };
             self.leave_actions();
+            // Back on the list, the cursor is where it was left.
+            if deleted && self.s.files.selecting() {
+                beside = self.s.files.beside_marked(self.s.nav.selected());
+            }
             match result {
-                Some(Ok(Change { name, undo })) => {
+                Some(Ok(Change {
+                    name,
+                    undo,
+                    stop: None,
+                })) => {
                     self.s.work.undo = undo;
                     if transfer {
                         self.s.work.transfer = None;
                     }
-                    self.tell(saved);
+                    self.s.files.end_selection();
+                    self.tell(&saved);
                     self.read_folder(Some((beside.unwrap_or(name), 0)));
+                }
+                Some(Ok(Change {
+                    name,
+                    undo,
+                    stop: Some(stop),
+                })) => {
+                    // With nothing done, what could be undone or pasted stays.
+                    if stop.done > 0 {
+                        self.s.work.undo = undo;
+                        if transfer && let Some(op) = &operation {
+                            self.s.work.transfer =
+                                Operation::batch(op.steps()[stop.done..].to_vec());
+                        }
+                    }
+                    self.tell(&stop.notice);
+                    self.read_folder((!name.is_empty()).then_some((name, 0)));
                 }
                 other => {
                     self.tell(other.and_then(Result::err).unwrap_or(unknown));
@@ -1320,6 +1387,7 @@ impl Shell {
                 }
             }
         }
+        let interrupted = self.visible && self.report_stopped();
         // Said on a tick, not while opening: a shortcut that hides the panel
         // at once would swallow it.
         let reported = self.report_copy() | self.reread_copy();
@@ -1342,6 +1410,7 @@ impl Shell {
             }
         }
         let any = completed
+            || interrupted
             || reported
             || status.is_some()
             || preview.is_some()
@@ -1398,23 +1467,41 @@ impl Shell {
         any
     }
 
+    fn report_stopped(&mut self) -> bool {
+        let Some(result) = self.stopped.as_ref().and_then(Job::poll) else {
+            return false;
+        };
+        self.stopped = None;
+        if let Some(Ok(Change {
+            stop: Some(stop), ..
+        })) = result
+        {
+            self.tell(&stop.notice);
+        }
+        true
+    }
+
     /// Takes what the copy has to say, on screen or not. True if it changed.
     pub fn poll_copy(&mut self) -> bool {
         let Some(transfer) = &self.copy else {
             return false;
         };
         let Some(result) = transfer.job.poll() else {
-            let stage = transfer.progress.current();
+            let next = (transfer.progress.current(), transfer.progress.at());
             let going = self.s.copy.as_mut();
             return going
                 .filter(|copy| copy.stage != CopyStage::Cancelling)
-                .is_some_and(|copy| std::mem::replace(&mut copy.stage, stage) != stage);
+                .is_some_and(|copy| {
+                    let before = (copy.stage, copy.at);
+                    (copy.stage, copy.at) = next;
+                    before != next
+                });
         };
         if let (Some(transfer), Some(copy)) = (self.copy.take(), self.s.copy.take()) {
             self.finished = Some(Finished {
                 operation: transfer.operation,
                 folder: copy.destination,
-                result: result.unwrap_or(Err(UNCHECKED)).map(|change| change.name),
+                result: result.unwrap_or(Err(UNCHECKED)),
             });
         }
         true
@@ -1434,16 +1521,39 @@ impl Shell {
         {
             self.leave_actions();
         }
-        let copied = matches!(done.operation, Operation::Copy(_));
+        let copied = matches!(done.operation.kind(), Operation::Copy(_));
+        let n = done.operation.steps().len();
         let name = match done.result {
-            Ok(name) => {
-                self.tell(if copied {
-                    "Copia completada."
+            Ok(Change {
+                name, stop: None, ..
+            }) => {
+                if n > 1 {
+                    self.tell(&format!("Se copiaron {n} elementos."));
                 } else {
-                    "Duplicado creado."
-                });
+                    self.tell(if copied {
+                        "Copia completada."
+                    } else {
+                        "Duplicado creado."
+                    });
+                }
                 self.s.work.undo = None;
                 Some((name, 0))
+            }
+            Ok(Change {
+                name,
+                stop: Some(stop),
+                ..
+            }) => {
+                self.tell(&stop.notice);
+                if stop.done > 0 {
+                    self.s.work.undo = None;
+                }
+                // What is left is ready to paste, unless something else is.
+                if self.s.work.transfer.is_none() {
+                    let left = done.operation.steps()[stop.done..].to_vec();
+                    self.s.work.transfer = Operation::batch(left);
+                }
+                (!name.is_empty()).then_some((name, 0))
             }
             Err(error) => {
                 self.tell(error);
@@ -1491,13 +1601,15 @@ impl Shell {
             return self.tell("No se pudo iniciar la operación.");
         };
         // The pending paste is under way. A duplicate leaves it alone.
-        if matches!(operation, Operation::Copy(_)) {
+        if matches!(operation.kind(), Operation::Copy(_)) {
             self.s.work.transfer = None;
         }
         self.s.copy = Some(Copying {
             item,
             destination,
             stage: CopyStage::Preparing,
+            at: 0,
+            of: operation.steps().len(),
         });
         self.copy = Some(Transfer {
             job,
@@ -1729,6 +1841,40 @@ impl Shell {
                 self.refresh_windows();
                 self.s.nav.select(0);
             }
+            (Task::Select, target) => {
+                self.leave_actions();
+                if self.s.files.select()
+                    && let Subject::Entry(_, at) = target
+                {
+                    self.s.files.toggle_mark(at);
+                }
+            }
+            (Task::SelectAll, Subject::Marked(_)) => {
+                self.leave_actions();
+                self.s.files.mark_all();
+            }
+            (Task::EndSelection, Subject::Marked(_)) => {
+                self.leave_actions();
+                self.s.files.end_selection();
+            }
+            (Task::Trash, Subject::Marked(items)) => {
+                if let Some(op) =
+                    Operation::batch(items.into_iter().map(Operation::Trash).collect())
+                {
+                    self.prepare(Request::Change(op));
+                }
+            }
+            (Task::Copy | Task::Move, Subject::Marked(items)) => {
+                self.leave_actions();
+                self.s.files.end_selection();
+                let kind = if cmd == Task::Copy {
+                    Operation::Copy
+                } else {
+                    Operation::Move
+                };
+                self.s.work.transfer = Operation::batch(items.into_iter().map(kind).collect());
+                self.tell(CHOOSE_DESTINATION);
+            }
             (Task::Sort, Subject::Directory | Subject::Entry(..)) => {
                 self.leave_actions();
                 self.sort_files();
@@ -1795,7 +1941,7 @@ impl Shell {
                 } else {
                     Operation::Move(item)
                 });
-                self.tell("Elige el destino en la otra pestaña y pulsa «Pegar aquí».");
+                self.tell(CHOOSE_DESTINATION);
             }
             (Task::CopyStatus, _) if self.s.copy.is_some() => self.show_copy(),
             // It ended with the menu open: the notice has already said how.
@@ -1889,14 +2035,19 @@ impl Shell {
                 }
                 let location = self.s.files.location.clone();
                 // The shell measures a whole folder before recycling it.
-                let limit = if matches!(operation, Operation::Trash(_)) {
+                let limit = if matches!(operation.kind(), Operation::Trash(_)) {
                     Deadline::TRASH_MS
                 } else {
                     Deadline::TIMEOUT_MS
                 };
-                self.change = Job::start_for(self.hwnd, self.session, limit, move |permit| {
-                    location.change_with_progress(operation, permit, &CopyProgress::default())
-                });
+                // Each item of a batch gets that long, not all of them together.
+                let beat = Arc::new(AtomicU64::new(now()));
+                let moved = Arc::clone(&beat);
+                let progress = CopyProgress::ticking(move || moved.store(now(), Ordering::Release));
+                self.change =
+                    Job::start_beating(self.hwnd, self.session, limit, Some(beat), move |permit| {
+                        location.change_with_progress(operation, permit, &progress)
+                    });
                 self.s.work.busy = self.change.is_some();
                 if !self.s.work.busy {
                     self.tell("No se pudo iniciar la operación.")
@@ -2558,6 +2709,8 @@ impl Shell {
                     self.choose_window(self.s.windows[w].clone())
                 }
             }
+            // While choosing, nothing opens, folders neither.
+            Page::Files if self.s.files.selecting() => self.toggle_mark(i),
             Page::Files if self.s.files.at(i).is_some_and(|e| e.directory) => {
                 self.typing(false);
                 if self.s.files.enter(i) {
@@ -2707,6 +2860,7 @@ impl Shell {
                 }
             }
             Page::Files if self.s.files.is_drive_list() => self.reload(),
+            Page::Files if self.s.files.selecting() && !self.s.typing => self.file_menu(None),
             Page::Files if !self.s.files.query.is_empty() => self.filter_files(""),
             Page::Files if self.s.typing => self.typing(false),
             Page::Files if !self.s.files.failed => self.file_menu(
@@ -2774,6 +2928,9 @@ impl Shell {
             Action::Back if page == Page::Files && !self.s.files.query.is_empty() => {
                 self.filter_files("")
             }
+            Action::Back if page == Page::Files && self.s.files.selecting() => {
+                self.s.files.end_selection()
+            }
             Action::Back if page == Page::Files => self.parent_folder(),
             Action::Left | Action::Right if page == Page::Files && !self.s.typing => {
                 if self.s.file_tabs.second() != (a == Action::Right) {
@@ -2803,6 +2960,12 @@ impl Shell {
             }
         }
         self.render();
+    }
+
+    fn toggle_mark(&mut self, at: usize) {
+        if !self.s.files.toggle_mark(at) {
+            self.tell("Ese elemento no se puede seleccionar.");
+        }
     }
 
     fn sort_files(&mut self) {
@@ -2879,6 +3042,20 @@ impl Shell {
             return false;
         }
         let at = Some(self.s.nav.selected());
+        let choosing = self.s.files.selecting();
+        let mark = (control || choosing) && !shift && v == VK_SPACE;
+        if mark || control && !shift && v == VK_A {
+            if !self.permitted() || !self.s.files.select() {
+                return true;
+            }
+            if mark {
+                self.toggle_mark(self.s.nav.selected());
+            } else {
+                self.s.files.mark_all();
+            }
+            self.render();
+            return true;
+        }
         let (command, selection) = match (control, shift, v) {
             (true, _, VK_TAB) => {
                 if !self.permitted() {
@@ -2924,7 +3101,7 @@ impl Shell {
         let Some(menu) = self.s.file_actions(selection) else {
             return true;
         };
-        if command == Task::Paste && self.s.paste_here().is_none() {
+        if command == Task::Paste && !choosing && self.s.paste_here().is_none() {
             self.tell(if self.s.work.transfer.is_none() {
                 "Copia o mueve un elemento dentro de Archivos."
             } else {
@@ -3086,14 +3263,15 @@ impl Shell {
                 && !self.s.files.home()
                 && !self.s.files.is_drive_list()
                 && !self.s.typing
-                && self.s.files.query.is_empty()
+                && (self.s.files.query.is_empty() || self.s.files.selecting())
             {
                 self.file_menu(None);
                 self.render();
                 return;
             }
             // As in any search box, the arrow leaves and the X clears.
-            if id == HEADER_BACK && self.s.nav.page() == Page::Files {
+            // While choosing it only steps back once.
+            if id == HEADER_BACK && self.s.nav.page() == Page::Files && !self.s.files.selecting() {
                 self.typing(false);
                 self.filter_files("");
             }
@@ -3493,6 +3671,7 @@ mod tests {
             },
             cancel: Arc::new(AtomicBool::new(false)),
             limit: Some(Deadline::TIMEOUT_MS),
+            beat: None,
         };
         // A frame timestamp taken before the follow-up starts would fail
         // the strict deadline. The pending read must instead stay alive.
@@ -3515,6 +3694,8 @@ mod tests {
             item: item.clone(),
             destination: files.location.clone(),
             stage: CopyStage::Preparing,
+            at: 0,
+            of: 1,
         });
         shell.copy = Some(Transfer {
             job: Job {
@@ -3526,6 +3707,7 @@ mod tests {
                     started: 0,
                 },
                 limit: None,
+                beat: None,
             },
             progress: Arc::default(),
             operation: Operation::Copy(item),
@@ -3571,7 +3753,11 @@ mod tests {
         shell.finished = Some(Finished {
             operation: Operation::CreateFolder(String::new()),
             folder: shell.s.files.location.clone(),
-            result: Ok("Fotos".into()),
+            result: Ok(Change {
+                name: "Fotos".into(),
+                undo: None,
+                stop: None,
+            }),
         });
         assert!(shell.report_copy() && !shell.reread_copy());
         shell.s.nav.back();

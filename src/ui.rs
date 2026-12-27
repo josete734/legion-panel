@@ -400,6 +400,9 @@ impl State {
         if self.paste_here().is_none() {
             menu.entries.retain(|entry| *entry != Task::Paste);
         }
+        if self.files.selecting() {
+            return Some(menu);
+        }
         if self.work.transfer.is_none()
             && self
                 .work
@@ -437,13 +440,15 @@ impl State {
             || files.failed
             || files.list.partial
             || !files.query.is_empty()
+            || files.selecting()
         {
             return None;
         }
-        let (Operation::Copy(item) | Operation::Move(item)) = op else {
-            return None;
+        let fits = |step: &Operation| match step {
+            Operation::Copy(item) | Operation::Move(item) => !item.in_source_tree(files),
+            _ => false,
         };
-        (!item.in_source_tree(files)).then_some(op)
+        op.steps().iter().all(fits).then_some(op)
     }
 
     pub fn items(&self) -> usize {
@@ -1145,7 +1150,8 @@ impl<'a> Pen<'a> {
         let mut x = self.px(0.44);
         if s.nav.nested() && s.nav.page() != Page::Help {
             // Over a search the arrow leaves: the X on the right clears it.
-            let (icon, name) = if matches!(s.nav.page(), Page::Library | Page::Files) {
+            let choosing = s.nav.page() == Page::Files && s.files.selecting();
+            let (icon, name) = if matches!(s.nav.page(), Page::Library | Page::Files) && !choosing {
                 (icons::ARROW_LEFT, "Volver")
             } else {
                 way_out(s)
@@ -1408,6 +1414,22 @@ impl<'a> Pen<'a> {
                 }
                 badge - self.px(0.25)
             }
+            Tail::Mark(on, note) => {
+                let cx = right - self.px(0.18);
+                let ring = Shape::circle(cx, cy, self.px(0.23));
+                if *on {
+                    self.disc(cx, cy, 0.46, p.blue);
+                    self.icon(icons::CHECK, 0.29, cx, cy, p.on_blue);
+                } else {
+                    // The tick colour is too faint to say there is something to mark.
+                    self.c
+                        .stroke(ring, 2. * self.hair(), if p.high { p.text } else { p.dim });
+                }
+                let end = cx - self.px(0.42);
+                let x = end - measure(Medium, self.px(0.23), note);
+                self.c.text(Medium, self.u * 0.23, x, cy, p.dim, note);
+                x
+            }
             Tail::Check(on) => {
                 if *on {
                     self.disc(tail, cy, 0.42, p.blue);
@@ -1440,7 +1462,7 @@ impl<'a> Pen<'a> {
             }
         };
         let room = end - x - self.px(0.16);
-        if matches!(row.tail, Tail::Actions(_)) {
+        if matches!(row.tail, Tail::Actions(_) | Tail::Mark(..)) {
             let name = file_label(&row.title, self.u * 0.29, room);
             self.c.text(Medium, self.u * 0.29, x, cy, p.text, &name);
         } else {
@@ -1457,6 +1479,15 @@ impl<'a> Pen<'a> {
             Tail::Text(note) | Tail::Actions(note) if note.is_empty() => row.title.clone(),
             Tail::Text(note) | Tail::Steps(note) | Tail::Actions(note) => {
                 format!("{}, {note}", row.title)
+            }
+            Tail::Mark(on, note) => {
+                let state = if *on { "marcado" } else { "sin marcar" };
+                let note = if note.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {note}")
+                };
+                format!("{}{note}, {state}", row.title)
             }
             Tail::Check(true) => format!("{}, sí", row.title),
             Tail::Check(false) => format!("{}, no", row.title),
@@ -1762,6 +1793,15 @@ impl<'a> Pen<'a> {
                 copying.as_deref().unwrap_or(&files.subtitle()),
                 if files.loading { &[] } else { &refresh },
             )
+        } else if files.selecting() && !s.typing {
+            let actions = (EXTRA, icons::SLIDERS_HORIZONTAL, "Acciones de la selección");
+            let note = if files.query.is_empty() {
+                files.title()
+            } else {
+                format!("«{}»", files.query)
+            };
+            let count = crate::tasks::selection_title(files.mark_count());
+            self.header(s, &count, &note, &[actions, find])
         } else if !files.query.is_empty() {
             let extras = [(EXTRA, icons::X, "Borrar la búsqueda"), find];
             self.header(
@@ -1951,6 +1991,8 @@ impl<'a> Pen<'a> {
                     tail: if files.is_drive_list() {
                         e.space()
                             .map_or(Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim), Tail::Text)
+                    } else if files.selecting() {
+                        Tail::Mark(files.is_marked(e), files.detail(e))
                     } else {
                         Tail::Actions(files.detail(e))
                     },
@@ -1969,9 +2011,11 @@ impl<'a> Pen<'a> {
                     self.label(y, "Solo unidades locales disponibles")
                 } else {
                     let trail = format!("Archivos / {}", files.trail());
+                    // Nothing is pasted while choosing.
+                    let transfer = transfer.as_deref().filter(|_| !files.selecting());
                     let note = if files.on_drive() {
                         "Solo lectura · Puedes copiar a tus carpetas"
-                    } else if let Some(text) = transfer.as_deref() {
+                    } else if let Some(text) = transfer {
                         text
                     } else if files.list.partial {
                         "Lista parcial · Solo elementos disponibles"
@@ -1984,7 +2028,7 @@ impl<'a> Pen<'a> {
                     let cx = self.w - x - width;
                     let cy = y + self.px(0.37);
                     let mut room = cx - x - self.px(0.10);
-                    if let Some(pending) = transfer.as_deref()
+                    if let Some(pending) = transfer
                         && s.paste_here().is_some()
                     {
                         let paste = "Pegar aquí";
@@ -2513,14 +2557,20 @@ impl<'a> Pen<'a> {
             CopyStage::Cancelling => ("Cancelando…", None),
         };
         let pad = self.px(PAD);
-        let y = self.header(s, heading, "", &[]);
+        let (name, place) = if copy.of > 1 {
+            let place = format!("{} de {}", copy.at + 1, copy.of);
+            (format!("{} elementos", copy.of), place)
+        } else {
+            (item.label(), String::new())
+        };
+        let y = self.header(s, heading, &place, &[]);
         let well = Shape::new(pad, y, self.w - 2. * pad, self.px(2.94), self.px(ROUND));
         self.plate(well, self.p.inner);
         let x = well.x + self.px(0.32);
         let width = self.w - 2. * x;
         let percent = value.map_or_else(String::new, |n| format!("{n} %"));
         let tail = measure(Semi, self.u * 0.30, &percent);
-        let label = file_label(&item.label(), self.u * 0.31, width - pad - tail);
+        let label = file_label(&name, self.u * 0.31, width - pad - tail);
         let mid = y + self.px(0.62);
         self.text(Semi, 0.31, x, mid, width - pad - tail, self.p.text, &label);
         self.text(
@@ -2589,7 +2639,11 @@ impl<'a> Pen<'a> {
                 },
             ],
         );
-        let label = item.label();
+        let label = if place.is_empty() {
+            name
+        } else {
+            format!("{name}, {place}")
+        };
         self.reading(CARD, format!(". {heading} {label}. {percent}. {target}"));
         self.legend(s, bottom)
     }
@@ -2612,12 +2666,12 @@ impl<'a> Pen<'a> {
         let destination = s.files.trail();
         let source = request.transfer_source();
         let (title, name, detail, verb) = request.detail(&destination);
-        let note = if request.copy_source().is_some_and(|item| item.is_dir()) {
+        let note = if request.copy_source().is_some() && request.with_folders() {
             "Con todo su contenido"
         } else {
             ""
         };
-        let y = self.header(s, title, note, &[]);
+        let y = self.header(s, &title, note, &[]);
         let pad = self.px(PAD);
         let cx = self.w * 0.5;
         let width = self.w - 4. * pad;
@@ -3920,8 +3974,13 @@ enum Tail {
     Actions(String),
     Glyph(char, u32),
     Check(bool),
+    /// Chosen or not among several, after what would go with the row.
+    Mark(bool, String),
     Rank(usize),
-    Visibility { visible: bool, promote: bool },
+    Visibility {
+        visible: bool,
+        promote: bool,
+    },
     Steps(String),
 }
 struct Row {
@@ -4070,7 +4129,12 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
         Page::Matches => vec![("A", "Abrir"), b],
         Page::Files => {
             let mut keys = vec![];
-            if s.paste_in_empty_folder().is_some() {
+            if s.files.selecting() && !s.keys {
+                if let Some(entry) = s.files.at(s.nav.selected()) {
+                    let marked = s.files.is_marked(entry);
+                    keys.push(("A", if marked { "Desmarcar" } else { "Marcar" }));
+                }
+            } else if s.paste_in_empty_folder().is_some() {
                 keys.push(("A", "Pegar aquí"));
             } else if let Some(entry) = s.files.at(s.nav.selected()) {
                 keys.push((
@@ -4090,10 +4154,14 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
                     vec![("Menú", "Elegir"), ("LB RB", "Mover"), b]
                 };
             }
+            if s.files.selecting() {
+                keys.push(("X", "Acciones"));
+            }
             if s.can_switch_files() {
                 keys.push(("← →", "Pestaña"));
             }
-            if s.files.home() {
+            if s.files.selecting() {
+            } else if s.files.home() {
                 keys.push(("X", "Unidades"));
             } else if s.files.is_drive_list() && !s.files.loading {
                 keys.push(("X", "Actualizar"));
@@ -4583,6 +4651,7 @@ fn way_out(s: &State) -> (char, &'static str) {
         Page::Replace | Page::Confirm | Page::Name => (icons::X, "Cancelar"),
         Page::Library | Page::Files if s.typing => (icons::X, "Cerrar"),
         Page::Files if !s.files.query.is_empty() => (icons::X, "Borrar"),
+        Page::Files if s.files.selecting() => (icons::X, "Terminar"),
         Page::Library if !s.query.is_empty() => (icons::X, "Borrar"),
         _ if s.nav.nested() => (icons::ARROW_LEFT, "Volver"),
         _ => (icons::X, "Ocultar"),
@@ -5553,7 +5622,7 @@ pub(crate) mod tests {
                 Request::Open(item, (at == 1).then(|| target.into()))
             };
             let (heading, _, detail, action) = request.detail("Documentos");
-            assert_eq!((heading, action), (title, verb));
+            assert_eq!((&*heading, action), (title, verb));
             assert_eq!(
                 confirmation_lines(Medium, 20.8, &detail, 406., 2).join(" "),
                 detail
@@ -5742,6 +5811,8 @@ pub(crate) mod tests {
             item,
             destination: s.files.location.clone(),
             stage: crate::files::CopyStage::Copying(percent),
+            at: 0,
+            of: 1,
         }
     }
 
@@ -5834,6 +5905,138 @@ pub(crate) mod tests {
                 .label()
                 .contains('%')
         );
+    }
+
+    fn choosing() -> State {
+        let mut s = documents_with_a_copy();
+        s.copy = None;
+        assert!(s.files.select() && s.files.toggle_mark(0) && s.files.toggle_mark(2));
+        s
+    }
+
+    #[test]
+    fn choosing_several_marks_rows_and_says_so() {
+        let mut s = choosing();
+        for (w, h) in SCREENS {
+            for pad in [Pad::Ready, Pad::Missing] {
+                s.pad = pad;
+                let f = frame(&s, w, h);
+                check(&f, "selecting");
+                assert!(f.target(MORE).is_none() && f.target(PASTE_HERE).is_none());
+                let name = |i| &f.target(CARD + i).unwrap().name;
+                assert!(name(0).ends_with(", marcado"), "{}", name(0));
+                assert!(name(1).ends_with(", sin marcar"));
+                assert!(f.target(EXTRA).unwrap().name.contains("Acciones"));
+                assert_eq!(f.target(HEADER_BACK).unwrap().name, "Terminar");
+            }
+            s.pad = Pad::Ready;
+            assert_eq!(
+                hints(&s)[..3],
+                [("A", "Desmarcar"), ("B", "Terminar"), ("X", "Acciones")]
+            );
+            s.nav.select(1);
+            assert_eq!(hints(&s)[0], ("A", "Marcar"));
+            s.nav.select(0);
+            // A search keeps the marks and the way to the actions.
+            s.files.filter("notas", 0);
+            let f = frame(&s, w, h);
+            check(&f, "selecting in a search");
+            assert!(f.target(EXTRA).unwrap().name.contains("Acciones"));
+            assert_eq!(way_out(&s).1, "Borrar");
+            s.files.filter("", 0);
+        }
+        // Nothing to paste while choosing.
+        s.work.transfer = Some(crate::files::Operation::Copy(s.files.item(4).unwrap()));
+        assert!(s.paste_here().is_none());
+    }
+
+    #[test]
+    fn in_high_contrast_a_marked_row_looks_different() {
+        let mut s = choosing();
+        s.palette = Some(Palette::system(
+            0xff00_0000,
+            0xffff_ffff,
+            0xffff_e434,
+            0xff00_0000,
+        ));
+        let face = |s: &State| frame(s, 1280, 800).islands[0].face.clone();
+        let marked = face(&s);
+        s.files.toggle_mark(0);
+        let bare = face(&s);
+        let highlight = |f: &Image| f.px.iter().filter(|&&c| c == 0xffff_e434).count();
+        assert!(highlight(&marked) > highlight(&bare) + 100);
+    }
+
+    #[test]
+    fn the_screens_of_a_batch_fit_and_start_on_cancel() {
+        use crate::{files::Operation, tasks::Request};
+        let mut s = choosing();
+        s.files.mark_all();
+        let items = s.files.marked_items();
+        s.work.menu = s.file_actions(Some(0));
+        s.nav.push(Page::Actions);
+        for (w, h) in SCREENS {
+            let f = frame(&s, w, h);
+            check(&f, "batch actions");
+            assert_eq!(s.items(), 5);
+        }
+        s.nav.back();
+        s.nav.push(Page::Confirm);
+        for kind in [Operation::Copy, Operation::Move, Operation::Trash] {
+            let steps = items.iter().cloned().map(kind).collect();
+            s.work.request = Some(Request::Change(Operation::batch(steps).unwrap()));
+            for (w, h) in SCREENS {
+                let f = frame(&s, w, h);
+                check(&f, "batch confirmation");
+                assert_eq!(s.nav.selected(), 0);
+                assert!(f.target(CARD).unwrap().name.starts_with("Cancelar · "));
+                assert!(f.target(CARD + 1).unwrap().name.contains(" y 4 más"));
+            }
+        }
+        s.work.request = None;
+        let mut going = copying(&s, items[0].clone(), 37);
+        (going.at, going.of) = (1, 5);
+        s.copy = Some(going);
+        for (w, h) in SCREENS {
+            let f = frame(&s, w, h);
+            check(&f, "batch copying");
+            let read = f.target(CARD).unwrap().label();
+            assert!(read.contains("5 elementos, 2 de 5") && read.contains("37 %"));
+        }
+    }
+
+    #[test]
+    fn a_batch_is_pasted_elsewhere_but_never_into_one_of_its_folders() {
+        use crate::{files::Listing, files::Operation};
+        let mut s = choosing();
+        let copies = s.files.marked_items().into_iter().map(Operation::Copy);
+        s.work.transfer = Operation::batch(copies.collect());
+        s.files.end_selection();
+        let mut enter = |row, listing| {
+            let source = std::mem::take(&mut s.files);
+            assert!(s.files.enter(1) && s.files.finish(Some(listing), None) == 0);
+            assert!(s.files.enter(row));
+            s.files.finish(Some(Listing::default()), None);
+            let offered = s.paste_in_empty_folder().is_some();
+            s.files = source;
+            offered
+        };
+        // «Imágenes» is marked, «Música» is not.
+        assert!(!enter(0, Listing::sample_documents()));
+        assert!(enter(1, Listing::sample_documents()));
+    }
+
+    #[test]
+    fn what_stopped_a_batch_fits_its_notice() {
+        let l = Layout::build(1280, 800, false);
+        let max = (9. * l.unit as f32).min((l.w - 2 * l.margin) as f32 - 1.3 * l.unit as f32);
+        for notice in [
+            "Se copiaron 12 de 2048. «Itinerario de dicie…sto.pdf»: Copia sin terminar. Revisa «Copia incompleta» en el destino.",
+            "Cancelado. Se copiaron 1999 de 2048. Revisa «Copia incompleta».",
+        ] {
+            let lines = wrap(Semi, 0.27 * l.unit as f32, notice, max, 2);
+            assert!(!lines.last().unwrap().ends_with('…'), "{lines:?}");
+        }
     }
 
     #[test]

@@ -5,6 +5,7 @@ use std::{
     collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -356,11 +357,41 @@ pub enum Operation {
     Duplicate(Item, u16),
     Move(Item),
     Trash(Item),
+    /// Single copies, moves or deletions of one folder's items, run in order.
+    /// Never fewer than two: `batch` keeps one as it is.
+    Batch(Arc<[Operation]>),
 }
 
 impl Operation {
-    pub fn copy_source(&self) -> Option<&Item> {
+    pub fn batch(mut steps: Vec<Self>) -> Option<Self> {
+        match steps.len() {
+            0 | 1 => steps.pop(),
+            _ => Some(Self::Batch(steps.into())),
+        }
+    }
+
+    pub fn steps(&self) -> &[Self] {
         match self {
+            Self::Batch(steps) => steps,
+            one => std::slice::from_ref(one),
+        }
+    }
+
+    /// What is done, to one or to all of them.
+    pub fn kind(&self) -> &Self {
+        &self.steps()[0]
+    }
+
+    /// The item of a copy, move or deletion.
+    pub(crate) fn item(&self) -> Option<&Item> {
+        match self {
+            Self::Copy(item) | Self::Move(item) | Self::Trash(item) => Some(item),
+            _ => None,
+        }
+    }
+
+    pub fn copy_source(&self) -> Option<&Item> {
+        match self.kind() {
             Self::Copy(item) | Self::Duplicate(item, _) => Some(item),
             _ => None,
         }
@@ -389,14 +420,113 @@ impl CopyStage {
 }
 
 #[derive(Default)]
-pub struct CopyProgress(std::sync::Mutex<CopyStage>);
+pub struct CopyProgress {
+    /// The stage, the item of a batch at work and how many there are.
+    state: std::sync::Mutex<(CopyStage, usize, usize)>,
+    /// Called as a batch moves on, so that its time limit starts again.
+    tick: Option<Box<dyn Fn() + Send + Sync>>,
+}
 
 impl CopyProgress {
-    pub fn current(&self) -> CopyStage {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    pub fn ticking(tick: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            tick: Some(Box::new(tick)),
+            ..Self::default()
+        }
     }
+    fn state(&self) -> std::sync::MutexGuard<'_, (CopyStage, usize, usize)> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn current(&self) -> CopyStage {
+        self.state().0
+    }
+    /// From zero, the item of a batch at work.
+    pub fn at(&self) -> usize {
+        self.state().1
+    }
+    fn tick(&self) {
+        if let Some(tick) = &self.tick {
+            tick();
+        }
+    }
+    fn step(&self, at: usize, of: usize) {
+        {
+            let mut state = self.state();
+            (state.1, state.2) = (at, of);
+            if at > 0 && state.0 != CopyStage::Preparing {
+                state.0 = CopyStage::Copying((at * 100 / of) as u8);
+            }
+        }
+        self.tick();
+    }
+    /// Each item of a batch gets an equal share of a single figure.
     fn publish(&self, next: CopyStage) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = next;
+        let mut state = self.state();
+        let (_, at, of) = *state;
+        let share =
+            |percent: u8| CopyStage::Copying(((at * 100 + usize::from(percent)) / of) as u8);
+        state.0 = match next {
+            CopyStage::Copying(percent) if of > 1 => share(percent),
+            CopyStage::Checking if at + 1 < of => share(99),
+            next => next,
+        };
+    }
+}
+
+/// Short enough for a notice, keeping the end and its extension.
+fn short(name: &str) -> String {
+    let chars: Vec<_> = name.chars().collect();
+    if chars.len() <= 28 {
+        return name.into();
+    }
+    let (head, tail) = (&chars[..18], &chars[chars.len() - 8..]);
+    head.iter().chain(&['…']).chain(tail).collect()
+}
+
+/// The first names and how many more.
+pub(crate) fn summary(names: &[String]) -> String {
+    // Lines break between names, not inside one.
+    let short = |name: &str| short(name).replace(' ', "\u{a0}");
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{} y {}", short(a), short(b)),
+        [a, b, c] => format!("{}, {} y {}", short(a), short(b), short(c)),
+        [a, b, rest @ ..] => format!("{}, {} y {} más", short(a), short(b), rest.len()),
+    }
+}
+
+/// Where a batch or its undoing stopped.
+#[derive(Debug)]
+pub struct Stop {
+    /// How many were done before it.
+    pub done: usize,
+    pub notice: String,
+}
+
+impl Stop {
+    fn new(
+        verb: &str,
+        done: usize,
+        total: usize,
+        name: String,
+        why: &'static str,
+        cancelled: bool,
+    ) -> Self {
+        let count = format!("{verb} {done} de {total}");
+        let notice = if cancelled {
+            let left = if why == INCOMPLETE {
+                " Revisa «Copia incompleta»."
+            } else {
+                ""
+            };
+            format!("Cancelado. {count}.{left}")
+        } else if done == 0 {
+            format!("«{}»: {why}", short(&name))
+        } else {
+            format!("{count}. «{}»: {why}", short(&name))
+        };
+        Self { done, notice }
     }
 }
 
@@ -455,12 +585,33 @@ pub struct Undo {
     to_id: Identity,
     /// Where the Recycle Bin keeps the item. Only for a deletion.
     bin: Option<PathBuf>,
+    /// The rest of a batch, oldest first. This one is undone before them.
+    earlier: Vec<Undo>,
 }
 
 #[derive(Debug)]
 pub struct Change {
     pub name: String,
     pub undo: Option<Box<Undo>>,
+    /// Only for a batch that did not finish.
+    pub stop: Option<Stop>,
+}
+
+impl Change {
+    fn done(name: String, undo: Option<Box<Undo>>) -> Self {
+        Self {
+            name,
+            undo,
+            stop: None,
+        }
+    }
+
+    /// The receipts of a batch as one, to be undone from the last.
+    fn receipt(mut done: Vec<Undo>) -> Option<Box<Undo>> {
+        let mut last = done.pop()?;
+        last.earlier = done;
+        Some(Box::new(last))
+    }
 }
 
 impl Undo {
@@ -474,7 +625,59 @@ impl Undo {
         } else {
             format!("Devolver a · {}", self.previous.trail())
         };
-        (self.current.label(), to)
+        let name = if self.earlier.is_empty() {
+            self.current.label()
+        } else {
+            let all = self.earlier.iter().chain([self]);
+            summary(&all.map(|t| t.current.label()).collect::<Vec<_>>())
+        };
+        (name, to)
+    }
+
+    /// How many items it puts back.
+    pub fn count(&self) -> usize {
+        1 + self.earlier.len()
+    }
+
+    /// Stops at the first that cannot be undone and keeps it with the rest.
+    fn perform_all(
+        mut self,
+        location: &Location,
+        permitted: &dyn Fn() -> bool,
+        progress: &CopyProgress,
+    ) -> CopyResult<Change> {
+        if self.earlier.is_empty() {
+            return self.perform(location, permitted);
+        }
+        let mut left = std::mem::take(&mut self.earlier);
+        left.push(self);
+        let total = left.len();
+        let mut name = String::new();
+        while let Some(next) = left.last() {
+            let done = total - left.len();
+            progress.step(done, total);
+            match next.clone().perform(location, permitted) {
+                Ok(change) => name = change.name,
+                Err(why) => {
+                    let failed = next.current.label();
+                    let cancelled = why == CANCELLED || !permitted();
+                    return Ok(Change {
+                        name,
+                        undo: Change::receipt(left),
+                        stop: Some(Stop::new(
+                            "Se deshicieron",
+                            done,
+                            total,
+                            failed,
+                            why,
+                            cancelled,
+                        )),
+                    });
+                }
+            }
+            left.pop();
+        }
+        Ok(Change::done(name, None))
     }
 
     fn perform(self, location: &Location, permitted: &dyn Fn() -> bool) -> CopyResult<Change> {
@@ -495,10 +698,7 @@ impl Undo {
                 return Err(CANCELLED);
             }
             restore(bin, &self.stamp, &target)?;
-            return Ok(Change {
-                name: self.old_name,
-                undo: None,
-            });
+            return Ok(Change::done(self.old_name, None));
         }
         let (source, path, file) = self.current.locked(true)?;
         let dest = self.previous.locked()?;
@@ -516,10 +716,7 @@ impl Undo {
         // Same exclusive rename as the forward operation. Never remove the
         // new item, copy over an existing name, or replace a missing parent.
         os::rename(&file, &path, &target).map_err(error)?;
-        Ok(Change {
-            name: self.old_name,
-            undo: None,
-        })
+        Ok(Change::done(self.old_name, None))
     }
 }
 
@@ -574,6 +771,19 @@ impl Browser {
             parent: self.location.clone(),
             entry: self.at(i)?.clone(),
         })
+    }
+
+    /// The marked items, in the order of the list and whatever the search.
+    pub fn marked_items(&self) -> Vec<Item> {
+        if self.loading || self.failed {
+            return Vec::new();
+        }
+        let marked = |entry: &&Entry| self.is_marked(entry);
+        let item = |entry: &Entry| Item {
+            parent: self.location.clone(),
+            entry: entry.clone(),
+        };
+        self.list.entries.iter().filter(marked).map(item).collect()
     }
 }
 
@@ -792,18 +1002,17 @@ impl Item {
         }
         let bin = recycle(&path, &stamp)?;
         let name = self.label();
-        Ok(Change {
-            name: name.clone(),
-            undo: Some(Box::new(Undo {
-                previous: self.parent.clone(),
-                current: self,
-                old_name: name,
-                stamp,
-                from_id: id,
-                to_id: id,
-                bin: Some(bin),
-            })),
-        })
+        let ticket = Undo {
+            previous: self.parent.clone(),
+            current: self,
+            old_name: name.clone(),
+            stamp,
+            from_id: id,
+            to_id: id,
+            bin: Some(bin),
+            earlier: Vec::new(),
+        };
+        Ok(Change::done(name, Some(Box::new(ticket))))
     }
 
     fn locked(&self, moving: bool) -> Result<(FolderGuard, PathBuf, fs::File), &'static str> {
@@ -842,6 +1051,7 @@ const TOO_DEEP: &str = "Se ha alcanzado la profundidad máxima.";
 const TOO_MANY: &str = "Más de 2048 elementos. Copia por partes.";
 const OMITTED: &str = "Hay elementos ocultos, enlaces o nombres no admitidos.";
 const NESTED: &str = "No puedes copiar una carpeta dentro de sí misma.";
+const NESTED_MOVE: &str = "No puedes mover una carpeta dentro de sí misma.";
 const INCOMPLETE: &str = "Copia sin terminar. Revisa «Copia incompleta» en el destino.";
 const UNFOLLOWED: &str = "Este acceso directo solo se abre desde el Explorador.";
 const EMPTIED: &str = "Ya no está en la Papelera.";
@@ -932,7 +1142,10 @@ impl Location {
             return Err(CANCELLED);
         }
         if let Operation::Undo(ticket) = op {
-            return ticket.perform(self, permitted);
+            return ticket.perform_all(self, permitted, progress);
+        }
+        if let Operation::Batch(steps) = op {
+            return Ok(self.change_batch(&steps, permitted, progress));
         }
         if self.read_only()
             || matches!(
@@ -948,7 +1161,7 @@ impl Location {
             return item.recycle(&dest, permitted);
         }
         let name = match &op {
-            Operation::Undo(_) | Operation::Trash(_) => unreachable!(),
+            Operation::Undo(_) | Operation::Trash(_) | Operation::Batch(_) => unreachable!(),
             Operation::CreateFolder(s) | Operation::CreateText(s) | Operation::Rename(_, s) => {
                 s.clone()
             }
@@ -963,7 +1176,7 @@ impl Location {
         let mut undo = None;
         let depth_limit = self.stack.len() >= super::DEPTH;
         match op {
-            Operation::Undo(_) | Operation::Trash(_) => unreachable!(),
+            Operation::Undo(_) | Operation::Trash(_) | Operation::Batch(_) => unreachable!(),
             Operation::CreateText(_) => {
                 if !target
                     .extension()
@@ -1037,7 +1250,7 @@ impl Location {
                         return Err(TOO_DEEP);
                     }
                     if dest.path.starts_with(&source) {
-                        return Err("No puedes mover una carpeta dentro de sí misma.");
+                        return Err(NESTED_MOVE);
                     }
                 }
                 let mut entry = item.entry.clone();
@@ -1053,6 +1266,7 @@ impl Location {
                     from_id: parent.identity()?,
                     to_id: dest.identity()?,
                     bin: None,
+                    earlier: Vec::new(),
                 };
                 if !permitted() {
                     return Err(CANCELLED);
@@ -1061,7 +1275,102 @@ impl Location {
                 undo = Some(Box::new(ticket));
             }
         }
-        Ok(Change { name, undo })
+        Ok(Change::done(name, undo))
+    }
+
+    /// Everything that can be known is checked before touching anything. Then
+    /// each item goes the way of a single one, stopping at the first failure.
+    fn change_batch(
+        &self,
+        steps: &[Operation],
+        permitted: &dyn Fn() -> bool,
+        progress: &CopyProgress,
+    ) -> Change {
+        let total = steps.len();
+        let verb = match steps[0] {
+            Operation::Copy(_) => "Se copiaron",
+            Operation::Move(_) => "Se movieron",
+            _ => "A la Papelera fueron",
+        };
+        let stopped = |step: &Operation, done: usize, why, tickets| {
+            let name = step.item().map(Item::label).unwrap_or_default();
+            let cancelled = why == CANCELLED || !permitted();
+            (
+                Change::receipt(tickets),
+                Some(Stop::new(verb, done, total, name, why, cancelled)),
+            )
+        };
+        for step in steps {
+            progress.tick();
+            if let Err(why) = self.check_step(step, permitted) {
+                let (undo, stop) = stopped(step, 0, why, Vec::new());
+                return Change {
+                    name: String::new(),
+                    undo,
+                    stop,
+                };
+            }
+        }
+        let mut name = String::new();
+        let mut tickets = Vec::new();
+        for (done, step) in steps.iter().enumerate() {
+            progress.step(done, total);
+            match self.change_with_progress(step.clone(), permitted, progress) {
+                Ok(change) => {
+                    if done == 0 {
+                        name = change.name;
+                    }
+                    tickets.extend(change.undo.map(|t| *t));
+                }
+                Err(why) => {
+                    let (undo, stop) = stopped(step, done, why, tickets);
+                    return Change { name, undo, stop };
+                }
+            }
+        }
+        Change::done(name, Change::receipt(tickets))
+    }
+
+    /// What would stop one item of a batch, without writing anything.
+    fn check_step(&self, step: &Operation, permitted: &dyn Fn() -> bool) -> CopyResult<()> {
+        if !permitted() {
+            return Err(CANCELLED);
+        }
+        let item = step.item().ok_or(INVALID)?;
+        let copying = matches!(step, Operation::Copy(_));
+        if self.read_only() {
+            return Err(READ_ONLY);
+        }
+        let _quiet = super::media::Quiet::begin().ok_or(STALE)?;
+        let dest = self.locked()?;
+        let (parent, source, file) = item.locked(!copying)?;
+        if matches!(step, Operation::Trash(_)) {
+            return Stamp::read(&file).map(drop);
+        }
+        available(&dest.path.join(item.label()))?;
+        if !copying && parent.identity()?.0 != dest.identity()?.0 {
+            return Err(VOLUME);
+        }
+        if item.is_dir() {
+            if self.stack.len() >= super::DEPTH {
+                return Err(TOO_DEEP);
+            }
+            if dest.path.starts_with(&source) {
+                return Err(if copying { NESTED } else { NESTED_MOVE });
+            }
+            if copying {
+                let mut remaining = super::LIMIT;
+                Tree::inspect(
+                    &source,
+                    &file,
+                    dest.identity()?,
+                    self.stack.len(),
+                    &mut remaining,
+                    permitted,
+                )?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -2862,6 +3171,275 @@ mod tests {
         assert_eq!(result.unwrap_err(), INCOMPLETE);
         assert_eq!(fs::read(dir.0.join("A/1")).unwrap(), [5; 32]);
         assert!(!dir.0.join("B/A").exists());
+    }
+
+    /// Files «0»… in «A», each full of its number, all marked, and «B» to go to.
+    fn marked(n: u8) -> (Fixture, Browser, Location) {
+        let dir = Fixture::new();
+        fs::create_dir(dir.0.join("A")).unwrap();
+        fs::create_dir(dir.0.join("B")).unwrap();
+        for i in 0..n {
+            fs::write(dir.0.join(format!("A/{i}")), [i; 32]).unwrap();
+        }
+        let mut dest = dir.browser();
+        assert!(dest.enter(1));
+        let mut b = dir.browser();
+        assert!(b.enter(0));
+        refresh(&mut b);
+        assert!(b.select());
+        b.mark_all();
+        (dir, b, dest.location)
+    }
+
+    fn batch(b: &Browser, kind: fn(Item) -> Operation) -> Operation {
+        Operation::batch(b.marked_items().into_iter().map(kind).collect()).unwrap()
+    }
+
+    fn names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn intact(folder: &Path, n: u8) {
+        for i in 0..n {
+            assert_eq!(fs::read(folder.join(i.to_string())).unwrap(), [i; 32]);
+        }
+    }
+
+    #[test]
+    fn one_taken_name_leaves_the_whole_batch_untouched() {
+        for kind in [Operation::Copy, Operation::Move] {
+            let (dir, b, dest) = marked(3);
+            fs::write(dir.0.join("B/2"), b"mine").unwrap();
+            let change = dest.change(batch(&b, kind), &|| true).unwrap();
+            let stop = change.stop.unwrap();
+            assert_eq!(stop.done, 0);
+            assert_eq!(stop.notice, format!("«2»: {CONFLICT}"));
+            assert!(change.undo.is_none());
+            assert_eq!(names(&dir.0.join("B")), ["2"]);
+            assert_eq!(names(&dir.0.join("A")), ["0", "1", "2"]);
+        }
+    }
+
+    #[test]
+    fn a_folder_never_goes_inside_itself_nor_takes_the_rest_with_it() {
+        let dir = Fixture::new();
+        fs::create_dir(dir.0.join("A")).unwrap();
+        fs::write(dir.0.join("first"), b"x").unwrap();
+        let mut b = dir.browser();
+        assert!(b.select());
+        b.mark_all();
+        let mut inside = dir.browser();
+        assert!(inside.enter(0));
+        for (kind, why) in [
+            (Operation::Copy as fn(Item) -> Operation, NESTED),
+            (Operation::Move, NESTED_MOVE),
+        ] {
+            let change = inside.location.change(batch(&b, kind), &|| true).unwrap();
+            assert_eq!(change.stop.unwrap().notice, format!("«A»: {why}"));
+            assert!(names(&dir.0.join("A")).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_failure_halfway_counts_what_was_done_and_that_much_can_be_undone() {
+        let (dir, b, dest) = marked(4);
+        let progress = CopyProgress::default();
+        // The name is taken after everything was checked.
+        let change = dest
+            .change_with_progress(
+                batch(&b, Operation::Move),
+                &|| {
+                    if progress.at() == 2 {
+                        let _ = fs::write(dir.0.join("B/2"), b"mine");
+                    }
+                    true
+                },
+                &progress,
+            )
+            .unwrap();
+        let stop = change.stop.unwrap();
+        assert_eq!(stop.done, 2);
+        assert_eq!(stop.notice, format!("Se movieron 2 de 4. «2»: {CONFLICT}"));
+        assert_eq!(names(&dir.0.join("A")), ["2", "3"]);
+        let ticket = change.undo.unwrap();
+        assert_eq!(ticket.count(), 2);
+        let back = dest.change(Operation::Undo(ticket), &|| true).unwrap();
+        assert!(back.stop.is_none() && back.undo.is_none());
+        assert_eq!(names(&dir.0.join("B")), ["2"]);
+        intact(&dir.0.join("A"), 4);
+    }
+
+    #[test]
+    fn a_batch_is_undone_from_the_last_and_stops_where_it_cannot() {
+        for kind in [Operation::Move, Operation::Trash] {
+            let (dir, b, dest) = marked(3);
+            let trash = matches!(kind(b.marked_items()[0].clone()), Operation::Trash(_));
+            let at = if trash { &b.location } else { &dest };
+            let change = at.change(batch(&b, kind), &|| true).unwrap();
+            assert!(change.stop.is_none());
+            assert!(names(&dir.0.join("A")).is_empty());
+            let ticket = change.undo.unwrap();
+            assert_eq!(ticket.description().0, "0, 1 y 2");
+            // «1» is taken: «2» comes back, «1» and «0» wait.
+            fs::write(dir.0.join("A/1"), b"mine").unwrap();
+            let half = at.change(Operation::Undo(ticket), &|| true).unwrap();
+            let stop = half.stop.unwrap();
+            assert_eq!(stop.done, 1);
+            assert_eq!(
+                stop.notice,
+                format!("Se deshicieron 1 de 3. «1»: {CONFLICT}")
+            );
+            assert_eq!(names(&dir.0.join("A")), ["1", "2"]);
+            let left = half.undo.unwrap();
+            assert_eq!(left.count(), 2);
+            fs::remove_file(dir.0.join("A/1")).unwrap();
+            let rest = at.change(Operation::Undo(left), &|| true).unwrap();
+            assert!(rest.stop.is_none() && rest.undo.is_none());
+            intact(&dir.0.join("A"), 3);
+        }
+    }
+
+    #[test]
+    fn cancelling_a_batch_keeps_the_finished_copies_and_no_half_of_one() {
+        let (dir, b, dest) = marked(4);
+        let progress = CopyProgress::default();
+        let change = dest
+            .change_with_progress(
+                batch(&b, Operation::Copy),
+                &|| progress.at() < 2 || progress.current() == CopyStage::Copying(50),
+                &progress,
+            )
+            .unwrap();
+        let stop = change.stop.unwrap();
+        assert_eq!(stop.done, 2);
+        assert_eq!(stop.notice, "Cancelado. Se copiaron 2 de 4.");
+        assert_eq!(names(&dir.0.join("B")), ["0", "1"]);
+        intact(&dir.0.join("B"), 2);
+        intact(&dir.0.join("A"), 4);
+        assert!(change.undo.is_none());
+    }
+
+    #[test]
+    fn one_percentage_for_a_batch_never_goes_back_nor_ends_early() {
+        let (dir, _, dest) = marked(3);
+        fs::create_dir(dir.0.join("A/more")).unwrap();
+        fs::write(dir.0.join("A/more/x"), [1; 32]).unwrap();
+        let mut b = dir.browser();
+        assert!(b.enter(0));
+        refresh(&mut b);
+        assert!(b.select());
+        b.mark_all();
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&ticks);
+        let progress = CopyProgress::ticking(move || {
+            seen.fetch_add(1, Ordering::Relaxed);
+        });
+        let shown = Cell::new((0, 0));
+        let change = dest
+            .change_with_progress(
+                batch(&b, Operation::Copy),
+                &|| {
+                    let (most, at) = shown.get();
+                    let now = progress.current().percent();
+                    let preparing = progress.current() == CopyStage::Preparing;
+                    assert!(preparing || now >= most, "{now} after {most}");
+                    assert!(now < 100 && progress.at() >= at);
+                    shown.set((now.max(most), progress.at()));
+                    true
+                },
+                &progress,
+            )
+            .unwrap();
+        assert!(change.stop.is_none());
+        assert_eq!(shown.get().1, 3);
+        assert!(shown.get().0 >= 75);
+        // Its time limit starts again with every item.
+        assert!(ticks.load(Ordering::Relaxed) >= 8);
+    }
+
+    #[test]
+    fn a_batch_of_one_is_the_single_operation() {
+        let (_dir, mut b, _) = marked(2);
+        assert!(b.toggle_mark(1));
+        let one = batch(&b, Operation::Trash);
+        assert!(matches!(&one, Operation::Trash(item) if item.label() == "0"));
+        let change = b.location.change(one, &|| true).unwrap();
+        assert!(change.stop.is_none());
+        assert_eq!(change.undo.unwrap().count(), 1);
+        assert!(Operation::batch(Vec::new()).is_none());
+    }
+
+    #[test]
+    fn marks_follow_the_items_through_order_search_and_rereads() {
+        let (dir, mut b, _) = marked(3);
+        b.end_selection();
+        assert!(!b.toggle_mark(0) && b.select() && b.toggle_mark(2));
+        fs::write(dir.0.join("A/big"), [0; 99]).unwrap();
+        b.pending();
+        refresh(&mut b);
+        let marked = |b: &Browser| {
+            let names = b.marked_items().iter().map(Item::label).collect::<Vec<_>>();
+            assert_eq!(names.len(), b.mark_count());
+            names
+        };
+        assert_eq!(marked(&b), ["2"]);
+        b.cycle_sort(0);
+        b.cycle_sort(0);
+        assert_eq!(marked(&b), ["2"]);
+        // With a search, «all» is what it finds, on top of what was marked.
+        b.filter("big", 0);
+        b.mark_all();
+        b.filter("", 0);
+        assert_eq!(marked(&b), ["big", "2"]);
+        // Changed or gone, and no longer marked.
+        fs::write(dir.0.join("A/2"), b"longer than before, so another").unwrap();
+        fs::remove_file(dir.0.join("A/big")).unwrap();
+        b.pending();
+        refresh(&mut b);
+        assert!(b.selecting() && marked(&b).is_empty());
+        b.mark_all();
+        assert_eq!(b.mark_count(), 3);
+        // Another folder forgets them, and so does another tab.
+        b.up().unwrap();
+        assert!(!b.selecting());
+        refresh(&mut b);
+        assert!(b.select() && b.toggle_mark(0) && b.enter(0));
+        assert!(!b.selecting());
+        refresh(&mut b);
+        assert!(b.select());
+        let mut tabs = crate::files::Tabs::default();
+        tabs.switch(&mut b, 0).unwrap();
+        tabs.switch(&mut b, 0).unwrap();
+        assert!(!b.selecting());
+        refresh(&mut b);
+        assert!(b.select());
+        b.finish(None, None);
+        assert!(!b.selecting());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "uses the Recycle Bin of the current user"]
+    fn native_bin_takes_a_batch_and_gives_it_back_from_the_last() {
+        REAL_BIN.set(true);
+        let (dir, b, _) = marked(3);
+        let change = b
+            .location
+            .change(batch(&b, Operation::Trash), &|| true)
+            .unwrap();
+        assert!(change.stop.is_none() && names(&dir.0.join("A")).is_empty());
+        let back = b
+            .location
+            .change(Operation::Undo(change.undo.unwrap()), &|| true)
+            .unwrap();
+        assert!(back.stop.is_none());
+        intact(&dir.0.join("A"), 3);
+        REAL_BIN.set(false);
     }
 
     #[test]
