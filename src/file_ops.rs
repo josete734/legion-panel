@@ -138,22 +138,34 @@ fn count_folder(root: &Path, budget: Duration, permitted: &dyn Fn() -> bool) -> 
     let mut asked = None::<Instant>;
     let (mut bytes, mut files, mut partial) = (0u64, 0u64, false);
     let mut pending = vec![root.to_path_buf()];
+    // Whether time is up; nothing once permission is gone.
+    let mut spent = || {
+        let now = Instant::now();
+        if now.duration_since(start) >= budget {
+            return Some(true);
+        }
+        if asked.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(20)) {
+            if !permitted() {
+                return None;
+            }
+            asked = Some(now);
+        }
+        Some(false)
+    };
     'walk: while let Some(folder) = pending.pop() {
+        // Empty and unreadable folders never reach the check on entries.
+        if spent()? {
+            partial = true;
+            break;
+        }
         let Ok(entries) = fs::read_dir(folder) else {
             partial = true;
             continue;
         };
         for entry in entries {
-            let now = Instant::now();
-            if now.duration_since(start) >= budget {
+            if spent()? {
                 partial = true;
                 break 'walk;
-            }
-            if asked.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(20)) {
-                if !permitted() {
-                    return None;
-                }
-                asked = Some(now);
             }
             let Ok((path, m)) = entry.and_then(|e| Ok((e.path(), e.metadata()?))) else {
                 partial = true;
@@ -2023,6 +2035,12 @@ mod tests {
         assert!(matches!(item.preview(&|| false), Preview::Info));
         // Out of time before the first file there is nothing to claim.
         assert_eq!(count_folder(&folder, Duration::ZERO, &|| true), None);
+        // Folders with nothing in them are on the clock too.
+        fs::create_dir(f.0.join("Vacia")).unwrap();
+        assert_eq!(
+            count_folder(&f.0.join("Vacia"), Duration::ZERO, &|| true),
+            None
+        );
         fs::remove_file(folder.join("a/b/.oculto")).unwrap();
         assert_eq!(
             count_folder(&folder, COUNTING, &|| true).as_deref(),
