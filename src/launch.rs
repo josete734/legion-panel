@@ -976,6 +976,7 @@ mod os {
     use windows::core::PCWSTR;
     use windows_sys::{
         Win32::System::Com::CoTaskMemFree,
+        Win32::UI::Input::KeyboardAndMouse::GetActiveWindow,
         Win32::UI::Shell::{
             ASSOCF_IS_PROTOCOL, ASSOCSTR_APPID, AssocQueryStringW, FOLDERID_Documents,
             FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_ProgramFiles,
@@ -1085,10 +1086,11 @@ mod os {
             .filter(|path| path.is_absolute())
             .map(|path| path.as_os_str().encode_wide().chain([0]).collect());
         // SAFETY: the UTF-16 strings live for the full call. No arguments,
-        // requested elevation or command interpreter.
+        // requested elevation or command interpreter. What Windows has to say
+        // goes over the panel, and not behind it.
         unsafe {
             ShellExecuteW(
-                null_mut(),
+                GetActiveWindow(),
                 verb,
                 wide.as_ptr(),
                 null(),

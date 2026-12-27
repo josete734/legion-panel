@@ -951,9 +951,12 @@ impl Item {
     /// Windows to ask with which application.
     #[cfg(windows)]
     pub fn open(&self, choose: bool, permitted: impl Fn() -> bool) -> bool {
-        use std::ptr::{null, null_mut};
+        use std::ptr::null;
         use windows_sys::{
-            Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+            Win32::UI::{
+                Input::KeyboardAndMouse::GetActiveWindow, Shell::ShellExecuteW,
+                WindowsAndMessaging::SW_SHOWNORMAL,
+            },
             core::w,
         };
         let allowed = if choose {
@@ -985,10 +988,11 @@ impl Item {
             return false;
         }
         // SAFETY: the absolute paths and verb are NUL-terminated, and the
-        // directory chain and file are held against replacement here.
+        // directory chain and file are held against replacement here. What
+        // Windows has to say goes over the panel, and not behind it.
         unsafe {
             ShellExecuteW(
-                null_mut(),
+                GetActiveWindow(),
                 w!("open"),
                 target.as_ptr(),
                 null(),

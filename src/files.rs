@@ -1231,12 +1231,10 @@ pub struct Selection {
 impl Selection {
     #[cfg(windows)]
     pub fn show(&self, permitted: impl Fn() -> bool) -> bool {
-        use std::{
-            os::windows::ffi::OsStrExt,
-            ptr::{null, null_mut},
-        };
+        use std::{os::windows::ffi::OsStrExt, ptr::null};
         use windows_sys::{
             Win32::UI::{
+                Input::KeyboardAndMouse::GetActiveWindow,
                 Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems, ShellExecuteW},
                 WindowsAndMessaging::SW_SHOWNORMAL,
             },
@@ -1266,7 +1264,7 @@ impl Selection {
         unsafe {
             if self.child.is_none() {
                 return ShellExecuteW(
-                    null_mut(),
+                    GetActiveWindow(),
                     w!("explore"),
                     wide.as_ptr(),
                     null(),
