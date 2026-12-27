@@ -39,6 +39,11 @@ pub use windows_sys::{
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
+
+/// BUTTON treats '&' as a mnemonic prefix, even with owner-drawn pixels.
+pub fn button_label(text: &str) -> Vec<u16> {
+    wide(&text.replace('&', "&&"))
+}
 pub fn now() -> u64 {
     unsafe { GetTickCount64() }
 }

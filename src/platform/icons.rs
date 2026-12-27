@@ -849,17 +849,35 @@ mod tests {
         let apps = applications().unwrap().recv().unwrap();
         println!("{} in {:?}", apps.len(), start.elapsed());
         let mut icons = Icons::new(std::ptr::null_mut(), 0);
-        let source = |app: &legion_panel::launch::App| app.source().map(Source::Item);
-        for source in apps.iter().filter_map(source) {
-            icons.ask(&source);
+        let sources: Vec<_> = apps
+            .iter()
+            .map(|app| app.icon_sources().map(|key| key.map(Source::Item)))
+            .collect();
+        for source in sources.iter().flatten().flatten() {
+            icons.ask(source);
         }
         icons.settle(std::time::Duration::from_secs(20));
-        println!("icons in {:?}", start.elapsed());
-        for app in &apps {
-            let found = source(app).and_then(|s| Some(icons.get(&s)?.icon.is_some()));
-            println!("{:36} {:28} {found:?}", app.name, app.exe);
-        }
+        // Match the panel's primary/fallback lookup. Report counts only,
+        // even in an uncaptured run on someone's personal machine.
+        let requested = sources
+            .iter()
+            .filter(|pair| pair.iter().any(Option::is_some))
+            .count();
+        let found = sources
+            .iter()
+            .filter(|pair| {
+                pair.iter()
+                    .flatten()
+                    .any(|key| icons.get(key).is_some_and(|item| item.icon.is_some()))
+            })
+            .count();
+        println!(
+            "icons: {found}/{requested}, built-in symbols: {}, took {:?}",
+            apps.len() - requested,
+            start.elapsed()
+        );
         assert!(apps.iter().any(|app| !app.known()));
+        assert!(found > 0 && found <= requested);
     }
 
     #[test]

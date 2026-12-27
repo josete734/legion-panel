@@ -116,14 +116,39 @@ fn find(class: PCWSTR) -> HWND {
     unsafe { FindWindowW(class, null()) }
 }
 
+/// Validate membership by enumerating the verified private desktop.
+/// Some processes have no usable handle for a foreign thread's desktop.
+/// Never switch desktops or inspect any window text.
+fn member(hwnd: HWND, expected: &str) -> bool {
+    unsafe extern "system" fn visit(candidate: HWND, data: LPARAM) -> i32 {
+        // SAFETY: EnumDesktopWindows is synchronous, with the stack pair
+        // live until it returns. A match never prevents error detection.
+        let (target, found) = unsafe { &mut *(data as *mut (HWND, bool)) };
+        *found |= candidate == *target;
+        1
+    }
+    let desktop = current();
+    if hwnd.is_null() || !private(desktop, expected) {
+        return false;
+    }
+    let mut check = (hwnd, false);
+    // SAFETY: borrowed desktop of this thread. No callback outlives check.
+    (unsafe { EnumDesktopWindows(desktop, Some(visit), (&raw mut check) as LPARAM) != 0 })
+        && check.1
+        && private(desktop, expected)
+}
+
 fn owner(hwnd: HWND, expected: &str) -> Option<Owner> {
     let mut pid = 0;
+    let mut verified_pid = 0;
     // SAFETY: querying metadata only. Never read a window's text or memory.
     let tid = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
     if tid == 0
         || pid == 0
         || pid == std::process::id()
-        || !private(unsafe { GetThreadDesktop(tid) }, expected)
+        || !member(hwnd, expected)
+        || unsafe { GetWindowThreadProcessId(hwnd, &mut verified_pid) } != tid
+        || verified_pid != pid
     {
         return None;
     }
@@ -231,15 +256,21 @@ impl TestClient {
         })
     }
 
-    fn result(&self) -> Option<bool> {
+    fn result(&self) -> Option<Result<(), u8>> {
         let mut code = 1;
+        // SAFETY: the retained process handle belongs to this fixture.
+        // An unverified process or desktop is not a protocol mismatch.
         unsafe {
             match WaitForSingleObject(self.process, 0) {
                 WAIT_TIMEOUT => None,
-                WAIT_OBJECT_0 => {
-                    Some(GetExitCodeProcess(self.process, &mut code) != 0 && code == 0)
+                WAIT_OBJECT_0 if GetExitCodeProcess(self.process, &mut code) != 0 => {
+                    Some(match code {
+                        0 => Ok(()),
+                        n if n == u32::from(ISOLATION) => Err(ISOLATION),
+                        _ => Err(1),
+                    })
                 }
-                _ => Some(false),
+                _ => Some(Err(ISOLATION)),
             }
         }
     }
@@ -466,8 +497,8 @@ fn pump(
             }
         }
         let done = STATE.with(|s| s.borrow().as_ref()?.client.as_ref()?.result());
-        if let Some(ok) = done {
-            break if ok { Ok(()) } else { Err(1) };
+        if let Some(result) = done {
+            break result;
         }
         std::thread::sleep(Duration::from_millis(10));
     };

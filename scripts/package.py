@@ -88,14 +88,14 @@ def executable(exe: Path, version: str) -> bytes:
         raise SystemExit(f"Missing input desktop check in {exe.name}")
     desktop_apis = {"CreateDesktopW", "SetThreadDesktop", "GetThreadDesktop", "CloseDesktop"}
     if identity == "bandeja.exe":
-        required_tray = desktop_apis | {"GetUserObjectInformationW", "CreateProcessW",
+        required_tray = desktop_apis | {"GetUserObjectInformationW", "EnumDesktopWindows", "CreateProcessW",
                                         "InSendMessageEx", "DrawIconEx", "PostMessageW"}
         forbidden = {"SwitchDesktop", "SendInput", "ChangeWindowMessageFilterEx", "SetWindowsHookExW",
                      "ExitWindowsEx", "RegSetValueExW", "RegDeleteValueW", "RegCreateKeyExW",
                      "TerminateProcess", "ReadProcessMemory", "WriteProcessMemory"}
         if forbidden & imports or not required_tray <= imports:
             raise SystemExit(f"Unexpected tray imports: {forbidden & imports} missing {required_tray - imports}")
-    elif {"CreateDesktopW", "SetThreadDesktop", "SwitchDesktop"} & imports:
+    elif {"CreateDesktopW", "SetThreadDesktop", "SwitchDesktop", "EnumDesktopWindows"} & imports:
         raise SystemExit(f"Temporary desktop support leaked into {exe.name}")
     if identity == "laboratorio.exe":
         forbidden = {"SendInput", "ExitWindowsEx", "PostMessageW", "ShowWindowAsync",

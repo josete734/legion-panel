@@ -151,6 +151,15 @@ pub enum Request {
     Change(Operation),
 }
 impl Request {
+    pub(crate) fn transfer_source(&self) -> Option<String> {
+        match self {
+            Self::Change(Operation::Copy(item) | Operation::Move(item)) => {
+                Some(item.source_folder())
+            }
+            _ => None,
+        }
+    }
+
     pub fn detail(&self, destination: &str) -> (&'static str, String, String, &'static str) {
         match self {
             Self::Rehearse => (
@@ -223,8 +232,8 @@ impl Tasks {
         }
     }
     pub fn begin_name(&mut self, item: Option<Item>) {
+        self.name = item.as_ref().map_or_else(String::new, editable_name);
         self.rename = item;
-        self.name.clear();
     }
     pub fn type_char(&mut self, c: char) {
         if c == '\u{8}' {
@@ -236,23 +245,30 @@ impl Tasks {
             self.name.push(c);
         }
     }
+    /// What will be appended to the editable stem on confirmation. Don't add
+    /// it twice when a user explicitly enters the extension.
+    pub(crate) fn retained_suffix(&self) -> Option<String> {
+        let item = self.rename.as_ref().filter(|item| !item.is_dir())?;
+        let old = item.label();
+        let (stem, ext) = old.rsplit_once('.')?;
+        if stem.is_empty() || ext.is_empty() {
+            return None;
+        }
+        let suffix = format!(".{ext}");
+        (!self.name.to_lowercase().ends_with(&suffix.to_lowercase())).then_some(suffix)
+    }
+
     pub fn named_operation(&self) -> Option<Operation> {
         if !crate::files::valid_name(&self.name) {
             return None;
         }
         Some(if let Some(item) = &self.rename {
+            if self.name == editable_name(item) {
+                return None;
+            }
             let mut name = self.name.clone();
-            if !item.is_dir() {
-                let old = item.label();
-                if let Some((stem, ext)) = old.rsplit_once('.')
-                    && !stem.is_empty()
-                    && !ext.is_empty()
-                {
-                    let suffix = format!(".{ext}");
-                    if !name.to_lowercase().ends_with(&suffix.to_lowercase()) {
-                        name.push_str(&suffix);
-                    }
-                }
+            if let Some(suffix) = self.retained_suffix() {
+                name.push_str(&suffix);
             }
             if !crate::files::valid_name(&name) || name == item.label() {
                 return None;
@@ -263,6 +279,19 @@ impl Tasks {
         })
     }
 }
+
+// Show just the editable part. Keep dots in directory names and all but
+// the last suffix of files. The confirmation still shows the final name.
+fn editable_name(item: &Item) -> String {
+    let mut name = item.label();
+    if !item.is_dir()
+        && let Some(dot) = name.rfind('.')
+    {
+        name.truncate(dot);
+    }
+    name
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

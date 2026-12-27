@@ -64,7 +64,7 @@ pub(super) fn poll(current: &mut Option<Session>, board: Option<&mut Keyboard>) 
         *current = None;
         return false;
     };
-    if let Some(result) = session.job.poll(now()) {
+    if let Some(result) = session.job.poll() {
         let valid =
             session.job.deadline.within(&SESSION, now(), LIMIT_MS) && super::available_session();
         *current = None;

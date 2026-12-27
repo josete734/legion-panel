@@ -179,6 +179,7 @@ fn place_buttons(moves: &[(HWND, Rect)]) {
 
 pub struct View {
     hwnd: HWND,
+    status: HWND,
     children: [HWND; LIMIT],
     areas: [Option<Rect>; LIMIT],
     surface: Option<Bitmap>,
@@ -204,6 +205,7 @@ impl View {
     pub fn new(hwnd: HWND) -> Self {
         Self {
             hwnd,
+            status: null_mut(),
             children: [null_mut(); LIMIT],
             areas: [None; LIMIT],
             surface: None,
@@ -294,6 +296,9 @@ impl View {
         }
         stage.aim(&frame, now);
         let old = self.frame.take();
+        if old.as_ref().and_then(|f| f.announcement.as_ref()) != frame.announcement.as_ref() {
+            self.announce(frame.announcement.as_ref());
+        }
         if old.as_ref().is_none_or(|old| old.thumbs != frame.thumbs) {
             self.forget_thumbs();
         }
@@ -306,6 +311,47 @@ impl View {
         }
         self.frame = Some(frame);
         self.mark();
+    }
+
+    /// Keep a toast readable without adding a command, tab stop or hit target.
+    /// Like the buttons the STATIC copies pixels from the composited surface.
+    fn announce(&mut self, message: Option<&(Rect, String)>) {
+        use windows_sys::Win32::{
+            System::SystemServices::{SS_NOPREFIX, SS_OWNERDRAW},
+            UI::Accessibility::NotifyWinEvent,
+        };
+        // SAFETY: this window is a child of the view and shares its lifetime.
+        // Clear its contents whenever the visible notice goes away.
+        unsafe {
+            let Some((area, text)) = message else {
+                if !self.status.is_null() {
+                    ShowWindow(self.status, SW_HIDE);
+                    SetWindowTextW(self.status, w!(""));
+                }
+                return;
+            };
+            if self.status.is_null() {
+                self.status = CreateWindowExW(
+                    WS_EX_TRANSPARENT,
+                    w!("STATIC"),
+                    null(),
+                    WS_CHILD | WS_DISABLED | SS_OWNERDRAW | SS_NOPREFIX,
+                    0,
+                    0,
+                    0,
+                    0,
+                    self.hwnd,
+                    LIMIT as HMENU,
+                    GetModuleHandleW(null()),
+                    null(),
+                );
+            }
+            if !self.status.is_null() {
+                SetWindowTextW(self.status, wide(text).as_ptr());
+                place_buttons(&[(self.status, *area)]);
+                NotifyWinEvent(EVENT_OBJECT_LIVEREGIONCHANGED, self.status, OBJID_CLIENT, 0);
+            }
+        }
     }
 
     /// One native button per target: it takes the touch and has a name to read.
@@ -334,7 +380,7 @@ impl View {
             let h = self.children[t.id];
             unsafe {
                 if before.is_none_or(|o| o.name != t.name) {
-                    SetWindowTextW(h, wide(&t.name).as_ptr());
+                    SetWindowTextW(h, button_label(&t.name).as_ptr());
                 }
             }
         }
@@ -366,6 +412,7 @@ impl View {
     }
 
     pub fn clear(&mut self) {
+        self.announce(None);
         self.cancel_press();
         self.forget_thumbs();
         let targets = self.frame.take().map_or(vec![], |f| f.targets);
@@ -638,6 +685,31 @@ mod tests {
             );
             assert!(!parent.is_null());
             let (a, b) = (button(parent, 10), button(parent, 11));
+            let mut label = [0; 32];
+            let mut view = View::new(parent);
+            view.announce(Some(&(
+                Rect::new(0, 4, 130, 32),
+                "Copia completada.".into(),
+            )));
+            assert!(!view.status.is_null());
+            let len = GetWindowTextW(view.status, label.as_mut_ptr(), label.len() as i32);
+            assert_eq!(
+                String::from_utf16_lossy(&label[..len as usize]),
+                "Copia completada."
+            );
+            assert_eq!(
+                GetWindowLongW(view.status, GWL_STYLE) as u32 & WS_TABSTOP,
+                0
+            );
+            assert_eq!(IsWindowEnabled(view.status), 0);
+            view.announce(None);
+            assert_eq!(GetWindowTextLengthW(view.status), 0);
+            assert_ne!(SetWindowTextW(a, button_label("R&D · &").as_ptr()), 0);
+            let len = GetWindowTextW(a, label.as_mut_ptr(), label.len() as i32);
+            assert_eq!(
+                String::from_utf16_lossy(&label[..len as usize]),
+                "R&&D · &&"
+            );
             let bounds = |hwnd| {
                 let mut r = RECT::default();
                 assert_ne!(GetWindowRect(hwnd, &mut r), 0);

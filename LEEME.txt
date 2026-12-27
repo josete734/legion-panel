@@ -1,4 +1,4 @@
-LEGION PANEL 0.13.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
+LEGION PANEL 0.13.1   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
 
 ANTES DE EMPEZAR
 
@@ -71,6 +71,8 @@ biblioteca se conservan. Explorer y el inicio de sesión siguen como estaban.
 • Con Inicio delante, la barra ofrece Buscar, Música, Bandeja, Ayuda y plegado.
   Los demás accesos están en el escritorio. Al abrir un panel desde
   Inicio, se usa el fondo del tema sin el reloj ni los accesos.
+  En Biblioteca o en la raíz de Archivos, «Volver» regresa a Inicio
+  si entraste directamente desde allí.
 • Toca Inicio en la barra o usa Ctrl + Mayús + F9 si está disponible.
   Muévete con la cruceta, Tab o las flechas. A o Intro abre la selección.
   Desde el escritorio, B o Esc vuelve a dejar las otras ventanas delante.
@@ -130,19 +132,22 @@ normal empieza apagada si no la habías activado.
   y la raya señala la activa. Toca su icono para volver a ella. Si la
   ventana se ha cerrado, el botón no abre una nueva. En Ventanas puedes
   ver los títulos y elegir entre varias de la misma aplicación.
-• La flecha pliega la barra. Toca la flecha o el reloj para desplegarla.
+• La flecha pliega la barra y deja un botón flotante. Windows recupera
+  el espacio reservado. Toca la flecha o el reloj para desplegarla y
+  recuperar la reserva si estaba activada.
   Para quitarla desactiva la opción o usa «Salir del panel».
 • Se aparta al detectar pantalla completa, una presentación o el teclado
   táctil. Puede tardar medio segundo. Antes de jugar, sal del panel.
 
 BANDEJA DEL SISTEMA
 
-La prueba «Bandeja sin Explorer» de la versión 0.13.0 se distribuye
+La prueba «Bandeja sin Explorer» de la versión 0.13.1 se distribuye
 por separado en Legion-Bandeja. No hace falta instalarla para usar
 el panel. El receptor de prueba nunca se inicia desde el panel.
 
 En Inicio o Ajustes pulsa X o F2. También puedes tocar la batería.
-Si entras desde la barra, B o la flecha te llevan a Ajustes.
+Si abres la bandeja desde Inicio durante el ensayo, B o la flecha
+vuelven a Inicio. Desde Ventanas, F2 abre las acciones de la ventana.
 
 • Arriba se muestran la red local, Bluetooth, batería y salida de audio.
   Toca un elemento para abrir su configuración en Windows. El estado
@@ -160,7 +165,8 @@ Si entras desde la barra, B o la flecha te llevan a Ajustes.
   Puede haber varias entradas de una misma aplicación. Si cambias de
   auriculares, abres otra aplicación o cierras una, pulsa X, F2 o
   Actualizar. Una fila antigua nunca se reutiliza para otra sesión.
-• «Iconos de Windows» busca botones visibles compatibles de Explorer.
+• «Iconos de Windows» busca botones visibles compatibles de Explorer,
+  tanto en la bandeja clásica como en la de controles XAML.
   Si el nombre completo coincide con una sola aplicación, puede aparecer
   su icono del catálogo. No muestra cambios de estado ni contadores.
   Sin coincidencia o imagen, se muestra una inicial o un símbolo.
@@ -201,12 +207,15 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
 • «Abrir» pide confirmación y usa la aplicación predeterminada. Se
   admiten TXT, PDF, imágenes y algunos formatos de audio y vídeo.
   Para otros tipos usa «Localizar en el Explorador».
-• «Nueva carpeta» y «Cambiar nombre» abren un campo de texto. Al cambiar
-  el nombre de un archivo se conserva su extensión. Comprueba el nombre
-  propuesto y confirma. Cancelar es la primera opción.
+• Al elegir «Cambiar nombre», el teclado selecciona el nombre actual.
+  Escribe para sustituirlo o toca el texto para ir al final. Se conserva
+  la extensión del archivo. Antes de crear una carpeta o cambiar el nombre
+  comprueba el resultado en la confirmación. Cancelar es la primera opción.
 • Para copiar o mover un archivo o carpeta, elige la acción, entra en
-  la carpeta de destino y pulsa «Pegar aquí». Comprueba el destino y
-  confirma. No se usa el portapapeles de Windows. No se sobrescribe
+  la carpeta de destino y pulsa «Pegar aquí» en Acciones. Si está vacía,
+  puedes tocar «Pegar aquí» directamente o pulsar A. Comprueba las líneas
+  «Origen» y «Destino» antes de confirmar. Espera al aviso de finalización.
+  No se usa el portapapeles de Windows. No se sobrescribe
   ningún elemento. Solo se puede mover dentro de la misma unidad.
   Mantén el panel abierto hasta que termine. Las copias tienen un límite
   de dos minutos. Si se interrumpen, comprueba el destino.
@@ -309,6 +318,7 @@ TECLADO Y DICTADO
   cambia las mayúsculas. 123 y #+= abren números y símbolos. Si borras
   el campo con la cruz, la flecha circular recupera el texto hasta que
   empieces a escribir otra vez. Las flechas mueven el cursor.
+  Toca el campo para seleccionar todo. Otro toque lleva el cursor al final.
 • Con teclado físico, Ctrl + F abre la búsqueda desde Ventanas,
   Favoritos, Biblioteca o una carpeta. Con el teclado del panel visible,
   Ctrl + A selecciona todo. Inicio, Fin y Supr editan el campo.
@@ -385,8 +395,10 @@ retira la carpeta extraída. Los favoritos y las preferencias están en
 el panel cerrado cambia el nombre de library.txt. Se conserva favorites.txt.
 
 Compilado desde macOS para el procesador de la Legion Go (x86-64-v3).
-La 0.13.0 está pendiente de prueba interactiva en la Legion, incluidos
-mandos, tacto, mezclador, dictado, entrada en otras aplicaciones y
-recuperación del escritorio.
+Pruebas remotas en Legion Go con Windows 11 y Explorer activo.
+La 0.13.1 corrige la copia de carpetas. Se han verificado el teclado,
+el dictado hasta la revisión, el mezclador y la salida del ensayo.
+Quedan por comprobar el tacto y los mandos físicos, la precisión del
+dictado y la recuperación tras iniciar sesión sin Explorer.
 Guía del modelo 8APU1 de Lenovo
 https://download.lenovo.com/pccbbs/pubs/legion_go_8apu1/user_guide/es/index.html

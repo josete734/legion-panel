@@ -72,6 +72,29 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 impl Item {
+    /// Omit the quick paste action in the original folder or a known
+    /// descendant of the item. These are navigation components only.
+    /// The worker still checks real file identities at commit time.
+    pub(crate) fn in_source_tree(&self, destination: &Browser) -> bool {
+        let parent = &self.parent.stack;
+        let path = &destination.location.stack;
+        if path.len() < parent.len()
+            || !parent
+                .iter()
+                .zip(path)
+                .all(|((a, _), (b, _))| a.name == b.name)
+        {
+            return false;
+        }
+        path.len() == parent.len()
+            || (self.is_dir() && path[parent.len()].0.name == self.entry.name)
+    }
+
+    /// Render the captured parent, never a path reconstructed from today's cursor.
+    pub(crate) fn source_folder(&self) -> String {
+        self.parent.trail()
+    }
+
     pub fn label(&self) -> String {
         self.entry.label()
     }
@@ -457,7 +480,7 @@ fn copy_folder(
     permitted: &dyn Fn() -> bool,
 ) -> CopyResult<()> {
     let dest = target.parent().ok_or(INVALID)?;
-    let directory = os::source(dest, false).map_err(error)?;
+    let directory = os::pin_directory(dest).map_err(error)?;
     let destination = Stamp::read(&directory)?.id;
     let inspect = |path: &Path, file: &fs::File| {
         let mut remaining = super::LIMIT;
@@ -553,28 +576,28 @@ mod os {
         Ok((u64::from(info.dwVolumeSerialNumber), index))
     }
 
-    /// Pin every directory from the drive down, opening reparse points as
-    /// such instead of following them. Do not share delete/rename access.
+    /// Publishing a child with FileRenameInfo needs write sharing on its
+    /// parent. Deny delete sharing so the parent itself cannot move. Keep
+    /// stricter sharing on the source tree and on the staging handle.
+    pub fn pin_directory(path: &Path) -> io::Result<fs::File> {
+        let f = fs::OpenOptions::new()
+            // Attribute-only opens are exempt from Win32 sharing rules.
+            .access_mode(FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        let m = f.metadata()?;
+        if !m.is_dir() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        Ok(f)
+    }
+
+    /// Pin every directory from the drive down without following reparses.
     pub fn lock_chain(path: &Path) -> io::Result<Vec<fs::File>> {
         let mut chain: Vec<_> = path.ancestors().collect();
         chain.pop(); // The drive root has already passed GetDriveTypeW.
-        chain
-            .into_iter()
-            .rev()
-            .map(|dir| {
-                let f = fs::OpenOptions::new()
-                    // Attribute-only opens are exempt from Win32 sharing rules.
-                    .access_mode(FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY)
-                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-                    .open(dir)?;
-                let m = f.metadata()?;
-                if !m.is_dir() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                    return Err(io::ErrorKind::NotFound.into());
-                }
-                Ok(f)
-            })
-            .collect()
+        chain.into_iter().rev().map(pin_directory).collect()
     }
 
     pub fn source(path: &Path, moving: bool) -> io::Result<fs::File> {
@@ -721,6 +744,10 @@ mod os {
             return Err(STALE);
         }
         Ok(())
+    }
+
+    pub fn pin_directory(path: &Path) -> io::Result<fs::File> {
+        source(path, false)
     }
 
     pub fn source(path: &Path, _: bool) -> io::Result<fs::File> {
@@ -1101,6 +1128,25 @@ mod tests {
         assert!(dir.0.join("A").is_dir());
         assert!(dir.0.join("B/A").is_dir());
         assert!(unfinished(&dir).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn publishing_a_child_never_requires_unpinning_its_parent() {
+        let (dir, _, _) = folder_pair();
+        let parent = dir.0.join("B");
+        let stage = parent.join("in progress");
+        let target = parent.join("finished");
+        let guard = os::pin_directory(&parent).unwrap();
+        fs::create_dir(&stage).unwrap();
+        let output = os::source(&stage, true).unwrap();
+        assert!(fs::rename(&parent, dir.0.join("moved")).is_err());
+        os::rename(&output, &stage, &target).unwrap();
+        drop(output);
+        assert!(target.is_dir());
+        assert!(fs::rename(&parent, dir.0.join("moved")).is_err());
+        drop(guard);
+        fs::rename(&parent, dir.0.join("moved")).unwrap();
     }
 
     #[test]

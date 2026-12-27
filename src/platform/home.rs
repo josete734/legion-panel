@@ -276,7 +276,9 @@ impl Home {
                 if matches!(action, Action::Favorite(_))
                     && action.button_name(&self.pins) != action.button_name(&next)
                 {
-                    unsafe { SetWindowTextW(button, wide(&action.button_name(&next)).as_ptr()) };
+                    unsafe {
+                        SetWindowTextW(button, button_label(&action.button_name(&next)).as_ptr())
+                    };
                 }
             }
         }
@@ -376,7 +378,7 @@ impl Home {
                     CreateWindowExW(
                         0,
                         w!("BUTTON"),
-                        wide(&action.button_name(&self.pins)).as_ptr(),
+                        button_label(&action.button_name(&self.pins)).as_ptr(),
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32 | BS_NOTIFY as u32,
                         r.x,
                         r.y,

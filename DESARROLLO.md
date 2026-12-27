@@ -4,17 +4,17 @@
 
 La interfaz está escrita en Rust. El mismo código calcula el diseño, dibuja cada pantalla y determina sus zonas táctiles en la aplicación, la demo y las pruebas. Windows se encarga de las ventanas, el audio, las miniaturas en vivo y los controles nativos.
 
-## Estado de 0.13.0
+## Estado de 0.13.1
 
 | Comprobación | Resultado antes de publicar |
 |---|---|
-| Rust 1.100.1 en Apple Silicon | 305 pruebas superadas, incluidas las dos mediciones de dibujo |
-| Recorridos de integración | 17 incluidos en las 305 pruebas |
+| Rust 1.100.1 en Apple Silicon | 320 pruebas superadas, incluidas las dos mediciones de dibujo |
+| Recorridos de integración | 17 en macOS y 18 en Windows, incluidos en los totales |
 | Formato y Clippy | Correctos para el anfitrión y el destino Windows x64, con advertencias tratadas como errores |
-| Compilación cruzada | 8 ejecutables de prueba generados para Windows. Falta ejecutarlos allí |
+| Windows 11 x64 en Legion Go | 382 pruebas superadas en los 8 ejecutables de prueba. Se incluyeron las mediciones y las consultas de solo lectura al equipo |
 | ZIP principal | 9 archivos verificados con el manifiesto, incluidos 3 ejecutables |
 | ZIP de bandeja | 5 archivos verificados con el manifiesto, incluido 1 ejecutable |
-| Demostración | 4.669 fotogramas de vídeo H.264 a 1920 × 1200 y 60 fps, sin pista de audio |
+| Demostración de la 0.13.1 | 5.454 fotogramas de vídeo H.264 a 1920 × 1200 y 60 fps, sin pista de audio |
 
 Las pruebas del Mac cubren navegación, almacenamiento y representación de la interfaz, además de lógica de audio, entrada, dictado y recuperación con datos controlados. El vídeo simula las respuestas del sistema. Ni la compilación ni la simulación confirman la latencia táctil, el reconocimiento de voz o la recuperación real en Windows.
 
@@ -50,7 +50,7 @@ cargo run --locked --release --example preview -- --gallery target/gallery
 cargo run --locked --release --example preview -- --demo target/demo
 ```
 
-La galería incluye el teclado sin mando, la posición vertical, el alto contraste, los símbolos y la revisión de frases largas. El vídeo recorre las transiciones de la interfaz. Para la portada se convirtieron las imágenes a WebP y se extrajo una secuencia corta de búsqueda. El icono del proyecto se genera a partir del mismo [dibujo](resources/mark.rs) que el de Windows.
+La galería incluye el teclado sin mando, la posición vertical, el alto contraste, la revisión de frases largas y los pasos para renombrar, pegar y mover una foto. El vídeo recorre las transiciones de la interfaz. Para la portada se convirtieron las imágenes a WebP y se extrajo una secuencia corta de búsqueda. El icono del proyecto se genera a partir del mismo [dibujo](resources/mark.rs) que el de Windows. La [imagen de la bandeja de prueba](assets/tray-windows.png) procede de la salida BMP de `Bandeja.exe ver --vista` en la Legion.
 
 ## Dónde está cada función
 
@@ -74,7 +74,24 @@ El [estado del teclado](src/keyboard.rs) y las [teclas visibles](src/keyboard_ui
 - El resultado requiere una confirmación aparte. Se descartan los controles, caracteres invisibles incompatibles y glifos que no se pueden mostrar en la revisión. El límite es de 32 caracteres en búsquedas y 120 en nombres y aplicaciones externas. Las frases tardías o canceladas no se insertan.
 - El teclado no lee ni escribe en el portapapeles. La aplicación no guarda el audio ni un historial del dictado. La aplicación de destino sí recibe el texto que confirmes. Las preferencias se guardan en `%LOCALAPPDATA%\LegionPanel`, en `appearance.txt`, `favorites.txt` y `library.txt`.
 
-## Prueba interactiva pendiente
+## Pruebas en la Legion Go
+
+Se probó una Legion Go 8APU1 con Windows 11, compilación 26300, y Explorer activo. Las pruebas interactivas utilizaron clics y teclas remotos. Las de archivos usaron un árbol temporal y las de audio, dos sesiones silenciosas de una misma aplicación de prueba. Las mediciones de dibujo se ejecutaron por separado. La primera pasada se hizo con la 0.13.0. Las correcciones se verificaron en las candidatas de la 0.13.1.
+
+- **Archivos.** En la 0.13.0 fallaban dos de las 358 pruebas de Windows. Al dar el nombre definitivo a la copia, Windows devolvía el error 32 de uso compartido. La 0.13.1 permite compartir escritura sobre el directorio de destino mientras impide que se renombre. Se conservan las comprobaciones del origen y la prohibición de sobrescritura. Se probó «Pegar aquí» en una carpeta vacía. Cancelar dejó la carpeta vacía y permitió repetir la acción. Tras copiar, crear una carpeta, renombrar dos elementos y mover un archivo se verificaron cuatro archivos por SHA-256 y ocho directorios, incluida una subcarpeta vacía.
+- **Confirmaciones.** Una lectura iniciada justo después de una escritura podía caducar si el reloj del fotograma era anterior a la lectura. Cada consulta usa ahora la hora de la propia comprobación. Tras crear, renombrar, copiar y mover, la lista mostró el resultado sin volver a entrar en la carpeta. Los avisos también aparecieron en el árbol de accesibilidad de Windows.
+- **Entrada.** En Practicar, los clics activaron las diez zonas. En el panel se probaron búsqueda, tildes, mayúsculas, símbolos, selección, borrado y deshacer. En una aplicación de prueba, el teclado flotante escribió «ñá», movió el cursor y dejó «á» al borrar. Cambiar de campo cerró el teclado y el campo de contraseña clásico rechazó su apertura.
+- **Dictado.** Con el motor español instalado se comprobó la activación del micrófono, la revisión y el descarte sin modificar el campo. No se midió la precisión lingüística.
+- **Audio.** El mezclador distinguió dos sesiones del mismo proceso. La primera pasó del 100 % al 95 % y de nuevo al 100 %. Se silenció y se reactivó. La aplicación de prueba confirmó que la segunda sesión mantuvo el nivel y el estado de silencio durante todo el recorrido. La 0.13.1 excluye los procesos de otras sesiones y el motor de audio de Windows.
+- **Barra.** Con la barra activada los tres favoritos directos ya estaban en la primera lectura a los cuatro segundos, sin abrir el panel. Se mantuvieron a los diez segundos. El área útil inicial era de 2560 × 1516. Con la barra desplegada quedó en 2560 × 1370. Al plegarla se recuperaron los 146 píxeles y quedó un solo botón flotante. Al desplegarla se recuperaron los controles y la reserva. Al salir volvió el área inicial. Las preferencias de prueba recorrieron los cinco temas y conservaron su valor original al completar el ciclo. Al quitar y recuperar Música en la personalización se comprobó también el cambio en la barra visible.
+- **Biblioteca.** La primera página mostró nueve iconos de aplicaciones. Se ocultó una de las 35 entradas, se modificó el orden y se descartaron los cambios. También se retiró un favorito y se descartó la edición. Volvieron las 35 entradas y los seis favoritos en su orden original. En la primera fila visible se comprobó que no aparece la acción redundante de moverla al primer puesto.
+- **Iconos de Windows.** La Legion expuso tres botones virtuales directamente en la barra de herramientas de notificación de Explorer. Se reconocieron los tres, también al refrescar. La biblioteca de prueba cargó 50 imágenes de Windows y seis símbolos internos para sus 56 entradas. La identificación se repitió al plegar, desplegar y salir. No se pulsaron iconos de aplicaciones ajenas. Como los [identificadores de UI Automation](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationelement-getruntimeid) pueden reutilizarse, el panel comprueba de nuevo el proceso, el control visible y sus datos antes de solicitar una acción.
+- **Bandeja independiente.** El ensayo nativo con un segundo proceso aceptó siete operaciones y rechazó cero. Se vieron dos iconos y se confirmó una selección. La [prueba aislada](BANDEJA.md) utiliza iconos de prueba. La compatibilidad con aplicaciones arbitrarias sigue pendiente.
+- **Escritorio.** El diagnóstico respondió con código 0 antes y después del ensayo. Se verificó el regreso directo a Inicio desde Biblioteca y Archivos. Tanto la salida normal como Ctrl + Mayús + F11 dejaron el mismo proceso de Explorer.
+
+Con el perfil de lanzamiento a 2560 × 1600, el primer dibujo de Inicio tardó 40,69 ms. La mediana de 100 cambios de selección fue de 2,28 ms y el percentil 95 de 3,02 ms. Estos tiempos miden la composición en memoria sin presentación en pantalla ni latencia de entrada.
+
+### Recorrido para repetir en otra consola
 
 Usa una sesión local desbloqueada, con Explorer y las protecciones de Windows activos. Cierra Cometa antes de abrir cualquier programa del paquete. Usa solo contenido de prueba.
 

@@ -277,12 +277,7 @@ impl Browser {
         (self.location.stack.len() * 3 + order) * (LIMIT + 1) + start
     }
     pub fn trail(&self) -> String {
-        self.location
-            .stack
-            .iter()
-            .map(|(entry, _)| entry.label())
-            .collect::<Vec<_>>()
-            .join(" / ")
+        self.location.trail()
     }
     pub fn title(&self) -> String {
         self.location
@@ -678,10 +673,14 @@ impl Volume {
 impl Listing {
     /// Fixed data for rendering, with no dependency on the user's shell folders.
     pub fn sample_documents() -> Self {
+        Self::sample_documents_with_photo("Costa norte.jpg")
+    }
+
+    pub fn sample_documents_with_photo(photo: &str) -> Self {
         let entries = [
             ("Imágenes", icons::FOLDER, 0, 20),
             ("Música", icons::FOLDER, 0, 23),
-            ("Costa norte.jpg", icons::IMAGE, 5_200_000, 19),
+            (photo, icons::IMAGE, 5_200_000, 19),
             (
                 "Itinerario de diciembre y presupuesto del viaje.pdf",
                 icons::FILE_TEXT,
@@ -713,6 +712,14 @@ impl Listing {
 }
 
 impl Location {
+    fn trail(&self) -> String {
+        self.stack
+            .iter()
+            .map(|(entry, _)| entry.label())
+            .collect::<Vec<_>>()
+            .join(" / ")
+    }
+
     fn read_only(&self) -> bool {
         matches!(
             self.stack.first().map(|(e, _)| &e.source),

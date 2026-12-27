@@ -537,6 +537,10 @@ mod mac {
         s.nav.push(Page::Mixer);
         show("mixer", &s);
         s.nav.tab(3);
+        let current_volume = s.volume;
+        s.volume = Some((0, true));
+        show("muted", &s);
+        s.volume = current_volume;
         s.nav.push(Page::Options);
         s.nav.push(Page::Dock);
         s.nav.select(2);
@@ -568,6 +572,32 @@ mod mac {
             .finish(Some(legion_panel::files::Listing::sample_documents()), None);
         s.pad = Pad::Ready;
         show("files", &s);
+        {
+            use legion_panel::{
+                files::{Listing, Operation},
+                tasks::Request,
+            };
+            // Both scenes operate only on the captured sample listing.
+            let file = s.files.item(2).unwrap();
+            s.work.begin_name(Some(file.clone()));
+            s.nav.push(Page::Name);
+            s.show_keyboard();
+            show("rename", &s);
+            s.write(false);
+            s.nav.back();
+            s.work = Default::default();
+            assert!(s.files.enter(0));
+            s.files.finish(Some(Listing::default()), None);
+            s.work.transfer = Some(Operation::Move(file));
+            show("paste", &s);
+            s.work.request = Some(Request::Change(s.paste_in_empty_folder().unwrap().clone()));
+            s.nav.push(Page::Confirm);
+            show("transfer", &s);
+            s.nav.back();
+            s.work = Default::default();
+            s.files.up();
+            s.files.finish(Some(Listing::sample_documents()), None);
+        }
         s.show_keyboard();
         s.board.as_mut().unwrap().apply(Cap::Char('m'));
         s.edit_text();
@@ -644,6 +674,110 @@ mod mac {
                 send(out, &shown);
             }
         }
+    }
+
+    // Use the same menus, keyboard and captured operation as Windows. Only
+    // the directory snapshots after a successful operation are synthetic.
+    fn photo_demo(s: &mut State, hold: &mut impl FnMut(&State, usize, Option<usize>)) {
+        use legion_panel::{
+            files::{Listing, Operation},
+            keyboard::{self as kb, Cap},
+            tasks::{Command, Menu, Request},
+        };
+        let open = |s: &mut State, row: Option<usize>, command: Command| {
+            let menu = Menu::files(&s.files, row, s.work.transfer.is_some()).unwrap();
+            let at = menu.entries.iter().position(|&c| c == command).unwrap();
+            s.work.menu = Some(menu);
+            s.nav.push(Page::Actions);
+            s.nav.select(at);
+            ui::CARD + at - s.nav.start()
+        };
+        let photo = s
+            .files
+            .list
+            .entries
+            .iter()
+            .position(|e| e.icon_type() == Some("jpg"))
+            .unwrap();
+        s.nav.select(photo);
+        hold(s, 42, Some(ui::MORE + photo - s.nav.start()));
+        let rename = open(s, Some(photo), Command::Rename);
+        hold(s, 52, Some(rename));
+        s.work.begin_name(s.files.item(photo));
+        s.nav.push(Page::Name);
+        s.show_keyboard();
+        hold(s, 65, None);
+        for key in [
+            Cap::Shift,
+            Cap::Char('C'),
+            Cap::Char('a'),
+            Cap::Char('b'),
+            Cap::Char('o'),
+        ] {
+            let board = s.board.as_ref().unwrap();
+            let at = (0..kb::COUNT).find(|&i| board.cap(i) == Some(key)).unwrap();
+            hold(s, 15, Some(kb::FIRST + at));
+            s.board.as_mut().unwrap().press(kb::FIRST + at);
+            s.edit_text();
+        }
+        hold(s, 35, Some(kb::FIRST + 37));
+        s.write(false);
+        let op = s.work.named_operation().unwrap();
+        let Operation::Rename(_, name) = &op else {
+            unreachable!()
+        };
+        assert_eq!(name, "Cabo.jpg");
+        let mut next = Listing::sample_documents_with_photo(name);
+        next.entries.insert(2, s.files.list.entries[2].clone());
+        s.work.request = Some(Request::Change(op));
+        s.nav.push(Page::Confirm);
+        hold(s, 53, None);
+        s.nav.select(1);
+        hold(s, 34, Some(ui::CARD + 1));
+        for _ in 0..3 {
+            s.nav.back();
+        }
+        assert_eq!(s.nav.page(), Page::Files);
+        s.work = Default::default();
+        s.files.finish(Some(next), None);
+        s.nav.select(photo);
+        s.notice = "Nombre cambiado.".into();
+        hold(s, 60, Some(ui::MORE + photo - s.nav.start()));
+        s.notice.clear();
+        let relocate = open(s, Some(photo), Command::Move);
+        hold(s, 47, Some(relocate));
+        s.nav.back();
+        let file = s.files.item(photo).unwrap();
+        assert_eq!(file.label(), "Cabo.jpg");
+        let moved = s.files.list.entries[photo].clone();
+        s.work.menu = None;
+        s.work.transfer = Some(Operation::Move(file));
+        s.notice = "Entra en la carpeta de destino y elige «Pegar aquí».".into();
+        s.nav.select(0);
+        hold(s, 70, Some(ui::CARD));
+        s.notice.clear();
+        assert!(s.files.enter(0));
+        s.files.finish(Some(Listing::default()), None);
+        hold(s, 79, Some(ui::CARD));
+        s.work.request = Some(Request::Change(s.paste_in_empty_folder().unwrap().clone()));
+        s.nav.push(Page::Confirm);
+        hold(s, 85, None);
+        s.nav.select(1);
+        hold(s, 38, Some(ui::CARD + 1));
+        s.nav.back();
+        assert_eq!(s.nav.page(), Page::Files);
+        s.work = Default::default();
+        s.files.finish(
+            Some(Listing {
+                entries: vec![moved],
+                partial: false,
+            }),
+            None,
+        );
+        s.nav.select(0);
+        s.notice = "Elemento movido.".into();
+        hold(s, 72, None);
+        s.notice.clear();
     }
 
     pub fn demo(to: &Path, from: Option<&Path>) {
@@ -999,9 +1133,10 @@ mod mac {
             Some((name, 0)),
         );
         s.nav.select(at);
-        s.notice = "Cambios guardados.".into();
-        hold(&s, 84, None);
+        s.notice = "Carpeta creada.".into();
+        hold(&s, 62, None);
         s.notice.clear();
+        photo_demo(&mut s, &mut hold);
         s.nav.tab(3);
         hold(&s, 56, None);
         s.nav.select(7);

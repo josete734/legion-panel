@@ -1,6 +1,10 @@
-# Bandeja sin Explorer · 0.13.0
+# Bandeja sin Explorer · 0.13.1
 
 Esta herramienta portátil comprueba si otra aplicación puede enviar iconos a una bandeja propia en Windows 11 x64. La bandeja de prueba vive en un escritorio Win32 temporal sin Explorer. El escritorio habitual sigue visible con Explorer en marcha. No se configura el inicio de sesión, no se instala nada y no se necesita Hyper-V.
+
+![Dos iconos recibidos por la bandeja de prueba en Windows 11, tras actualizar el primero y mostrar el segundo](https://raw.githubusercontent.com/josete734/legion-panel/v0.13.1/assets/tray-windows.png)
+
+Vista generada con `Bandeja.exe ver --vista` en la Legion Go con Windows 11, compilación 26300. Los dos iconos proceden de un emisor de prueba independiente. El receptor aceptó siete operaciones, rechazó cero y recibió confirmación de una selección. Explorer siguió respondiendo en el escritorio habitual.
 
 ## Prueba visual
 
@@ -45,5 +49,7 @@ El seguimiento se cierra al terminar. Esc o la X lo interrumpen. La comprobació
 ## Alcance
 
 Windows limita los [mensajes de ventanas al mismo escritorio](https://learn.microsoft.com/en-us/windows/win32/winstation/desktops). Esta separación no protege frente a programas maliciosos. Los permisos de los clientes siguen siendo los de la cuenta. El receptor comprueba el nombre del escritorio y que [no recibe la entrada del usuario](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getuserobjectinformationw). No pide cambiar de escritorio ni anuncia una barra nueva al resto del sistema.
+
+El receptor y el emisor usan [EnumDesktopWindows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdesktopwindows) para comprobar que la otra ventana está en el mismo escritorio temporal. Verifican también el proceso y el hilo. La prueba se interrumpe si no pueden confirmar el aislamiento.
 
 El transporte interno de la bandeja puede variar entre compilaciones de Windows. La prueba se limita al formato observado en la compilación 26300. Los iconos monocromos que invierten el fondo se aproximan sobre negro. Se omiten avisos emergentes, el menú contextual y la ubicación del icono. La prueba no acredita el arranque de una cuenta sin Explorer ni la recuperación de un escritorio tras un fallo.

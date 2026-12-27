@@ -300,12 +300,38 @@ pub struct State {
 }
 
 impl State {
+    /// An empty destination has no row for A or a tap to select. Offer
+    /// exactly one action there, leading to the normal confirmation.
+    pub fn paste_in_empty_folder(&self) -> Option<&crate::files::Operation> {
+        use crate::files::Operation;
+        let op = self.work.transfer.as_ref()?;
+        let files = &self.files;
+        if self.nav.page() != Page::Files
+            || self.work.busy
+            || self.typing
+            || files.home()
+            || files.read_only()
+            || files.loading
+            || files.failed
+            || files.list.partial
+            || !files.query.is_empty()
+            || !files.list.entries.is_empty()
+        {
+            return None;
+        }
+        let (Operation::Copy(item) | Operation::Move(item)) = op else {
+            return None;
+        };
+        (!item.in_source_tree(files)).then_some(op)
+    }
+
     pub fn items(&self) -> usize {
         match self.nav.page() {
             Page::Windows => self.windows.len(),
             Page::Matches => self.matches.len(),
             Page::Apps => self.favorites.len() + 2,
             Page::Files if self.typing => self.files.count().min(FOUND),
+            Page::Files if self.paste_in_empty_folder().is_some() => 1,
             Page::Files => self.files.count(),
             Page::Actions => self.work.menu.as_ref().map_or(0, |m| m.entries.len()),
             Page::Name => 1,
@@ -357,7 +383,13 @@ impl State {
             Page::Files if self.files.searchable() => {
                 Keyboard::new(Field::Files, &self.files.query)
             }
-            Page::Name => Keyboard::new(Field::Name, &self.work.name),
+            Page::Name => {
+                let mut board = Keyboard::new(Field::Name, &self.work.name);
+                if self.work.rename.is_some() {
+                    board.edit(crate::keyboard::EditKey::SelectAll);
+                }
+                board
+            }
             _ => return,
         };
         self.write(true);
@@ -497,7 +529,26 @@ impl State {
                 .unwrap_or(at.min(self.filtered.len().saturating_sub(1))),
         );
     }
+    fn can_promote(&self, row: usize) -> bool {
+        let Some(index) = self.app_at(row) else {
+            return false;
+        };
+        match self.nav.page() {
+            Page::Edit => self.editor.rank(index).is_some_and(|rank| rank > 1),
+            Page::Visibility => self.draft.as_ref().is_some_and(|draft| {
+                let app = &self.catalog[index];
+                !draft.visible(app)
+                    || self
+                        .app_at(0)
+                        .is_some_and(|first| self.catalog[first].id != app.id)
+            }),
+            _ => false,
+        }
+    }
     pub fn promote(&mut self, row: usize) -> bool {
+        if !self.can_promote(row) {
+            return false;
+        }
         if self.nav.page() == Page::Visibility
             && let Some(index) = self.app_at(row)
             && let Some(draft) = &mut self.draft
@@ -625,6 +676,8 @@ pub struct Frame {
     pub palette: Palette,
     pub islands: Vec<Island>,
     pub targets: Vec<Target>,
+    /// A native status label follows the visible notice without taking focus.
+    pub announcement: Option<(Rect, String)>,
     pub focus: Option<Focus>,
     /// Windows to show live, and where.
     pub thumbs: Vec<(isize, Rect)>,
@@ -639,6 +692,7 @@ impl Frame {
             palette,
             islands: vec![],
             targets: vec![],
+            announcement: None,
             focus: None,
             thumbs: vec![],
         }
@@ -751,6 +805,7 @@ impl Frame {
         let r = (h.min(l.pill) / 2) as f32;
         let away = -(h + l.margin) as f32 - 0.4 * l.unit as f32;
         let home = Shape::of(area, r).moved(0., away);
+        self.announcement = Some((area, text.to_owned()));
         self.put(Key::Toast, area, r, home, sheet, (0, text.len(), false));
     }
 }
@@ -1128,22 +1183,24 @@ impl<'a> Pen<'a> {
                 self.icon(*icon, 0.32, tail, cy, *color);
                 tail - self.px(0.2)
             }
-            Tail::Visible(visible) => {
+            Tail::Visibility { visible, promote } => {
                 let cx = right - self.px(0.18);
-                let eye = cx - self.px(0.78);
+                let eye = if *promote { cx - self.px(0.78) } else { cx };
                 let (mark, color) = if *visible {
                     (icons::EYE, p.blue)
                 } else {
                     (icons::EYE_OFF, p.dim)
                 };
                 self.icon(mark, 0.34, eye, cy, color);
-                let button = self.disc(cx, cy, 0.72, p.button);
-                self.icon(icons::CHEVRON_UP, 0.36, cx, cy, p.text);
-                self.target(
-                    MORE + pos,
-                    button,
-                    format!("Mostrar {} en primer lugar", row.title),
-                );
+                if *promote {
+                    let button = self.disc(cx, cy, 0.72, p.button);
+                    self.icon(icons::CHEVRON_UP, 0.36, cx, cy, p.text);
+                    self.target(
+                        MORE + pos,
+                        button,
+                        format!("Mostrar {} en primer lugar", row.title),
+                    );
+                }
                 eye - self.px(0.25)
             }
             Tail::Rank(rank) => {
@@ -1224,8 +1281,8 @@ impl<'a> Pen<'a> {
             }
             Tail::Check(true) => format!("{}, sí", row.title),
             Tail::Check(false) => format!("{}, no", row.title),
-            Tail::Visible(true) => format!("Ocultar {}", row.title),
-            Tail::Visible(false) => format!("Mostrar {}", row.title),
+            Tail::Visibility { visible: true, .. } => format!("Ocultar {}", row.title),
+            Tail::Visibility { visible: false, .. } => format!("Mostrar {}", row.title),
             Tail::Rank(rank) => format!("{}, favorito {rank}", row.title),
             Tail::Glyph(..) => row.title.clone(),
         };
@@ -1235,7 +1292,7 @@ impl<'a> Pen<'a> {
         // Buttons inside the row keep their own place to be touched.
         let w = if matches!(
             row.tail,
-            Tail::Actions(_) | Tail::Rank(_) | Tail::Visible(_)
+            Tail::Actions(_) | Tail::Rank(_) | Tail::Visibility { promote: true, .. }
         ) {
             right - self.px(0.61) - area.x
         } else if matches!(row.tail, Tail::Steps(_)) {
@@ -1438,7 +1495,12 @@ impl<'a> Pen<'a> {
 
     fn files(&mut self, s: &State) -> f32 {
         let files = &s.files;
-        let open = (EXTRA, icons::SLIDERS_HORIZONTAL, "Acciones de la carpeta");
+        let transfer = s.work.transfer_label();
+        let actions = transfer.as_ref().map_or_else(
+            || "Acciones de la carpeta".to_owned(),
+            |pending| format!("Acciones de la carpeta, {pending}"),
+        );
+        let open = (EXTRA, icons::SLIDERS_HORIZONTAL, actions.as_str());
         let find = (FIND, icons::SEARCH, "Buscar en esta carpeta");
         let y = if files.is_drive_list() {
             let refresh = [(EXTRA, icons::REFRESH_CW, "Actualizar unidades")];
@@ -1491,6 +1553,43 @@ impl<'a> Pen<'a> {
                     "Prueba con menos letras o borra la búsqueda."
                 },
             )
+        } else if let Some(pending) = transfer.as_deref()
+            && s.paste_in_empty_folder().is_some()
+        {
+            let pad = self.px(PAD);
+            let w = self.w - 2. * pad;
+            let cx = self.w / 2.;
+            let summary = Shape::new(pad, y, w, self.px(1.95), self.px(ROUND));
+            self.plate(summary, self.p.inner);
+            self.icon(icons::FOLDER, 0.53, cx, y + self.px(0.61), self.p.dim);
+            let text = file_label(pending, self.u * 0.29, w - 2. * pad);
+            self.middle(
+                Semi,
+                0.29,
+                cx,
+                y + self.px(1.34),
+                w - 2. * pad,
+                self.p.text,
+                &text,
+            );
+            let top = y + summary.h + self.px(GUTTER);
+            let button = Shape::new(pad, top, w, self.px(1.), self.px(ROUND));
+            self.plate(button, self.p.blue);
+            self.middle(
+                Semi,
+                0.3,
+                cx,
+                top + button.h / 2.,
+                w - pad,
+                self.p.on_blue,
+                "Pegar aquí",
+            );
+            self.item(
+                0,
+                button,
+                format!("Pegar aquí · {pending} · Revisar en {}", files.trail()),
+            );
+            top + button.h
         } else if files.list.entries.is_empty() {
             let (title, note) = if files.is_drive_list() && files.loading {
                 ("Buscando unidades", "Puedes volver en cualquier momento.")
@@ -1597,7 +1696,6 @@ impl<'a> Pen<'a> {
                 } else {
                     end
                 };
-                let transfer = s.work.transfer_label();
                 if files.is_drive_list() {
                     self.label(y, "Solo unidades locales disponibles")
                 } else {
@@ -1801,7 +1899,10 @@ impl<'a> Pen<'a> {
                 let index = s.filtered[i];
                 let app = &s.catalog[index];
                 let tail = if let Some(draft) = &s.draft {
-                    Tail::Visible(draft.visible(app))
+                    Tail::Visibility {
+                        visible: draft.visible(app),
+                        promote: s.can_promote(i),
+                    }
                 } else if editing {
                     s.editor.rank(index).map_or(Tail::Check(false), Tail::Rank)
                 } else if s.favorites.contains(&index) {
@@ -1961,7 +2062,6 @@ impl<'a> Pen<'a> {
         let Some(request) = &s.work.request else {
             return self.header(s, "Confirmar", "", &[]);
         };
-        let (title, name, detail, verb) = request.detail(&s.files.trail());
         if s.work.busy {
             return self.empty(
                 self.px(PAD),
@@ -1970,9 +2070,19 @@ impl<'a> Pen<'a> {
                 "Mantén abierto el panel hasta que termine.",
             );
         }
-        let y = self.header(s, title, "", &[]);
+        let destination = s.files.trail();
+        let source = request.transfer_source();
+        let (title, name, detail, verb) = request.detail(&destination);
+        let note = match request {
+            crate::tasks::Request::Change(crate::files::Operation::Copy(item)) if item.is_dir() => {
+                "Con todo su contenido"
+            }
+            _ => "",
+        };
+        let y = self.header(s, title, note, &[]);
         let pad = self.px(PAD);
-        let well = Shape::new(pad, y, self.w - 2. * pad, self.px(2.20), self.px(ROUND));
+        let height = if source.is_some() { 3.08 } else { 2.20 };
+        let well = Shape::new(pad, y, self.w - 2. * pad, self.px(height), self.px(ROUND));
         self.plate(well, self.p.inner);
         let cx = self.w * 0.5;
         let width = well.w - 2. * pad;
@@ -1982,20 +2092,54 @@ impl<'a> Pen<'a> {
             self.middle(Semi, 0.31, cx, top, width, self.p.text, &line);
             top += self.px(0.36);
         }
-        for (i, line) in confirmation_lines(Medium, self.u * 0.26, &detail, width, 2)
-            .into_iter()
-            .enumerate()
-        {
-            self.middle(
-                Medium,
-                0.26,
-                cx,
-                y + self.px(1.50 + 0.34 * i as f32),
-                width,
-                self.p.dim,
-                &line,
-            );
-        }
+        let description = if let Some(origin) = source {
+            // Each path gets its own width and line budget. A long source
+            // must never push the destination off the confirmation.
+            let left = well.x + pad;
+            let column = self.px(1.14);
+            for (i, (key, path)) in [("Origen", &origin), ("Destino", &destination)]
+                .iter()
+                .enumerate()
+            {
+                let center = y + self.px(1.70 + i as f32 * 0.80);
+                let lines = confirmation_lines(Medium, self.u * 0.245, path, width - column, 2);
+                let first = center - if lines.len() > 1 { self.px(0.16) } else { 0. };
+                self.text(Semi, 0.235, left, first, column, self.p.dim, key);
+                for (j, line) in lines.iter().enumerate() {
+                    self.text(
+                        Medium,
+                        0.245,
+                        left + column,
+                        first + self.px(0.32 * j as f32),
+                        width - column,
+                        self.p.text,
+                        line,
+                    );
+                }
+            }
+            let mut description = format!("{name} · Origen · {origin} · Destino · {destination}");
+            if !note.is_empty() {
+                description.push_str(" · ");
+                description.push_str(note);
+            }
+            description
+        } else {
+            for (i, line) in confirmation_lines(Medium, self.u * 0.26, &detail, width, 2)
+                .into_iter()
+                .enumerate()
+            {
+                self.middle(
+                    Medium,
+                    0.26,
+                    cx,
+                    y + self.px(1.50 + 0.34 * i as f32),
+                    width,
+                    self.p.dim,
+                    &line,
+                );
+            }
+            format!("{name} · {detail}")
+        };
         let top = y + well.h + self.px(GUTTER);
         let h = self.px(1.);
         for (index, label) in ["Cancelar", verb].into_iter().enumerate() {
@@ -2015,7 +2159,7 @@ impl<'a> Pen<'a> {
                 ink,
                 label,
             );
-            self.item(index, b, format!("{label} · {name} · {detail}"));
+            self.item(index, b, format!("{label} · {description}"));
         }
         self.legend(s, top + h)
     }
@@ -2129,7 +2273,19 @@ impl<'a> Pen<'a> {
             w: less - self.px(0.1) - row.x,
             ..row
         };
-        self.target(CARD + pos, left, format!("{title}, {value}"));
+        let description = if control == "Volumen" && level.is_none() {
+            "Volumen no disponible".to_owned()
+        } else {
+            let mut description = format!("{control}, {value}");
+            if !on {
+                description.push_str(", silenciado");
+            }
+            if title != control {
+                description.push_str(&format!(". {title} sonido"));
+            }
+            description
+        };
+        self.target(CARD + pos, left, description);
         if pos == self.at {
             self.focus = Some(row);
         }
@@ -2551,7 +2707,17 @@ impl<'a> Pen<'a> {
             true,
         );
         let top = y + 2. * row + inner;
-        let side = ((w - 2. * inner - 4. * gap) / 5.).floor();
+        // Reserve both labels up front. Muting must not move any button
+        // under a finger, even when the translated action is longer.
+        let sound = ["Silenciar sonido", "Activar sonido"];
+        let available = w - 2. * inner - 4. * gap;
+        let first = sound
+            .iter()
+            .map(|s| measure(Semi, self.u * 0.215, s) + self.px(0.26))
+            .fold(available / 5., f32::max)
+            .ceil();
+        let rest = (available - first) / 4.;
+        let mut x = pad + inner;
         for (i, (icon, label)) in [
             (
                 if muted {
@@ -2559,7 +2725,7 @@ impl<'a> Pen<'a> {
                 } else {
                     icons::VOLUME_X
                 },
-                if muted { "Activar" } else { "Silenciar" },
+                sound[usize::from(muted)],
             ),
             (
                 if s.online {
@@ -2576,7 +2742,7 @@ impl<'a> Pen<'a> {
         .into_iter()
         .enumerate()
         {
-            let x = pad + inner + i as f32 * (side + gap);
+            let side = if i == 0 { first } else { rest };
             let b = Shape::new(x, top, side, button, self.px(0.32));
             // In high contrast red is the colour of the text.
             let alarm = i == 0 && muted && !self.p.high;
@@ -2594,6 +2760,7 @@ impl<'a> Pen<'a> {
                 label,
             );
             self.item(2 + i, b, label);
+            x += side + gap;
         }
         let y = self.label(
             y + h,
@@ -2630,11 +2797,17 @@ impl<'a> Pen<'a> {
     }
 
     fn options(&mut self, s: &State) -> f32 {
+        let theme = s.prefs.theme;
+        let action = format!(
+            "Cambiar tema de Inicio. Actual, {}. Siguiente, {}",
+            theme.name(),
+            theme.next().name()
+        );
         let y = self.header(
             s,
             "Preferencias",
-            s.prefs.theme.name(),
-            &[(EXTRA, icons::IMAGE, "Cambiar tema de Inicio")],
+            theme.name(),
+            &[(EXTRA, icons::IMAGE, &action)],
         );
         let p = &s.prefs;
         let text = self.p.text;
@@ -3077,7 +3250,7 @@ enum Tail {
     Glyph(char, u32),
     Check(bool),
     Rank(usize),
-    Visible(bool),
+    Visibility { visible: bool, promote: bool },
     Steps(String),
 }
 struct Row {
@@ -3197,7 +3370,9 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
         Page::Matches => vec![("A", "Abrir"), b],
         Page::Files => {
             let mut keys = vec![];
-            if let Some(entry) = s.files.at(s.nav.selected()) {
+            if s.paste_in_empty_folder().is_some() {
+                keys.push(("A", "Pegar aquí"));
+            } else if let Some(entry) = s.files.at(s.nav.selected()) {
                 keys.push((
                     "A",
                     if entry.directory {
@@ -3250,7 +3425,6 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
                 ("A", if visible { "Ocultar" } else { "Mostrar" }),
                 b,
                 ("X", "Guardar"),
-                ("Y", "Primero"),
             ]
         }
         Page::Edit => vec![("A", "Marcar"), b, ("X", "Guardar")],
@@ -3291,11 +3465,7 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
     if page == Page::Help && topic.is_some_and(|t| t.link.is_some()) {
         out.insert(0, ("A", "Abrir"));
     }
-    if page == Page::Edit
-        && s.app_at(s.nav.selected())
-            .and_then(|i| s.editor.rank(i))
-            .is_some_and(|rank| rank > 1)
-    {
+    if s.can_promote(s.nav.selected()) {
         out.push(("Y", "Primero"));
     } else if page == Page::Library || page == Page::Files && s.files.searchable() {
         out.push(("Y", "Buscar"));
@@ -4131,6 +4301,171 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn renaming_selects_the_editable_name_and_keeps_the_file_suffix() {
+        use crate::{
+            files::{Listing, Operation},
+            keyboard::{self as kb, Cap},
+        };
+        let mut s = State::default();
+        s.nav.push(Page::Files);
+        assert!(s.files.enter(0));
+        s.files.finish(Some(Listing::sample_documents()), None);
+        s.nav.push(Page::Name);
+        for (index, initial, expected) in [(0, "Imágenes", "Ñ"), (4, "Notas", "Ñ.txt")] {
+            s.work.begin_name(s.files.item(index));
+            s.show_keyboard();
+            assert_eq!(s.work.name, initial);
+            assert!(s.work.named_operation().is_none());
+            let picture = frame(&s, 1280, 800);
+            let field = &picture.target(kb::TEXT).unwrap().name;
+            assert!(field.contains(initial));
+            assert_eq!(field.contains("Se conserva la extensión .txt"), index == 4);
+            let board = s.board.as_mut().unwrap();
+            assert!(board.all_selected());
+            assert_eq!(board.apply(Cap::Char('Ñ')), kb::Effect::Edit);
+            s.edit_text();
+            assert!(
+                matches!(s.work.named_operation(), Some(Operation::Rename(_, name)) if name == expected)
+            );
+            assert!(!s.work.busy && s.work.request.is_none());
+            if index == 4 {
+                s.work.name = "Viaje.TXT".into();
+                assert!(s.work.retained_suffix().is_none());
+                assert!(
+                    matches!(s.work.named_operation(), Some(Operation::Rename(_, name)) if name == "Viaje.TXT")
+                );
+            }
+            s.write(false);
+        }
+    }
+
+    #[test]
+    fn file_transfer_and_completion_are_readable_in_the_source_folder() {
+        use crate::files::{Listing, Operation};
+        let mut s = State::default();
+        s.nav.push(Page::Files);
+        assert!(s.files.enter(0));
+        s.files.finish(Some(Listing::sample_documents()), None);
+        s.work.transfer = Some(Operation::Copy(s.files.item(0).unwrap()));
+        s.files.finish(Some(Listing::default()), None);
+        let destination = frame(&s, 1280, 800);
+        assert!(
+            destination
+                .targets
+                .iter()
+                .any(|t| t.name.contains("Copiar · Imágenes"))
+        );
+        s.work.transfer = None;
+        s.notice = "Copia completada.".into();
+        let success = frame(&s, 1280, 800);
+        assert_eq!(success.targets.len(), destination.targets.len());
+        assert!(!success.targets.iter().any(|t| t.name.contains("Copiar ·")));
+        assert_eq!(success.announcement.unwrap().1, s.notice);
+        s.notice.clear();
+        assert!(frame(&s, 1280, 800).announcement.is_none());
+    }
+
+    #[test]
+    fn an_empty_destination_offers_one_shortcut_to_review_not_commit() {
+        use crate::{
+            files::{Listing, Operation},
+            input::Action,
+            panel::Effect,
+            tasks::Request,
+        };
+        for copy in [true, false] {
+            let mut s = State::default();
+            s.nav.push(Page::Files);
+            assert!(s.files.enter(1));
+            s.files.finish(Some(Listing::sample_documents()), None);
+            let file = s.files.item(2).unwrap();
+            s.work.transfer = Some(if copy {
+                Operation::Copy(file)
+            } else {
+                Operation::Move(file)
+            });
+            assert!(s.files.enter(0));
+            assert!(s.paste_in_empty_folder().is_none());
+            s.files.finish(Some(Listing::default()), None);
+            assert_eq!(s.files.count(), 0);
+            assert_eq!(s.items(), 1);
+            assert!(hints(&s).contains(&("A", "Pegar aquí")));
+            for pad in [Pad::Ready, Pad::Missing] {
+                s.pad = pad;
+                for (w, h) in [(1280, 800), (800, 1280), (2560, 1600)] {
+                    let f = frame(&s, w, h);
+                    check(&f, "empty destination");
+                    let name = &f.target(CARD).unwrap().name;
+                    assert!(name.starts_with("Pegar aquí"));
+                    assert!(
+                        name.contains("Costa norte.jpg") && name.contains("Documentos / Imágenes")
+                    );
+                    assert!(f.target(CARD + 1).is_none());
+                    assert!(f.target(EXTRA).is_some());
+                }
+            }
+            assert_eq!(s.nav.act(Action::Confirm, s.items()), Effect::Choose(0));
+            s.work.request = Some(Request::Change(s.paste_in_empty_folder().unwrap().clone()));
+            s.nav.push(Page::Confirm);
+            assert!(s.paste_in_empty_folder().is_none());
+            assert_eq!(s.nav.selected(), 0);
+            assert!(
+                frame(&s, 1280, 800)
+                    .target(CARD)
+                    .unwrap()
+                    .name
+                    .starts_with("Cancelar")
+            );
+            s.nav.back();
+            s.work.request = None;
+            assert!(s.paste_in_empty_folder().is_some());
+            s.work.transfer = None;
+            assert_eq!(s.items(), 0);
+        }
+    }
+
+    #[test]
+    fn quick_paste_is_absent_for_failed_filtered_partial_or_read_only_views() {
+        use crate::files::{Listing, Operation};
+        let mut s = State::default();
+        s.nav.push(Page::Files);
+        assert!(s.files.enter(0));
+        s.files.finish(Some(Listing::sample_documents()), None);
+        s.work.transfer = Some(Operation::Copy(s.files.item(0).unwrap()));
+        s.files.filter("xxx", 0);
+        assert!(s.paste_in_empty_folder().is_none());
+        s.files.filter("", 0);
+        assert!(s.files.enter(0));
+        s.files.finish(Some(Listing::default()), None);
+        assert!(s.paste_in_empty_folder().is_none()); // The folder itself.
+        s.files.finish(Some(Listing::sample_documents()), None);
+        assert!(s.files.enter(1));
+        s.files.finish(Some(Listing::default()), None);
+        assert!(s.paste_in_empty_folder().is_none()); // Its child.
+        s.files = Default::default();
+        assert!(s.files.enter(1));
+        s.files.finish(None, None);
+        assert!(s.paste_in_empty_folder().is_none());
+        s.files.finish(
+            Some(Listing {
+                partial: true,
+                ..Default::default()
+            }),
+            None,
+        );
+        assert!(s.paste_in_empty_folder().is_none());
+        s.files.finish(Some(Listing::default()), None);
+        assert!(s.paste_in_empty_folder().is_some());
+        s.files.up();
+        assert!(s.files.drives());
+        s.files.finish(Some(Listing::sample_drives()), None);
+        assert!(s.files.enter(0));
+        s.files.finish(Some(Listing::default()), None);
+        assert!(s.paste_in_empty_folder().is_none());
+        assert!(frame(&s, 1280, 800).target(CARD).is_none());
+    }
+
+    #[test]
     fn tray_and_icon_pages_keep_distinct_touch_targets_with_or_without_a_pad() {
         use crate::area::Listing;
         let Listing::Ready(demo) = crate::area::demo() else {
@@ -4147,6 +4482,15 @@ pub(crate) mod tests {
                     s.volume = volume;
                     let f = frame(&s, w, h);
                     check(&f, "tray");
+                    let name = &f.target(CARD + 4).unwrap().name;
+                    assert_eq!(
+                        name,
+                        match volume {
+                            Some((_, true)) => "Volumen, 100 %, silenciado. Activar sonido",
+                            Some((_, false)) => "Volumen, 62 %. Silenciar sonido",
+                            None => "Volumen no disponible",
+                        }
+                    );
                     assert_eq!(f.target(MORE + 4).unwrap().name, "Subir volumen");
                     assert_eq!(f.target(LESS + 4).unwrap().name, "Bajar volumen");
                     assert_eq!(f.target(MORE + 5).unwrap().name, "Subir brillo");
@@ -4172,6 +4516,99 @@ pub(crate) mod tests {
                         assert_eq!(f.target(CARD + i).is_some(), i < count);
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn settings_expose_muted_audio_even_when_the_level_is_zero() {
+        let mut s = state(Page::Controls, 0);
+        for (volume, label) in [
+            (Some((0, true)), "Volumen, 0 %, silenciado"),
+            (Some((42, false)), "Volumen, 42 %"),
+            (None, "Volumen no disponible"),
+        ] {
+            s.volume = volume;
+            let f = frame(&s, 1280, 800);
+            assert_eq!(f.target(CARD).unwrap().name, label);
+            assert_eq!(
+                f.target(CARD + 2).unwrap().name,
+                if volume.is_some_and(|(_, muted)| muted) {
+                    "Activar sonido"
+                } else {
+                    "Silenciar sonido"
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn mute_labels_fit_without_moving_the_other_controls() {
+        let mut s = state(Page::Controls, 0);
+        for (w, h) in [(800, 1280), (1280, 800), (2560, 1600), (1920, 1080)] {
+            s.volume = Some((0, true));
+            let muted = frame(&s, w, h);
+            s.volume = Some((47, false));
+            let active = frame(&s, w, h);
+            for id in CARD + 2..=CARD + 6 {
+                let area = muted.target(id).unwrap().area;
+                assert_eq!(area, active.target(id).unwrap().area);
+                for f in [&muted, &active] {
+                    let name = &f.target(id).unwrap().name;
+                    let u = f.unit as f32;
+                    assert!(
+                        measure(Semi, u * 0.215, name) <= area.w as f32 - 0.08 * u,
+                        "{w} {name}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn theme_button_announces_the_current_theme_even_after_the_notice_is_gone() {
+        let mut s = state(Page::Options, 0);
+        for i in 0..5 {
+            let theme = crate::home::Theme::from_code(i);
+            s.prefs.theme = theme;
+            let f = frame(&s, 1280, 800);
+            let name = &f.target(EXTRA).unwrap().name;
+            assert!(name.contains(theme.name()) && name.ends_with(theme.next().name()));
+        }
+    }
+
+    #[test]
+    fn transfer_confirmations_keep_the_captured_source_and_current_destination_separate() {
+        use crate::{
+            files::{Listing, Operation},
+            tasks::Request,
+        };
+        let mut s = state(Page::Confirm, 0);
+        s.files.finish(Some(Listing::sample_documents()), None);
+        assert!(s.files.enter(0));
+        s.files.finish(Some(Listing::sample_documents()), None);
+        let file = s.files.item(4).unwrap();
+        let folder = s.files.item(0).unwrap();
+        s.files.up();
+        s.files.finish(Some(Listing::sample_documents()), None);
+        assert!(s.files.enter(1));
+        s.files.finish(Some(Listing::default()), None);
+        for (operation, title, contents) in [
+            (Operation::Copy(folder), "Copiar · Imágenes", true),
+            (Operation::Copy(file.clone()), "Copiar · Notas.txt", false),
+            (Operation::Move(file), "Mover · Notas.txt", false),
+        ] {
+            s.work.request = Some(Request::Change(operation));
+            for (w, h) in SCREENS {
+                let f = frame(&s, w, h);
+                check(&f, "transfer confirmation");
+                assert!(f.target(CARD).unwrap().name.starts_with("Cancelar · "));
+                let action = &f.target(CARD + 1).unwrap().name;
+                assert!(action.starts_with(title));
+                assert!(
+                    action.contains("Origen · Descargas / Imágenes · Destino · Descargas / Música")
+                );
+                assert_eq!(action.contains("Con todo su contenido"), contents);
             }
         }
     }
@@ -4394,6 +4831,38 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn keyboard_field_and_clear_button_follow_edits_and_voice_privacy() {
+        use crate::keyboard::{self as kb, Cap};
+        let mut s = state(Page::Library, 0);
+        s.show_keyboard();
+        let build = |s: &State| frame(s, 1280, 800);
+        let empty = build(&s);
+        assert!(empty.target(kb::TEXT).unwrap().name.contains("campo vacío"));
+        assert!(empty.target(kb::CLEAR).is_none());
+        s.board.as_mut().unwrap().apply(Cap::Char('ñ'));
+        let filled = build(&s);
+        check(&filled, "keyboard with text");
+        assert!(filled.target(kb::TEXT).unwrap().name.contains('ñ'));
+        assert_eq!(filled.target(kb::CLEAR).unwrap().name, "Borrar texto");
+        s.board.as_mut().unwrap().press(kb::CLEAR);
+        let cleared = build(&s);
+        assert!(cleared.target(kb::RESTORE).is_some());
+        assert!(cleared.target(kb::CLEAR).is_none());
+        let b = s.board.as_mut().unwrap();
+        b.press(kb::RESTORE);
+        b.apply(Cap::Voice);
+        b.recognized(Ok("frase de prueba".into()));
+        let review = build(&s);
+        assert!(review.target(kb::TEXT).is_none());
+        assert!(
+            review
+                .targets
+                .iter()
+                .all(|t| !t.name.contains("frase de prueba"))
+        );
+    }
+
+    #[test]
     fn typing_and_dictation_fit_every_panel_and_offer_only_safe_targets() {
         use crate::keyboard::{self as kb, Cap, Voice};
         for page in [Page::Library, Page::Files, Page::Name] {
@@ -4437,6 +4906,40 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn key_names_announce_layers_and_voice_state_without_revealing_the_phrase() {
+        use crate::keyboard::{self as kb, Cap, Failure, Field, Keyboard, Voice};
+        let p = state(Page::Apps, 1).colors();
+        let mut b = Keyboard::new(Field::External, "");
+        let label = |board: &Keyboard, id| {
+            keyboard_ui::floating(board, 1280, 800, &p, false)
+                .targets
+                .into_iter()
+                .find(|t| t.id == id)
+                .unwrap()
+                .name
+        };
+        assert_eq!(label(&b, kb::FIRST + 20), "Mayúsculas, desactivadas");
+        b.apply(Cap::Shift);
+        assert_eq!(label(&b, kb::FIRST + 20), "Mayúsculas, activadas");
+        b.apply(Cap::Accent);
+        assert_eq!(label(&b, kb::FIRST + 28), "Vocales con tilde, activadas");
+        b.apply(Cap::Voice);
+        assert!(label(&b, kb::DISCARD).contains("Preparando"));
+        b.voice = Voice::Listening;
+        let name = label(&b, kb::DISCARD);
+        assert!(name.contains("Escuchando"));
+        b.seconds_left = 1;
+        assert_eq!(label(&b, kb::DISCARD), name);
+        b.voice = Voice::Review("private text".into());
+        for id in [kb::ACCEPT, kb::DISCARD] {
+            let name = label(&b, id);
+            assert!(name.contains("revisión") && !name.contains("private text"));
+        }
+        b.voice = Voice::Failed(Failure::Silence);
+        assert!(label(&b, kb::FIRST + kb::MICROPHONE).contains(Failure::Silence.label()));
     }
 
     #[test]
@@ -4532,6 +5035,30 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn library_promotion_is_available_only_when_it_would_move_or_reveal_the_app() {
+        let mut s = state(Page::Apps, 1);
+        s.search("");
+        s.organize(Page::Visibility);
+        s.nav.select(0);
+        let first = s.app_at(0).unwrap();
+        let f = frame(&s, 1280, 800);
+        assert!(f.target(MORE).is_none());
+        assert!(f.target(MORE + 1).is_some());
+        assert!(!hints(&s).contains(&("Y", "Primero")));
+        assert!(!s.promote(0));
+        assert_eq!(s.draft.as_ref(), Some(&s.library));
+        s.draft.as_mut().unwrap().toggle(&s.catalog[first]);
+        assert!(hints(&s).contains(&("Y", "Primero")));
+        assert!(frame(&s, 1280, 800).target(MORE).is_some());
+        assert!(s.promote(0));
+        assert!(s.draft.as_ref().unwrap().visible(&s.catalog[first]));
+        assert!(!s.promote(0));
+        s.nav.select(s.nav.per_page());
+        assert!(s.nav.start() > 0);
+        assert!(frame(&s, 1280, 800).target(MORE).is_some());
     }
 
     #[test]

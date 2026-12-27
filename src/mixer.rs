@@ -148,6 +148,23 @@ impl Queue {
 }
 
 #[cfg(any(test, windows))]
+fn app_name(image: &str, display: Option<String>) -> Option<String> {
+    // The Windows audio engine may own a session that isn't flagged as
+    // system sounds. It isn't an application the user should adjust.
+    if image.eq_ignore_ascii_case("audiodg.exe") {
+        return None;
+    }
+    let stem = image
+        .rsplit_once('.')
+        .filter(|(_, suffix)| suffix.eq_ignore_ascii_case("exe"))
+        .map_or(image, |(stem, _)| stem);
+    display
+        .filter(|s| !s.trim_start().starts_with('@'))
+        .and_then(|s| crate::audio::output_label(&s))
+        .or_else(|| crate::audio::output_label(stem))
+}
+
+#[cfg(any(test, windows))]
 fn ordered(mut rows: Vec<Channel>) -> Listing {
     rows.sort_by_cached_key(|row| (!row.playing, row.name.to_lowercase()));
     // Multiple sessions of the same app may legitimately coexist.
@@ -248,16 +265,9 @@ mod native {
             if pid == 0 || pid == std::process::id() {
                 return None;
             }
-            let image = desktop::executable(pid)?;
+            let image = desktop::session_executable(pid)?;
             let instance = take(info.GetSessionInstanceIdentifier().ok()?)?;
-            let label = info
-                .GetDisplayName()
-                .ok()
-                .and_then(take)
-                .filter(|s| !s.starts_with('@'))
-                .and_then(|s| audio::output_label(&s));
-            let name = label
-                .or_else(|| audio::output_label(image.strip_suffix(".exe").unwrap_or(&image)))?;
+            let name = app_name(&image, info.GetDisplayName().ok().and_then(take))?;
             let volume: ISimpleAudioVolume = control.cast().ok()?;
             let (level, muted) = audio::status(&volume)?;
             let id = Identity {
@@ -363,6 +373,24 @@ mod tests {
             self.muted.set(value);
             Some(())
         }
+    }
+
+    #[test]
+    fn only_application_labels_are_shown_in_the_mixer() {
+        assert_eq!(app_name("AudioDG.EXE", Some("Sound".into())), None);
+        assert_eq!(app_name("audiodg.exe", None), None);
+        assert_eq!(
+            app_name("Player.EXE", Some(" @resource".into())).as_deref(),
+            Some("Player")
+        );
+        assert_eq!(
+            app_name("app.exe", Some("Música".into())).as_deref(),
+            Some("Música")
+        );
+        assert_eq!(
+            app_name("app.exe", Some(r"C:\users\example".into())).as_deref(),
+            Some("app")
+        );
     }
 
     #[test]

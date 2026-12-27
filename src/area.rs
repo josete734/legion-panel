@@ -13,6 +13,7 @@ pub enum Kind {
 struct Explorer {
     tray: isize,
     root: isize,
+    classic: bool,
     pid: u32,
     started: u64,
 }
@@ -125,6 +126,17 @@ mod buttons {
         }
     }
 
+    // A blank class and ID alone never identify a tray icon. The Win32
+    // provider exposes *virtual* buttons as direct toolbar children. Only
+    // the verified notification toolbar may use this narrow alternative.
+    pub(super) fn button_role(owner: Explorer, id: &str, class: &str) -> Option<Kind> {
+        if owner.classic {
+            return (owner.root != owner.tray && id.is_empty() && class.is_empty())
+                .then_some(Kind::App);
+        }
+        role(id, class)
+    }
+
     fn excluded(text: &str) -> bool {
         let compact: String = text
             .chars()
@@ -149,7 +161,7 @@ mod buttons {
         class: &str,
         name: &str,
     ) -> Option<Entry> {
-        let kind = role(id, class)?;
+        let kind = button_role(explorer, id, class)?;
         if !(2..=32).contains(&runtime.len())
             || runtime.iter().all(|part| *part == 0)
             || excluded(name)
@@ -263,6 +275,29 @@ mod native {
         core::w,
     };
 
+    /// Follow only the two known Win32 paths below TrayNotifyWnd.
+    /// No generic toolbar search elsewhere on the taskbar.
+    fn toolbar(area: RawWindow, pid: u32) -> Option<RawWindow> {
+        let child = |parent, class| {
+            let mut actual = 0;
+            // SAFETY: class names below are static UTF-16 strings. Verify
+            // every intermediate HWND and refuse an ambiguous sibling.
+            unsafe {
+                let hwnd = FindWindowExW(parent, null_mut(), class, null());
+                (!hwnd.is_null()
+                    && FindWindowExW(parent, hwnd, class, null()).is_null()
+                    && GetWindowThreadProcessId(hwnd, &mut actual) != 0
+                    && actual == pid
+                    && IsWindowVisible(hwnd) != 0)
+                    .then_some(hwnd)
+            }
+        };
+        let direct = child(area, w!("ToolbarWindow32"));
+        let nested =
+            child(area, w!("SysPager")).and_then(|pager| child(pager, w!("ToolbarWindow32")));
+        direct.xor(nested)
+    }
+
     fn explorer() -> Option<Explorer> {
         let (tray, pid) = shell::explorer_tray()?;
         let bar = tray as RawWindow;
@@ -270,7 +305,7 @@ mod native {
         // all-XAML taskbar may expose these controls directly under the bar.
         unsafe {
             let area = FindWindowExW(bar, null_mut(), w!("TrayNotifyWnd"), null());
-            let root = if area.is_null() {
+            let mut root = if area.is_null() {
                 bar
             } else {
                 let bridge = FindWindowExW(
@@ -289,6 +324,15 @@ mod native {
             {
                 return None;
             }
+            let classic = if root == area
+                && !area.is_null()
+                && let Some(toolbar) = toolbar(area, pid)
+            {
+                root = toolbar;
+                true
+            } else {
+                false
+            };
             // A shell restart can recycle both an HWND and a numeric PID.
             let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if process.is_null() {
@@ -308,6 +352,7 @@ mod native {
             (ok != 0 && started != 0).then_some(Explorer {
                 tray,
                 root: root as isize,
+                classic,
                 pid,
                 started,
             })
@@ -352,28 +397,33 @@ mod native {
         }
     }
 
-    fn filter(uia: &IUIAutomation2, pid: u32) -> Option<IUIAutomationCondition> {
+    fn filter(uia: &IUIAutomation2, owner: Explorer) -> Option<IUIAutomationCondition> {
         // SAFETY: all VARIANTs are typed and live throughout the call.
         // Match tray-specific selectors at the provider, before requesting
         // any name. Never enumerate general taskbar buttons or window titles.
         unsafe {
-            let mut selectors = Vec::new();
-            for (property, names) in [
-                (UIA_AutomationIdPropertyId, IDS),
-                (UIA_ClassNamePropertyId, CLASSES),
-            ] {
-                for &(s, _) in names {
-                    selectors.push(Some(
-                        uia.CreatePropertyCondition(property, &VARIANT::from(s))
-                            .ok()?,
-                    ));
+            let mut condition = if owner.classic {
+                // TreeScope_Children of the verified toolbar only.
+                uia.CreateTrueCondition().ok()?
+            } else {
+                let mut selectors = Vec::new();
+                for (property, names) in [
+                    (UIA_AutomationIdPropertyId, IDS),
+                    (UIA_ClassNamePropertyId, CLASSES),
+                ] {
+                    for &(s, _) in names {
+                        selectors.push(Some(
+                            uia.CreatePropertyCondition(property, &VARIANT::from(s))
+                                .ok()?,
+                        ));
+                    }
                 }
-            }
-            let mut condition = uia.CreateOrConditionFromNativeArray(&selectors).ok()?;
+                uia.CreateOrConditionFromNativeArray(&selectors).ok()?
+            };
             for (property, value) in [
                 (
                     UIA_ProcessIdPropertyId,
-                    VARIANT::from(i32::try_from(pid).ok()?),
+                    VARIANT::from(i32::try_from(owner.pid).ok()?),
                 ),
                 (
                     UIA_ControlTypePropertyId,
@@ -427,7 +477,17 @@ mod native {
             }
             let id = text(button.CurrentAutomationId().ok()?, 128)?;
             let class = text(button.CurrentClassName().ok()?, 128)?;
-            role(&id, &class)?;
+            button_role(owner, &id, &class)?;
+            if owner.classic {
+                let mut toolbar = RECT::default();
+                if !button.CurrentNativeWindowHandle().ok()?.0.is_null()
+                    || GetWindowRect(owner.root as RawWindow, &mut toolbar) == 0
+                    || !(toolbar.left..toolbar.right).contains(&center.x)
+                    || !(toolbar.top..toolbar.bottom).contains(&center.y)
+                {
+                    return None;
+                }
+            }
             let pattern = button.GetCurrentPatternAs(UIA_InvokePatternId).ok()?;
             let runtime = runtime_id(button)?;
             let name = text(button.CurrentName().ok()?, 512)?;
@@ -467,9 +527,18 @@ mod native {
             if root.CurrentProcessId().ok()? as u32 != owner.pid {
                 return None;
             }
-            let buttons = root
-                .FindAll(TreeScope_Descendants, &filter(&uia, owner.pid)?)
-                .ok()?;
+            let scope = if owner.classic {
+                if root.CurrentControlType().ok()? != UIA_ToolBarControlTypeId
+                    || root.CurrentNativeWindowHandle().ok()?.0 as isize != owner.root
+                    || text(root.CurrentClassName().ok()?, 128)? != "ToolbarWindow32"
+                {
+                    return None;
+                }
+                TreeScope_Children
+            } else {
+                TreeScope_Descendants
+            };
+            let buttons = root.FindAll(scope, &filter(&uia, owner)?).ok()?;
             let count = usize::try_from(buttons.Length().ok()?).ok()?;
             if count > 2 * LIMIT {
                 return None;
@@ -541,6 +610,7 @@ mod tests {
     const SHELL: Explorer = Explorer {
         tray: 100,
         root: 101,
+        classic: false,
         pid: 3,
         started: 4,
     };
@@ -594,6 +664,48 @@ mod tests {
         ] {
             assert_eq!(role(id, class), None);
         }
+    }
+
+    #[test]
+    fn blank_virtual_buttons_require_a_dedicated_notification_toolbar() {
+        let classic = Explorer {
+            classic: true,
+            ..SHELL
+        };
+        let button = |owner, id, class| entry(owner, vec![42, 3], id, class, "Nube azul");
+        let tile = button(classic, "", "").unwrap();
+        assert_eq!(tile.kind, Kind::App);
+        assert!(button(SHELL, "", "").is_none());
+        assert!(
+            button(
+                Explorer {
+                    root: SHELL.tray,
+                    ..classic
+                },
+                "",
+                ""
+            )
+            .is_none()
+        );
+        for (id, class) in [
+            ("", "TrayShowDesktopButtonWClass"),
+            ("1", "TrayClockWClass"),
+            ("", "Button"),
+            ("NotifyItemIcon", ""),
+        ] {
+            assert!(button(classic, id, class).is_none());
+        }
+        assert!(entry(classic, vec![42, 3], "", "", "Cometa").is_none());
+        let other = button(
+            Explorer {
+                root: 102,
+                ..classic
+            },
+            "",
+            "",
+        )
+        .unwrap();
+        assert!(!activate(&tile, &other, &|| true, || panic!()));
     }
 
     #[test]

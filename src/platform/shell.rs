@@ -95,9 +95,14 @@ impl<T: Send + 'static> Job<T> {
         })
     }
     /// Some once it is over: its result, or None if it never came.
-    pub(super) fn poll(&self, t: u64) -> Option<Option<T>> {
+    pub(super) fn poll(&self) -> Option<Option<T>> {
+        // A follow-up job (e.g. listing a folder after a rename) may have
+        // started *after* this frame's timestamp. Sample the clock here so
+        // its first poll cannot look like a backwards clock and cancel it.
         match self.receiver.try_recv() {
-            Err(mpsc::TryRecvError::Empty) if self.deadline.within(&SESSION, t, self.limit) => None,
+            Err(mpsc::TryRecvError::Empty) if self.deadline.within(&SESSION, now(), self.limit) => {
+                None
+            }
             result => Some(result.ok()),
         }
     }
@@ -349,8 +354,12 @@ impl Shell {
     /// True if there are other applications than before.
     fn take_apps(&mut self) -> bool {
         let Some(apps) = &self.apps else { return false };
-        // These hold places of the catalog, or cover a page that does.
-        if self.editing() || matches!(self.s.nav.page(), Page::Game | Page::Matches | Page::Help) {
+        // Only a live page can still refer to the old catalog. Hiding the
+        // overlay discards its draft, even if navigation still names it.
+        if self.visible
+            && (self.editing()
+                || matches!(self.s.nav.page(), Page::Game | Page::Matches | Page::Help))
+        {
             return false;
         }
         let read = match apps.try_recv() {
@@ -443,6 +452,9 @@ impl Shell {
                 .find_map(|source| icons.get(source)?.icon.clone())
         };
         s.icons = self.sources.iter().map(app).collect();
+        if !self.visible {
+            return;
+        }
         let Some(playing) = s.song.take().map(|song| song.playing) else {
             return;
         };
@@ -495,9 +507,8 @@ impl Shell {
             .collect()
     }
 
-    // At rehearsal startup the desktop is already usable while Windows is
-    // still returning the installed apps and their icons. Drain only ready
-    // replies. The dock defers this during a gesture so targets stay put.
+    // Both the standalone bar and the rehearsal can be visible before
+    // Windows returns Start's catalog. Defer updates during gestures.
     pub fn refresh_pins(
         &mut self,
         strip: Option<&legion_panel::dock::Strip>,
@@ -507,7 +518,7 @@ impl Shell {
             return false;
         }
         let before = self.icons.signals;
-        let mut changed = self.s.rehearsal && self.take_apps();
+        let mut changed = self.take_apps() | std::mem::take(&mut self.news);
         if self.icons.poll() || changed {
             self.dress();
             changed = true;
@@ -615,6 +626,9 @@ impl Shell {
         self.running_front = 0;
         self.next_tasks = 0;
         self.icons.forget_windows();
+        // Retiring the worker also drops unfinished icon requests. Reissue
+        // them on the first idle dock tick, even if Start returns no changes.
+        self.news = self.dock_enabled();
     }
 
     pub fn signals(&self) -> tray::Signals {
@@ -813,6 +827,9 @@ impl Shell {
             } else if page == Page::Tray {
                 self.s.nav.push(Page::Tray);
             }
+            if self.from_home {
+                self.s.nav.from_home_shortcut();
+            }
         } else if self.s.windows.is_empty() {
             self.s.nav.tab(1)
         }
@@ -844,6 +861,7 @@ impl Shell {
         // Icons seen before are back at once. New ones can come later.
         self.icons.settle(Duration::from_millis(40));
         self.dress();
+        self.news = false;
         self.render();
         // Window enumeration can take time. Do not steal focus from
         // another app if the user moved on while the panel was loading.
@@ -929,7 +947,7 @@ impl Shell {
         }
         self.view.clear();
         self.forget_tasks();
-        (self.news, self.leaving) = (false, false);
+        self.leaving = false;
         (self.light_read, self.out) = (false, false);
         self.origin = None;
         self.from_home = false;
@@ -1069,16 +1087,19 @@ impl Shell {
         }
     }
 
-    fn finish_jobs(&mut self, t: u64) -> bool {
-        let change = self.change.as_ref().and_then(|job| job.poll(t));
+    fn finish_jobs(&mut self) -> bool {
+        let change = self.change.as_ref().and_then(Job::poll);
         let completed = change.is_some();
         if let Some(result) = change {
             self.change = None;
             self.s.work.busy = false;
-            let transfer = matches!(
-                self.s.work.request.as_ref(),
-                Some(Request::Change(Operation::Copy(_) | Operation::Move(_)))
-            );
+            let (transfer, saved) = match self.s.work.request.as_ref() {
+                Some(Request::Change(Operation::Copy(_))) => (true, "Copia completada."),
+                Some(Request::Change(Operation::Move(_))) => (true, "Elemento movido."),
+                Some(Request::Change(Operation::Rename(..))) => (false, "Nombre cambiado."),
+                Some(Request::Change(Operation::CreateFolder(_))) => (false, "Carpeta creada."),
+                _ => (false, "Cambios guardados."),
+            };
             let timeout = match self.s.work.request.as_ref() {
                 Some(Request::Change(Operation::Copy(item))) if item.is_dir() => {
                     "Comprueba si quedó una «Copia incompleta» en el destino."
@@ -1091,7 +1112,7 @@ impl Shell {
                     if transfer {
                         self.s.work.transfer = None;
                     }
-                    self.tell("Cambios guardados.");
+                    self.tell(saved);
                     self.read_folder(Some((name, 0)));
                 }
                 other => {
@@ -1100,13 +1121,13 @@ impl Shell {
                 }
             }
         }
-        let light = self.light.as_ref().and_then(|job| job.poll(t));
-        let player = self.player.as_ref().and_then(|job| job.poll(t));
+        let light = self.light.as_ref().and_then(Job::poll);
+        let player = self.player.as_ref().and_then(Job::poll);
         let listing = self
             .folder
             .as_ref()
             .filter(|_| self.s.nav.page() == Page::Files)
-            .and_then(|job| job.poll(t));
+            .and_then(Job::poll);
         let any = completed || listing.is_some() || light.is_some() || player.is_some();
         if let Some(result) = listing {
             self.folder = None;
@@ -1190,8 +1211,8 @@ impl Shell {
             } else {
                 self.read_folder(Some(cursor))
             }
-        } else {
-            self.s.nav.back();
+        } else if self.s.nav.back() == Effect::Return {
+            self.back_to_origin();
         }
     }
     fn explore(&mut self, index: Option<usize>) {
@@ -1741,11 +1762,11 @@ impl Shell {
         }
     }
 
-    fn update_mixer(&mut self, t: u64) -> bool {
+    fn update_mixer(&mut self) -> bool {
         if self.channels.is_none() && self.s.mixer == mixer::Listing::Loading {
             self.read_mixer();
         }
-        if let Some(result) = self.channels.as_ref().and_then(|job| job.poll(t)) {
+        if let Some(result) = self.channels.as_ref().and_then(Job::poll) {
             self.channels = None;
             self.s.mixer = result.unwrap_or(mixer::Listing::Unavailable);
             self.s.nav.select(0);
@@ -1753,7 +1774,7 @@ impl Shell {
             self.dress();
             return true;
         }
-        if let Some(result) = self.adjusting.as_ref().and_then(|job| job.poll(t)) {
+        if let Some(result) = self.adjusting.as_ref().and_then(Job::poll) {
             self.adjusting = None;
             if result
                 .flatten()
@@ -1818,9 +1839,9 @@ impl Shell {
 
     fn update_tray(&mut self, t: u64) -> bool {
         match self.s.nav.page() {
-            Page::Mixer => return self.update_mixer(t),
+            Page::Mixer => return self.update_mixer(),
             Page::Tray => {
-                if let Some(result) = self.details.as_ref().and_then(|job| job.poll(t)) {
+                if let Some(result) = self.details.as_ref().and_then(Job::poll) {
                     self.details = None;
                     let sample = result.unwrap_or_default();
                     let changed = self.s.tray != sample;
@@ -1836,14 +1857,14 @@ impl Shell {
                 if self.area.is_none() && self.s.area == area::Listing::Loading {
                     self.read_area();
                 }
-                if let Some(result) = self.area.as_ref().and_then(|job| job.poll(t)) {
+                if let Some(result) = self.area.as_ref().and_then(Job::poll) {
                     self.area = None;
                     self.s.area = result.unwrap_or(area::Listing::Unavailable);
                     self.s.nav.select(0);
                     self.rearm_pad();
                     return true;
                 }
-                if let Some(result) = self.icon_action.as_ref().and_then(|job| job.poll(t)) {
+                if let Some(result) = self.icon_action.as_ref().and_then(Job::poll) {
                     self.icon_action = None;
                     if result == Some(true) {
                         self.hide();
@@ -1980,7 +2001,13 @@ impl Shell {
                     self.tell("Para seguir, abre la carpeta en el Explorador.");
                 }
             }
-            Page::Files => self.file_menu(Some(i)),
+            Page::Files => {
+                if let Some(op) = self.s.paste_in_empty_folder() {
+                    self.prepare(Request::Change(op.clone()));
+                } else {
+                    self.file_menu(Some(i));
+                }
+            }
             Page::Actions => self.task(i),
             Page::Confirm => self.confirm_task(i),
             Page::Name => {
@@ -2474,7 +2501,7 @@ impl Shell {
         if !self.visible {
             return;
         }
-        repaint |= self.finish_jobs(t);
+        repaint |= self.finish_jobs();
         if !self.view.moving() && (self.take_apps() | std::mem::take(&mut self.news)) {
             self.dress();
             repaint = true;
@@ -2714,6 +2741,58 @@ fn save_preferences(p: &Preferences) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn standalone_dock_collects_start_after_the_overlay_closes() {
+        let mut shell = Shell::new(std::ptr::null_mut(), false);
+        shell.s.prefs.dock = true;
+        assert!(!shell.s.rehearsal);
+        assert!(!shell.s.catalog.is_empty());
+        let (sender, receiver) = mpsc::channel();
+        shell.apps = Some(receiver);
+        sender.send(Vec::new()).unwrap();
+        shell.visible = true;
+        assert!(!shell.refresh_pins(None, false));
+        assert!(shell.apps.is_some());
+        shell.visible = false;
+        assert!(shell.refresh_pins(None, false));
+        assert!(shell.apps.is_none() && shell.s.catalog.is_empty());
+        assert!(!shell.refresh_pins(None, false));
+    }
+
+    #[test]
+    fn retiring_the_icon_worker_refreshes_the_dock_once_without_a_new_catalog() {
+        let mut shell = Shell::new(std::ptr::null_mut(), false);
+        shell.s.prefs.dock = true;
+        shell.s.favorites.clear();
+        shell.forget_tasks();
+        assert!(shell.refresh_pins(None, false));
+        assert_eq!(shell.s.icons.len(), shell.s.catalog.len());
+        assert!(!shell.refresh_pins(None, false));
+    }
+
+    #[test]
+    fn a_follow_up_job_is_polled_with_its_own_clock() {
+        let (sender, receiver) = mpsc::channel();
+        let job = Job {
+            receiver,
+            deadline: Deadline {
+                session: SESSION.id(),
+                started: now(),
+            },
+            cancel: Arc::new(AtomicBool::new(false)),
+            limit: Deadline::TIMEOUT_MS,
+        };
+        // A frame timestamp taken before the follow-up starts would fail
+        // the strict deadline. The pending read must instead stay alive.
+        let earlier = job.deadline.started.wrapping_sub(1);
+        assert!(!job.deadline.current(&SESSION, earlier));
+        assert_eq!(job.poll(), None);
+        sender.send(42).unwrap();
+        assert_eq!(job.poll(), Some(Some(42)));
+        drop(sender);
+        assert_eq!(job.poll(), Some(None));
+    }
+
     #[test]
     fn floating_bar_is_opt_in_and_old_settings_are_preserved() {
         let old = parse_preferences("v1 1 0 1 -1 2");

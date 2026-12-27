@@ -153,6 +153,7 @@ pub struct Nav {
     selected: usize,
     last: [usize; 5],
     parents: Vec<(Page, usize)>,
+    from_home: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,6 +219,7 @@ impl Nav {
             .unwrap_or((self.page, self.selected));
         self.last[page.tab()] = before;
         self.parents.clear();
+        self.from_home = false;
         let index = index % TABS.len();
         self.page = TABS[index];
         // What there is to choose from there depends on whether music plays.
@@ -235,7 +237,15 @@ impl Nav {
         self.page = page;
         self.selected = 0;
     }
+    /// Direct desktop shortcuts still need the tab and header of a nested
+    /// page. The underlying tab wasn't visited, so Back should skip it.
+    pub fn from_home_shortcut(&mut self) {
+        self.from_home = self.parents.len() == 1;
+    }
     pub fn back(&mut self) -> Effect {
+        if self.from_home && self.parents.len() == 1 {
+            return Effect::Return;
+        }
         if let Some((page, index)) = self.parents.pop() {
             self.page = page;
             self.selected = index;
@@ -542,6 +552,28 @@ mod tests {
         n.act(Right, 17);
         assert_eq!(n.selected(), 2);
     }
+    #[test]
+    fn desktop_shortcuts_return_home_without_skipping_real_navigation() {
+        for page in [Page::Library, Page::Files, Page::Tray] {
+            let mut n = Nav::default();
+            n.tab(page.tab());
+            n.push(page);
+            n.from_home_shortcut();
+            assert!(n.nested());
+            n.select(2);
+            n.push(Page::Help);
+            assert_eq!(n.act(Back, 1), Effect::Stay);
+            assert_eq!((n.page(), n.selected()), (page, 2));
+            assert_eq!(n.act(Back, 3), Effect::Return);
+            n.tab(1);
+            n.push(Page::Library);
+            assert_eq!(n.act(Back, 3), Effect::Stay);
+            assert_eq!(n.page(), Page::Apps);
+            n.reopen();
+            assert_eq!(n.back(), Effect::Return);
+        }
+    }
+
     #[test]
     fn back_remembers_the_calling_tile() {
         let mut n = Nav::default();

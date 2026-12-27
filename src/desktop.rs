@@ -94,7 +94,7 @@ fn exclusions_clear(
 }
 
 #[cfg(windows)]
-pub(crate) use native::executable;
+pub(crate) use native::session_executable;
 #[cfg(windows)]
 pub use native::{
     activate, allowed, foreground, foreground_target, is_foreground, list, running, valid,
@@ -209,7 +209,16 @@ mod native {
             .then_some(id)
     }
 
-    pub(crate) fn executable(pid: u32) -> Option<String> {
+    /// Audio sessions can outlive an app or belong to a service. Restrict
+    /// the mixer to applications in this interactive Windows session.
+    pub(crate) fn session_executable(pid: u32) -> Option<String> {
+        if session(pid)? != session(std::process::id())? {
+            return None;
+        }
+        executable(pid)
+    }
+
+    fn executable(pid: u32) -> Option<String> {
         // SAFETY: only query the process image. len is measured in UTF-16
         // code units, including space for a terminator on input.
         let mut out = [0u16; 32768];

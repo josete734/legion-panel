@@ -320,7 +320,16 @@ impl Pen<'_> {
                     );
                 }
             }
-            self.target(kb::FIRST + i, area, cap.name(board.field));
+            let name = match (&board.voice, cap) {
+                (Voice::Failed(error), Cap::Voice) => format!("Dictar por voz. {}", error.label()),
+                (_, Cap::Shift | Cap::Accent) => format!(
+                    "{}, {}",
+                    cap.name(board.field),
+                    if active { "activadas" } else { "desactivadas" }
+                ),
+                _ => cap.name(board.field),
+            };
+            self.target(kb::FIRST + i, area, name);
         }
     }
 
@@ -332,7 +341,45 @@ impl Pen<'_> {
         self.icon(mark, 0.38, self.px(0.56), cy, p.dim);
         let right = self.w - self.px(0.60);
         let clear = !b.text.is_empty() || b.can_restore();
+        let x = self.px(0.98);
+        let max = right - x - self.px(if clear { 2.49 } else { 1.55 });
+        let extension = if naming {
+            s.work.retained_suffix()
+        } else {
+            None
+        };
+        let placeholder = match b.field {
+            Field::Name if s.work.rename.is_some() => "Nuevo nombre",
+            Field::Name => "Nombre de la carpeta",
+            Field::Files => "Buscar en esta carpeta",
+            _ => "Buscar aplicaciones",
+        };
         if !b.voice.modal() {
+            // This field belongs to the panel. Never mirror another app's
+            // text or an unconfirmed dictation in an accessibility label.
+            let mut label = if b.text.is_empty() {
+                format!("{placeholder}, campo vacío")
+            } else if b.all_selected() {
+                format!("{placeholder}, {}, seleccionado. Ir al final", b.text)
+            } else {
+                format!("{placeholder}, {}. Seleccionar todo", b.text)
+            };
+            if let Some(ext) = &extension {
+                label.push_str(". Se conserva la extensión ");
+                label.push_str(ext);
+            }
+            let inset = self.px(0.18);
+            self.target(
+                kb::TEXT,
+                Shape::new(
+                    inset,
+                    cy - self.px(0.40),
+                    x + max - inset,
+                    self.px(0.80),
+                    self.px(0.20),
+                ),
+                label,
+            );
             self.round_button(kb::CLOSE, icons::CHEVRON_DOWN, right, cy, "Ocultar teclado");
             self.round_button(
                 kb::SYSTEM,
@@ -359,15 +406,19 @@ impl Pen<'_> {
                 );
             }
         }
-        let x = self.px(0.98);
-        let max = right - x - self.px(if clear { 2.49 } else { 1.55 });
+        // The preserved extension is separate from the selection. Don't
+        // obscure the name or show a misleading half-extension on long types.
+        let size = self.u * 0.35;
+        let mut max = max;
+        if let Some(ext) = extension {
+            let width = measure(Medium, size, &ext);
+            if width <= max * 0.3 {
+                max -= width;
+                self.c.text(Medium, size, x + max, cy, p.dim, &ext);
+                max -= self.px(0.09);
+            }
+        }
         if b.text.is_empty() {
-            let placeholder = match b.field {
-                Field::Name if s.work.rename.is_some() => "Nuevo nombre",
-                Field::Name => "Nombre de la carpeta",
-                Field::Files => "Buscar en esta carpeta",
-                _ => "Buscar aplicaciones",
-            };
             self.text(
                 Medium,
                 0.35,
@@ -378,10 +429,15 @@ impl Pen<'_> {
                 placeholder,
             );
         }
-        let size = self.u * 0.35;
         let (mut prefix, suffix) = b.text.split_at(b.byte_cursor());
-        while !prefix.is_empty() && measure(Medium, size, prefix) > max - self.px(0.14) {
-            prefix = &prefix[prefix.chars().next().unwrap().len_utf8()..];
+        let selected;
+        if b.all_selected() {
+            selected = file_label(prefix, size, max - self.px(0.14));
+            prefix = &selected;
+        } else {
+            while !prefix.is_empty() && measure(Medium, size, prefix) > max - self.px(0.14) {
+                prefix = &prefix[prefix.chars().next().unwrap().len_utf8()..];
+            }
         }
         let ink = if b.all_selected() {
             self.c.fill(
@@ -527,7 +583,11 @@ impl Pen<'_> {
                     ink,
                     label,
                 );
-                self.target(action, area, label);
+                self.target(
+                    action,
+                    area,
+                    format!("{label} texto dictado. Pendiente de revisión"),
+                );
                 if pad && b.use_phrase == apply {
                     self.focus = Some(area);
                 }
@@ -566,7 +626,17 @@ impl Pen<'_> {
                 p.text,
                 "Cancelar",
             );
-            self.target(kb::DISCARD, stop, "Cancelar dictado");
+            // Stable during the countdown: replacing a native button every
+            // second could interrupt a press on Cancel. No phrase is exposed.
+            self.target(
+                kb::DISCARD,
+                stop,
+                if ready {
+                    "Cancelar dictado. Escuchando"
+                } else {
+                    "Cancelar dictado. Preparando micrófono"
+                },
+            );
             if pad {
                 self.focus = Some(stop);
             }

@@ -3,6 +3,7 @@
 use crate::{input::Action, layout::Rect};
 
 pub const FIRST: usize = 80;
+pub const TEXT: usize = FIRST + COUNT;
 pub const RESTORE: usize = FIRST + 39;
 pub const CLEAR: usize = FIRST + 40;
 pub const CLOSE: usize = CLEAR + 1;
@@ -425,6 +426,13 @@ impl Keyboard {
             return self.insert(&phrase);
         }
         match id {
+            TEXT if self.field != Field::External => {
+                return self.edit(if self.all {
+                    EditKey::End
+                } else {
+                    EditKey::SelectAll
+                });
+            }
             SYSTEM => return Effect::System,
             POSITION if self.field == Field::External => return Effect::Position,
             RESTORE if self.field != Field::External && self.can_restore() => {
@@ -699,6 +707,29 @@ mod tests {
             assert_eq!(b.cap(MICROPHONE), Some(Cap::Voice));
             assert!(b.cap(COUNT).is_none());
         }
+    }
+
+    #[test]
+    fn tapping_the_field_selects_or_collapses_without_mutating_the_text() {
+        let mut b = Keyboard::new(Field::Name, "España 📷");
+        b.apply(Cap::Left);
+        assert_eq!(b.press(TEXT), Effect::Stay);
+        assert!(b.all_selected());
+        assert_eq!(b.press(TEXT), Effect::Stay);
+        assert!(!b.all_selected());
+        assert_eq!((b.cursor, b.text.as_str()), (8, "España 📷"));
+        b.press(TEXT);
+        b.apply(Cap::Char('Ñ'));
+        assert_eq!(b.text, "Ñ");
+        b.press(CLEAR);
+        b.press(TEXT);
+        assert!(b.can_restore() && !b.all_selected());
+        b.press(RESTORE);
+        b.apply(Cap::Voice);
+        b.press(TEXT);
+        assert!(b.voice.live() && !b.all_selected());
+        let mut external = Keyboard::new(Field::External, "");
+        assert_eq!(external.press(TEXT), Effect::Stay);
     }
 
     #[test]

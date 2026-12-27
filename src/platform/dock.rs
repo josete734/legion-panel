@@ -126,7 +126,7 @@ pub(super) fn named_button(parent: HWND, id: usize, label: &str, r: Rect) -> Opt
         let button = CreateWindowExW(
             WS_EX_NOACTIVATE,
             w!("BUTTON"),
-            wide(&label.replace('&', "&&")).as_ptr(),
+            button_label(label).as_ptr(),
             WS_CHILD | BS_OWNERDRAW as u32,
             r.x,
             r.y,
@@ -331,6 +331,7 @@ impl Dock {
     fn hide(&mut self) {
         self.bitmap = None;
         self.finish_motion();
+        self.release_if_folded();
         self.clear_buttons();
         if self.shown.take().is_some() {
             self.cancel();
@@ -462,6 +463,16 @@ impl Dock {
     }
 
     fn refresh(&mut self, pins_changed: bool) {
+        // A strip in motion is still in the starting coordinate system.
+        // Negotiate space once when the transition settles, never per frame.
+        if self
+            .motion
+            .as_ref()
+            .is_some_and(|motion| !motion.focus_only)
+        {
+            return;
+        }
+        self.release_if_folded();
         let Some((screen, work)) = available(self.reserving()) else {
             return self.hide();
         };
@@ -486,7 +497,11 @@ impl Dock {
             palette: system_palette().unwrap_or_else(|| self.theme.palette(current.hour)),
             folded: self.folded,
             width: slot.w,
-            height: if self.reserving() { screen.h } else { slot.h },
+            height: if self.reserved && !self.floating_fallback {
+                screen.h
+            } else {
+                slot.h
+            },
         };
         if !pins_changed
             && let Some((old, r, _)) = &self.shown
@@ -534,7 +549,14 @@ impl Dock {
         self.shown = Some((status, slot, strip));
     }
     fn reserving(&self) -> bool {
-        self.reserved && !self.floating_fallback
+        self.reserved && !self.folded && !self.floating_fallback
+    }
+
+    fn release_if_folded(&mut self) {
+        if self.folded && self.appbar.last.is_some() {
+            self.appbar.release(self.hwnd);
+            self.unconfirmed = None;
+        }
     }
     // SETPOS may return success before the work area changes. Give the
     // shell time to apply a new allocation and check the actual monitor.
@@ -552,10 +574,22 @@ impl Dock {
         true
     }
     fn surface(&self, slot: Rect, height: i32) -> Rect {
-        if self.reserving() {
+        // Use the actual allocation, even during folding. On the way back
+        // the work area must never become a full-screen layered window.
+        if self
+            .appbar
+            .last
+            .as_ref()
+            .is_some_and(|a| a.approved == slot)
+        {
             slot
         } else {
-            Rect::new(slot.x, slot.bottom() - height - height / 6, slot.w, height)
+            let margin = if self.reserved && !self.floating_fallback {
+                height / 10
+            } else {
+                height / 6
+            };
+            Rect::new(slot.x, slot.bottom() - height - margin, slot.w, height)
         }
     }
     fn upload(&mut self, image: &Image, slot: Rect) -> bool {
@@ -663,8 +697,7 @@ impl Dock {
             self.shown = Some((status, slot, self.draw(status, None)));
             self.step();
         } else {
-            status.folded = self.folded;
-            self.paint(status, slot);
+            self.refresh(true);
         }
     }
 
@@ -720,7 +753,8 @@ impl Dock {
         let elapsed = elapsed as f32;
         let duration = if status.folded { 145. } else { 185. };
         if elapsed >= duration {
-            self.paint(*status, *slot);
+            self.finish_motion();
+            self.refresh(true);
             return;
         }
         let remaining = (1. - elapsed / duration).powi(3);
@@ -1000,6 +1034,44 @@ mod tests {
         dock.pause();
         assert!(dock.appbar.last.is_none());
         assert!(!dock.reserved);
+    }
+
+    #[test]
+    fn folding_returns_space_and_keeps_the_button_in_place() {
+        let screen = Rect::new(0, 0, 2560, 1600);
+        let work = Rect::new(0, 0, 2560, 1516);
+        let mut dock = Dock::default();
+        assert!(!dock.reserving());
+        dock.reserved = true;
+        assert!(dock.reserving());
+        let allocate = |bar: &mut AppBar| {
+            bar.negotiate(screen, true, |op, rc| {
+                if op == ABM_QUERYPOS {
+                    rc.bottom = work.bottom();
+                }
+                true
+            })
+            .unwrap()
+        };
+        let slot = allocate(&mut dock.appbar);
+        let height = 122;
+        assert_eq!(dock.surface(slot, height), slot);
+        dock.unconfirmed = Some((slot, 120));
+        dock.folded = true;
+        assert!(!dock.reserving());
+        assert_eq!(dock.surface(slot, height), slot);
+        dock.release_if_folded();
+        dock.release_if_folded();
+        assert!(dock.appbar.last.is_none() && dock.unconfirmed.is_none());
+        let compact = dock.surface(work, height);
+        assert_eq!(compact.h, height);
+        assert_eq!(compact.y, slot.y + (slot.h - height) / 2);
+        dock.folded = false;
+        assert!(dock.reserving());
+        assert_eq!(dock.surface(work, height), compact);
+        assert_eq!(allocate(&mut dock.appbar), slot);
+        dock.release_if_folded();
+        assert_eq!(dock.surface(slot, height), slot);
     }
 
     #[test]
