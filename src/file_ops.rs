@@ -711,8 +711,9 @@ impl Item {
     }
 
     /// Invoke only in response to an explicit confirmation. The argument is an
-    /// ordinary local file, with a fixed verb and no parameters. `choose` asks
-    /// Windows for its «Open with» dialog.
+    /// ordinary local file, with a fixed verb and no parameters. `choose` hands
+    /// it to the «Open with» dialog of Windows, which has no verb of its own
+    /// for the types that already have an application.
     #[cfg(windows)]
     pub fn open(&self, choose: bool, permitted: impl Fn() -> bool) -> bool {
         use std::ptr::{null, null_mut};
@@ -738,11 +739,20 @@ impl Item {
         let Some(path) = self.parent.shell_path(path) else {
             return false;
         };
-        let wide = os::wide(&path);
+        let (target, argument) = if choose {
+            let Some(dialog) = os::chooser() else {
+                return false;
+            };
+            let mut quoted = std::ffi::OsString::from("\"");
+            quoted.push(&path);
+            quoted.push("\"");
+            (dialog, Some(os::wide(Path::new(&quoted))))
+        } else {
+            (os::wide(&path), None)
+        };
         // A program expects to start where it lives.
         let runs = matches!(self.opening(), Some(Opening::Program | Opening::Shortcut));
         let folder = path.parent().filter(|_| runs).map(os::wide);
-        let verb = if choose { w!("openas") } else { w!("open") };
         if !permitted() {
             return false;
         }
@@ -751,9 +761,9 @@ impl Item {
         unsafe {
             ShellExecuteW(
                 null_mut(),
-                verb,
-                wide.as_ptr(),
-                null(),
+                w!("open"),
+                target.as_ptr(),
+                argument.as_ref().map_or(null(), Vec::as_ptr),
                 folder.as_ref().map_or(null(), Vec::as_ptr),
                 SW_SHOWNORMAL,
             ) as isize
@@ -1286,6 +1296,17 @@ mod os {
 
     pub fn wide(path: &Path) -> Vec<u16> {
         path.as_os_str().encode_wide().chain([0]).collect()
+    }
+
+    /// Where the «Open with» dialog lives. Asked for in full, so that nothing
+    /// with the same name can take its place.
+    pub fn chooser() -> Option<Vec<u16>> {
+        use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+        let mut folder = [0_u16; 260];
+        // SAFETY: the buffer and the length given for it are the same one.
+        let len = unsafe { GetSystemDirectoryW(folder.as_mut_ptr(), folder.len() as u32) };
+        let folder = folder.get(..len as usize).filter(|f| !f.is_empty())?;
+        Some([folder, &wide(Path::new(r"\OpenWith.exe"))].concat())
     }
 
     pub fn identity(file: &fs::File) -> CopyResult<Identity> {
@@ -2283,6 +2304,15 @@ mod tests {
         ] {
             assert_eq!(opens(true, target, "").is_some(), allowed, "{target}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_has_its_open_with_dialog_where_it_is_looked_for() {
+        let mut dialog = os::chooser().unwrap();
+        assert_eq!(dialog.pop(), Some(0));
+        let dialog = PathBuf::from(String::from_utf16(&dialog).unwrap());
+        assert!(dialog.is_absolute() && dialog.is_file(), "{dialog:?}");
     }
 
     #[cfg(windows)]
