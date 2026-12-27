@@ -52,6 +52,15 @@ pub(crate) enum Folder {
 }
 
 impl App {
+    /// Built-in folder actions can be handled directly by the desktop,
+    /// without relying on Windows to dispatch a path to Explorer.
+    pub fn file_root(&self) -> Option<usize> {
+        match self.target {
+            Target::Folder(Folder::Downloads) => Some(0),
+            Target::Folder(Folder::Documents) => Some(1),
+            _ => None,
+        }
+    }
     /// Where Windows keeps its icon: a path or an item of the applications folder.
     pub fn source(&self) -> Option<String> {
         match &self.target {
@@ -1092,6 +1101,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_known_folder_shortcuts_go_to_the_internal_browser() {
+        let b = crate::files::Browser::default();
+        let apps = sample();
+        let shortcuts: Vec<_> = apps
+            .iter()
+            .filter_map(|app| {
+                app.file_root()
+                    .map(|index| (app.name.as_str(), b.at(index).unwrap().label()))
+            })
+            .collect();
+        assert_eq!(shortcuts.len(), 2);
+        assert!(shortcuts.iter().all(|(name, label)| *name == label));
+    }
     #[test]
     fn order_and_target_types() {
         let apps = known();

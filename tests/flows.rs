@@ -11,6 +11,28 @@ const Y: u16 = 0x8000;
 const RB: u16 = 0x200;
 const RIGHT: u16 = 8;
 
+#[cfg(windows)]
+#[test]
+#[ignore = "queries local drive metadata on a real Windows machine"]
+fn system_drive_is_discovered_without_enumerating_its_files() {
+    let mut browser = legion_panel::files::Browser::default();
+    assert!(browser.drives());
+    assert!(browser.location.read(&|| false).is_none());
+    let listing = browser.location.read(&|| true).unwrap();
+    let system = std::env::var("SystemDrive").unwrap().to_ascii_uppercase();
+    let index = listing
+        .entries
+        .iter()
+        .position(|entry| entry.directory && entry.label().ends_with(&format!("({system})")))
+        .expect("expected the local Windows volume");
+    browser.finish(Some(listing), None);
+    assert!(browser.enter(index));
+    assert!(browser.on_drive() && browser.read_only());
+    // Deliberately skip the read job for this location.
+    assert!(browser.up().is_some());
+    assert!(browser.is_drive_list());
+}
+
 fn pack(t: u16) -> [Option<Sample>; 4] {
     [
         None,

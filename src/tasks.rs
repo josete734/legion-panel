@@ -93,12 +93,15 @@ impl Menu {
 
     pub fn files(b: &Browser, index: Option<usize>, pending: bool) -> Option<Self> {
         use Command::*;
-        if b.home() || b.loading || b.failed {
+        if b.home() || b.is_drive_list() || b.loading || b.failed {
             return None;
         }
         let mut entries = Vec::new();
         if pending {
-            entries.extend([Paste, CancelTransfer]);
+            if !b.read_only() {
+                entries.push(Paste);
+            }
+            entries.push(CancelTransfer);
         }
         let (target, title, note) = if let Some(i) = index {
             let item = b.item(i)?;
@@ -112,12 +115,18 @@ impl Menu {
                 entries.extend([Reveal, Copy]);
                 b.at(i)?.size()
             };
-            entries.extend([Move, Rename]);
+            if !b.read_only() {
+                entries.extend([Move, Rename]);
+            } else if item.is_dir() {
+                return None;
+            }
             (Target::Entry(item, i), title, note)
         } else {
             (Target::Directory, b.title(), b.subtitle())
         };
-        entries.push(NewFolder);
+        if !b.read_only() {
+            entries.push(NewFolder);
+        }
         if index.is_none() {
             entries.extend([Refresh, ShowFolder]);
         }
@@ -280,6 +289,25 @@ mod tests {
             tasks.type_char(c)
         }
         assert!(matches!(tasks.named_operation(),Some(Operation::CreateFolder(s)) if s=="Álbum"));
+    }
+    #[test]
+    fn a_drive_is_never_an_edit_or_paste_destination() {
+        use crate::files::Listing;
+        let mut b = Browser::default();
+        assert!(b.drives());
+        b.finish(Some(Listing::sample_drives()), None);
+        assert!(Menu::files(&b, Some(0), true).is_none());
+        assert!(b.enter(0));
+        b.finish(Some(Listing::default()), None);
+        let menu = Menu::files(&b, None, true).unwrap();
+        assert_eq!(
+            menu.entries,
+            [
+                Command::CancelTransfer,
+                Command::Refresh,
+                Command::ShowFolder
+            ]
+        );
     }
     #[test]
     fn no_actions_when_a_directory_is_unavailable() {

@@ -248,6 +248,7 @@ pub(super) struct Dock {
     labels: Vec<(usize, String)>,
     motion: Option<Motion>,
     folded: bool,
+    home: bool,
     timer: bool,
     last_release: u64,
     next_check: u64,
@@ -349,25 +350,45 @@ impl Dock {
         if self.timer {
             return true;
         }
-        self.pins = shell.pins();
-        self.labels = self
-            .pins
-            .iter()
-            .filter_map(|(id, _)| shell.dock_label(*id).map(|name| (*id, name)))
-            .collect();
+        self.set_pins(shell);
+        self.home = shell.rehearsing();
         if !self.create() {
             self.pause();
             return false;
         }
         self.timer = unsafe { SetTimer(self.hwnd, TIMER, INTERVAL, None) != 0 };
         if self.timer {
-            self.refresh();
+            self.refresh(false);
         } else {
             self.pause();
         }
         self.timer
     }
-    fn refresh(&mut self) {
+    fn set_pins(&mut self, shell: &super::Shell) -> bool {
+        let next = shell.pins();
+        let labels: Vec<_> = next
+            .iter()
+            .filter_map(|(id, _)| shell.dock_label(*id).map(|name| (*id, name)))
+            .collect();
+        if self.labels == labels
+            && self.pins.len() == next.len()
+            && self
+                .pins
+                .iter()
+                .zip(&next)
+                .all(|((i, a), (j, b))| i == j && std::rc::Rc::ptr_eq(a, b))
+        {
+            return false;
+        }
+        if labels != self.labels {
+            self.clear_buttons();
+        }
+        self.labels = labels;
+        self.pins = next;
+        true
+    }
+
+    fn refresh(&mut self, pins_changed: bool) {
         let Some((screen, work)) = available(self.reserving()) else {
             return self.hide();
         };
@@ -392,7 +413,8 @@ impl Dock {
             width: slot.w,
             height: if self.reserving() { screen.h } else { slot.h },
         };
-        if let Some((old, r, _)) = &self.shown
+        if !pins_changed
+            && let Some((old, r, _)) = &self.shown
             && *old == status
             && *r == slot
         {
@@ -407,7 +429,7 @@ impl Dock {
     }
     fn paint(&mut self, status: Status, slot: Rect) {
         self.finish_motion();
-        let strip = status.draw(self.pressed.map(|p| p.action), &self.pins);
+        let strip = status.draw_with_home(self.pressed.map(|p| p.action), &self.pins, self.home);
         let changed = self.buttons.is_empty()
             || self
                 .shown
@@ -571,11 +593,15 @@ impl Dock {
         if !calm() && !status.palette.high && unsafe { SetTimer(self.hwnd, MOTION, 12, None) != 0 }
         {
             self.motion = Some(Motion {
-                from: status.draw(None, &self.pins),
+                from: status.draw_with_home(None, &self.pins, self.home),
                 start: now(),
             });
             status.folded = self.folded;
-            self.shown = Some((status, slot, status.draw(None, &self.pins)));
+            self.shown = Some((
+                status,
+                slot,
+                status.draw_with_home(None, &self.pins, self.home),
+            ));
             self.step();
         } else {
             status.folded = self.folded;
@@ -620,7 +646,7 @@ impl Dock {
     }
     /// Returns Err when the flight exclusion check fails. No XInput or screen
     /// capture while hidden. Input is accepted only on release in the same pill.
-    pub fn handle(&mut self, msg: &MSG) -> Result<Option<Shortcut>, ()> {
+    pub fn handle(&mut self, msg: &MSG, shell: &mut super::Shell) -> Result<Option<Shortcut>, ()> {
         if msg.message == WM_TIMER && msg.wParam == MOTION {
             self.step();
             return Ok(None);
@@ -633,7 +659,12 @@ impl Dock {
                     }
                     self.next_check = now() + 2000;
                 }
-                self.refresh();
+                let changed = self.pressed.is_none()
+                    && self.motion.is_none()
+                    && now().saturating_sub(self.last_release) > 240
+                    && shell.refresh_pins()
+                    && self.set_pins(shell);
+                self.refresh(changed);
             }
             return Ok(None);
         }
@@ -713,10 +744,6 @@ impl Drop for Dock {
 
 fn available(reserved: bool) -> Option<(Rect, Rect)> {
     unsafe {
-        let mut state = 0;
-        if SHQueryUserNotificationState(&mut state) >= 0 && occupied(state) {
-            return None;
-        }
         let front = GetForegroundWindow();
         if front.is_null() {
             return None;
@@ -741,7 +768,14 @@ fn available(reserved: bool) -> Option<(Rect, Rect)> {
         let mut class = [0u16; 64];
         let n = GetClassNameW(front, class.as_mut_ptr(), class.len() as i32);
         let name = String::from_utf16_lossy(&class[..n.max(0) as usize]);
-        if !matches!(name.as_str(), "Progman" | "WorkerW") {
+        let mut state = 0;
+        if SHQueryUserNotificationState(&mut state) >= 0
+            && occupied(state)
+            && !(state == QUNS_BUSY && name == "LegionPanel.Home.v1")
+        {
+            return None;
+        }
+        if !matches!(name.as_str(), "Progman" | "WorkerW" | "LegionPanel.Home.v1") {
             // The invisible resize border on maximized windows can extend
             // beyond the work area. Prefer the actual frame seen by the user.
             let framed = DwmGetWindowAttribute(

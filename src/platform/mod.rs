@@ -1,4 +1,5 @@
 mod dock;
+mod home;
 mod icons;
 mod keyboard;
 mod practice;
@@ -9,8 +10,10 @@ use self::shell::Shell;
 use self::win::*;
 use legion_panel::{
     desktop,
+    home::Action as HomeAction,
     input::{Action, Release},
     panel::Session,
+    rescue::windows::{Guardian, PANEL_CLASS as CLASS},
 };
 
 static SESSION: Session = Session::new();
@@ -36,9 +39,9 @@ const NEWS: u32 = WM_APP + 15;
 /// Marks the control id of a CLICK.
 const AGAIN: usize = 1 << 15;
 const HOTKEY: i32 = 648;
+const HOME_KEY: i32 = 650;
 const INPUT_TIMER: usize = 11;
 const VERIFY_TIMER: usize = 12;
-pub(crate) const CLASS: *const u16 = w!("LegionPanel.Window.v1");
 const TITLE: *const u16 = w!("Legion Panel");
 
 fn down(v: u16) -> bool {
@@ -161,11 +164,23 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isiz
     }
 }
 
-fn message_loop(hwnd: HWND, hotkey: bool, desktop_mode: bool) -> bool {
+fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
     let mut dock = dock::Dock::default();
     let mut shell = Shell::new(hwnd, hotkey);
-    if desktop_mode {
+    let mut home = if guardian.is_some() {
+        let Some(mut home) = home::Home::create() else {
+            return false;
+        };
+        home.sync(available_session(), shell.pad_enabled());
+        Some(home)
+    } else {
+        None
+    };
+    if let Some(home) = &mut home {
         shell.open_desktop();
+        if available_session() {
+            home.summon();
+        }
     } else {
         shell.open();
     }
@@ -178,15 +193,49 @@ fn message_loop(hwnd: HWND, hotkey: bool, desktop_mode: bool) -> bool {
         shell.dock_failed();
     }
     let mut msg = MSG::default();
+    let mut check = 0;
+    let mut previous = (available_session(), shell.pad_enabled());
     while !shell.exit {
+        let was_visible = shell.visible();
+        let mut resize = false;
         match next(&mut msg, shell.view.moving()) {
+            Some(true) if home.as_ref().is_some_and(|h| h.owns(&msg)) => {
+                if let Some(action) = home.as_mut().and_then(|h| h.handle(&msg))
+                    && available_session()
+                {
+                    match action {
+                        HomeAction::Open(page) => {
+                            dock.before_capture();
+                            shell.open_at(Some(page));
+                        }
+                        HomeAction::Exit => shell.exit = true,
+                    }
+                }
+            }
             Some(true) if dock.owns(&msg) && !available_session() => dock.pause(),
-            Some(true) if dock.owns(&msg) => match dock.handle(&msg) {
+            Some(true) if dock.owns(&msg) => match dock.handle(&msg, &mut shell) {
+                Ok(Some(legion_panel::dock::Shortcut::Home)) => {
+                    if let Some(home) = &mut home {
+                        shell.show_home(home);
+                    }
+                }
                 Ok(Some(action)) => shell.shortcut(action),
                 Ok(None) => (),
                 Err(()) => break,
             },
+            Some(true)
+                if msg.hwnd == hwnd
+                    && msg.message == WM_HOTKEY
+                    && msg.wParam == HOME_KEY as usize =>
+            {
+                if let Some(home) = &mut home
+                    && available_session()
+                {
+                    shell.show_home(home);
+                }
+            }
             Some(true) => {
+                resize = msg.hwnd == hwnd && msg.message == RESIZE;
                 if msg.hwnd == hwnd && matches!(msg.message, INVOKE | WM_HOTKEY) {
                     dock.before_capture();
                 }
@@ -194,6 +243,27 @@ fn message_loop(hwnd: HWND, hotkey: bool, desktop_mode: bool) -> bool {
             }
             Some(false) => shell.view.step(),
             None => break,
+        }
+        if let Some(owner) = guardian
+            && now() >= check
+        {
+            if !owner.alive() {
+                break;
+            }
+            check = now() + 1000;
+        }
+        let current = (available_session() && !shell.exit, shell.pad_enabled());
+        if std::mem::take(&mut shell.return_home)
+            && current.0
+            && let Some(home) = &mut home
+        {
+            home.summon();
+        }
+        if let Some(home) = &mut home
+            && (current != previous || was_visible != shell.visible() || resize)
+        {
+            home.sync(current.0, current.1);
+            previous = current;
         }
         if shell.visible()
             && shell.dock_enabled()
@@ -314,7 +384,7 @@ pub(crate) fn warn(s: &str) {
     }
 }
 
-pub fn run<const PRACTICE: bool>(desktop_mode: bool) -> bool {
+pub fn run<const PRACTICE: bool>(guardian: Option<&Guardian>) -> bool {
     let mut rehearse = false;
     let class_name = if PRACTICE {
         w!("LegionPanel.Practice.v1")
@@ -405,11 +475,18 @@ pub fn run<const PRACTICE: bool>(desktop_mode: bool) -> bool {
                     VK_F10 as u32,
                 ) != 0;
             let registered = WTSRegisterSessionNotification(hwnd, 0) != 0;
+            let home_key = guardian.is_some()
+                && RegisterHotKey(
+                    hwnd,
+                    HOME_KEY,
+                    MOD_NOREPEAT | MOD_CONTROL | MOD_SHIFT,
+                    VK_F9 as u32,
+                ) != 0;
             let power = RegisterPowerSettingNotification(hwnd, &GUID_SESSION_DISPLAY_STATUS, 0);
             if PRACTICE {
                 practice::run(hwnd);
             } else {
-                rehearse = message_loop(hwnd, hotkey, desktop_mode);
+                rehearse = message_loop(hwnd, hotkey, guardian);
             }
             if power != 0 {
                 UnregisterPowerSettingNotification(power);
@@ -419,6 +496,9 @@ pub fn run<const PRACTICE: bool>(desktop_mode: bool) -> bool {
             }
             if hotkey {
                 UnregisterHotKey(hwnd, HOTKEY);
+            }
+            if home_key {
+                UnregisterHotKey(hwnd, HOME_KEY);
             }
             DestroyWindow(hwnd);
         }

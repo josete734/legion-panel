@@ -1,6 +1,6 @@
 [package]
 name = "legion-panel"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 publish = false
 default-run = "legion-panel"
@@ -9,6 +9,10 @@ description = "On-demand Windows desktop controls for the Lenovo Legion Go"
 [[bin]]
 name = "practicar"
 path = "src/practice_main.rs"
+
+[[bin]]
+name = "escritorio"
+path = "src/recovery.rs"
 
 [profile.release]
 opt-level = 3

@@ -1225,7 +1225,15 @@ impl<'a> Pen<'a> {
         let files = &s.files;
         let open = (EXTRA, icons::SLIDERS_HORIZONTAL, "Acciones de la carpeta");
         let find = (FIND, icons::SEARCH, "Buscar en esta carpeta");
-        let y = if !files.query.is_empty() {
+        let y = if files.is_drive_list() {
+            let refresh = [(EXTRA, icons::REFRESH_CW, "Actualizar unidades")];
+            self.header(
+                s,
+                &files.title(),
+                &files.subtitle(),
+                if files.loading { &[] } else { &refresh },
+            )
+        } else if !files.query.is_empty() {
             let extras = [(EXTRA, icons::X, "Borrar la búsqueda"), find];
             self.header(
                 s,
@@ -1269,7 +1277,14 @@ impl<'a> Pen<'a> {
                 },
             )
         } else if files.list.entries.is_empty() {
-            let (title, note) = if files.loading {
+            let (title, note) = if files.is_drive_list() && files.loading {
+                ("Buscando unidades", "Puedes volver en cualquier momento.")
+            } else if files.is_drive_list() {
+                (
+                    "Sin unidades disponibles",
+                    "Conecta una unidad local y pulsa Actualizar.",
+                )
+            } else if files.loading {
                 ("Leyendo la carpeta", "Puedes volver en cualquier momento.")
             } else if files.failed {
                 (
@@ -1289,7 +1304,7 @@ impl<'a> Pen<'a> {
             };
             self.empty(y, icons::FOLDER, title, note)
         } else if files.home() {
-            let h = self.px(1.02);
+            let h = self.px(0.90);
             for (i, e) in items.enumerate() {
                 let tile = self.tile(i, 1, y, h);
                 let cy = tile.y + h / 2.;
@@ -1335,7 +1350,34 @@ impl<'a> Pen<'a> {
                 );
                 self.item(i, tile, e.label());
             }
-            self.tile(5, 1, y, h).y + h
+            let drives = self.tile(6, 1, y, h);
+            let cy = drives.y + h * 0.5;
+            self.plate(drives, self.p.button);
+            self.icon(
+                icons::LAYERS,
+                0.36,
+                drives.x + self.px(0.55),
+                cy,
+                self.p.blue,
+            );
+            self.text(
+                Semi,
+                0.29,
+                drives.x + self.px(1.1),
+                cy,
+                drives.w - self.px(1.9),
+                self.p.text,
+                "Unidades y tarjetas SD",
+            );
+            self.icon(
+                icons::CHEVRON_RIGHT,
+                0.29,
+                drives.x + drives.w - self.px(0.45),
+                cy,
+                self.p.dim,
+            );
+            self.target(EXTRA, drives, "Unidades y tarjetas SD");
+            drives.y + h
         } else {
             let rows = items
                 .map(|e| Row {
@@ -1348,7 +1390,11 @@ impl<'a> Pen<'a> {
                         },
                     ),
                     title: e.label(),
-                    tail: Tail::Actions(if e.directory { String::new() } else { e.size() }),
+                    tail: if files.read_only() && e.directory {
+                        Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim)
+                    } else {
+                        Tail::Actions(if e.directory { String::new() } else { e.size() })
+                    },
                 })
                 .collect::<Vec<_>>();
             let end = self.list(y, 0, &rows);
@@ -1363,7 +1409,11 @@ impl<'a> Pen<'a> {
                 let transfer = s.work.transfer_label();
                 self.label(
                     y,
-                    if let Some(text) = transfer.as_deref() {
+                    if files.is_drive_list() {
+                        "Solo unidades locales disponibles"
+                    } else if files.on_drive() {
+                        "Solo lectura · Copia los archivos a tus carpetas"
+                    } else if let Some(text) = transfer.as_deref() {
                         text
                     } else if files.list.partial {
                         "Lista parcial. Abre la carpeta en el Explorador."
@@ -2308,7 +2358,11 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
             if s.keys {
                 return vec![("Menú", "Elegir"), ("LB RB", "Mover"), b];
             }
-            if !s.files.query.is_empty() {
+            if s.files.home() {
+                keys.push(("X", "Unidades"));
+            } else if s.files.is_drive_list() && !s.files.loading {
+                keys.push(("X", "Actualizar"));
+            } else if !s.files.query.is_empty() {
                 keys.push(("X", "Borrar"));
             } else if !s.files.home() && !s.files.loading && !s.files.failed {
                 keys.push(("X", "Acciones"))
@@ -3084,6 +3138,26 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn drive_actions_are_reachable_and_do_not_show_edit_controls() {
+        for (w, h) in SCREENS {
+            for pad in [Pad::Ready, Pad::Missing] {
+                let mut s = state(Page::Files, 1);
+                s.pad = pad;
+                let root = frame(&s, w, h);
+                check(&root, "six locations and drives");
+                assert!(root.target(EXTRA).unwrap().name.contains("Unidades"));
+                assert!(s.files.drives());
+                s.files
+                    .finish(Some(crate::files::Listing::sample_drives()), None);
+                let drives = frame(&s, w, h);
+                check(&drives, "drives");
+                assert!(drives.target(EXTRA).unwrap().name.contains("Actualizar"));
+                assert!(drives.target(MORE).is_none());
+                assert!(drives.target(FIND).is_none());
+            }
+        }
+    }
     #[test]
     fn rehearsal_has_one_exit_and_cannot_restart_itself() {
         let mut s = state(Page::Controls, 1);

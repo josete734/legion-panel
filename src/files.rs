@@ -8,6 +8,7 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
     time::SystemTime,
 };
 
@@ -27,8 +28,35 @@ const ROOTS: [(Folder, &str, char); 6] = [
 ];
 
 #[derive(Clone, Debug)]
+enum Source {
+    Ordinary,
+    Drives,
+    Drive(Arc<Volume>),
+}
+
+/// A drive letter is only a display hint. The mount manager name and file
+/// system serial must still match before using the selection.
+#[derive(PartialEq, Eq)]
+struct Volume {
+    letter: u8,
+    removable: bool,
+    guid_path: PathBuf,
+    serial: u32,
+}
+
+impl std::fmt::Debug for Volume {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Volume")
+            .field("letter", &char::from(self.letter))
+            .field("removable", &self.removable)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct Entry {
     name: OsString,
+    source: Source,
     created: Option<SystemTime>,
     modified: Option<SystemTime>,
     pub directory: bool,
@@ -36,6 +64,17 @@ pub struct Entry {
     pub glyph: char,
 }
 impl Entry {
+    fn folder(name: &str, glyph: char, source: Source) -> Self {
+        Self {
+            name: name.into(),
+            source,
+            created: None,
+            modified: None,
+            glyph,
+            directory: true,
+            bytes: 0,
+        }
+    }
     pub fn label(&self) -> String {
         self.name
             .to_string_lossy()
@@ -86,14 +125,7 @@ pub struct Browser {
 impl Default for Browser {
     fn default() -> Self {
         let entries = ROOTS
-            .map(|(_, name, glyph)| Entry {
-                name: name.into(),
-                created: None,
-                modified: None,
-                glyph,
-                directory: true,
-                bytes: 0,
-            })
+            .map(|(_, name, glyph)| Entry::folder(name, glyph, Source::Ordinary))
             .into();
         Self {
             location: Location::default(),
@@ -112,6 +144,25 @@ impl Default for Browser {
 impl Browser {
     pub fn home(&self) -> bool {
         self.location.stack.is_empty()
+    }
+    /// Only this explicit action schedules discovery, via the usual read job.
+    pub fn drives(&mut self) -> bool {
+        if !self.home() {
+            return false;
+        }
+        let entry = Entry::folder("Unidades", icons::LAYERS, Source::Drives);
+        self.location.stack.push((entry, 0));
+        self.pending();
+        true
+    }
+    pub fn is_drive_list(&self) -> bool {
+        self.location.is_drive_list()
+    }
+    pub fn on_drive(&self) -> bool {
+        self.location.drive().is_some()
+    }
+    pub fn read_only(&self) -> bool {
+        self.location.read_only()
     }
     /// Even the last page of a parent precedes its first child.
     pub fn scene_index(&self, start: usize) -> usize {
@@ -145,13 +196,16 @@ impl Browser {
         if self.list.partial {
             return format!("{n} · parcial");
         }
+        if self.read_only() {
+            return "Solo lectura".into();
+        }
         if n == 1 {
             return "1 elemento".into();
         }
         format!("{n} elementos")
     }
     pub fn searchable(&self) -> bool {
-        !self.home() && !self.loading && !self.list.entries.is_empty()
+        !self.home() && !self.is_drive_list() && !self.loading && !self.list.entries.is_empty()
     }
     pub fn count(&self) -> usize {
         if self.query.is_empty() {
@@ -196,7 +250,9 @@ impl Browser {
         let Some(entry) = self.list.entries.get(i).filter(|e| e.directory) else {
             return false;
         };
-        if self.location.stack.len() >= DEPTH {
+        if self.location.stack.len() >= DEPTH
+            || self.is_drive_list() != matches!(entry.source, Source::Drive(_))
+        {
             return false;
         }
         if self.home() {
@@ -244,7 +300,7 @@ impl Browser {
     }
     /// The file name always comes from a directory entry, never from display text.
     pub fn selection(&self, index: Option<usize>) -> Option<Selection> {
-        if self.home() || self.loading {
+        if self.home() || self.is_drive_list() || self.loading || self.failed {
             return None;
         }
         let child = match index {
@@ -279,10 +335,239 @@ fn directory(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| ordinary(&m) && m.is_dir())
 }
 
+// QueryDosDevice is local. Reject SUBST and redirectors *before* probing the
+// drive, including a network share mapped to a perfectly ordinary letter.
+#[cfg(any(windows, test))]
+fn disk_mapping(mapping: &str) -> bool {
+    mapping
+        .strip_prefix(r"\Device\HarddiskVolume")
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[cfg(any(windows, test))]
+fn removable(kind: u32) -> Option<bool> {
+    match kind {
+        2 => Some(true),  // DRIVE_REMOVABLE
+        3 => Some(false), // DRIVE_FIXED
+        _ => None,
+    }
+}
+
+#[cfg(all(windows, not(test)))]
+mod media {
+    use super::*;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, GetVolumeNameForVolumeMountPointW,
+        QueryDosDeviceW,
+    };
+
+    // Both calls belong to kernel32. Keep this mode local to the thread
+    // performing the query, restoring its exact flags even on early return.
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetThreadErrorMode() -> u32;
+        fn SetThreadErrorMode(mode: u32, previous: *mut u32) -> i32;
+    }
+
+    pub(super) struct Quiet(u32);
+    impl Quiet {
+        pub(super) fn begin() -> Option<Self> {
+            const SEM_FAILCRITICALERRORS: u32 = 1;
+            // SAFETY: do not show "insert a disk" for a card reader.
+            unsafe {
+                let old = GetThreadErrorMode();
+                if SetThreadErrorMode(old | SEM_FAILCRITICALERRORS, null_mut()) != 0 {
+                    Some(Self(old))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+    impl Drop for Quiet {
+        fn drop(&mut self) {
+            // SAFETY: this guard only lives within a synchronous function.
+            unsafe {
+                SetThreadErrorMode(self.0, null_mut());
+            }
+        }
+    }
+
+    pub(super) fn mask() -> u32 {
+        // SAFETY: the OS returns a bit mask, no volume handles are opened.
+        unsafe { GetLogicalDrives() }
+    }
+
+    pub(super) fn probe(letter: u8) -> Option<Volume> {
+        if !(b'C'..=b'Z').contains(&letter) {
+            return None;
+        }
+        let device = [letter as u16, b':' as u16, 0];
+        let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
+        let mut mapping = [0u16; 512];
+        let mut guid = [0u16; 64];
+        let mut serial = 0;
+        // SAFETY: input strings include their terminators. Output lengths
+        // count WCHARs. The volume label and filesystem name are not queried.
+        unsafe {
+            if QueryDosDeviceW(device.as_ptr(), mapping.as_mut_ptr(), mapping.len() as u32) == 0 {
+                return None;
+            }
+            let end = mapping.iter().position(|&x| x == 0)?;
+            if !disk_mapping(&String::from_utf16(&mapping[..end]).ok()?) {
+                return None;
+            }
+            let removable = removable(GetDriveTypeW(root.as_ptr()))?;
+            if GetVolumeNameForVolumeMountPointW(
+                root.as_ptr(),
+                guid.as_mut_ptr(),
+                guid.len() as u32,
+            ) == 0
+                || GetVolumeInformationW(
+                    guid.as_ptr(),
+                    null_mut(),
+                    0,
+                    &mut serial,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    0,
+                ) == 0
+            {
+                return None;
+            }
+            let end = guid.iter().position(|&x| x == 0)?;
+            let name = String::from_utf16(&guid[..end]).ok()?;
+            if !name.starts_with(r"\\?\Volume{") || !name.ends_with(r"}\") {
+                return None;
+            }
+            Some(Volume {
+                letter,
+                removable,
+                guid_path: name.into(),
+                serial,
+            })
+        }
+    }
+}
+
+// Even if a test invokes a real read job, discovery never sees the host's
+// devices. The tests below use only a supplied mask and simulated probes.
+#[cfg(any(not(windows), test))]
+mod media {
+    pub(super) struct Quiet;
+    impl Quiet {
+        pub(super) fn begin() -> Option<Self> {
+            Some(Self)
+        }
+    }
+    pub(super) fn mask() -> u32 {
+        0
+    }
+    pub(super) fn probe(_: u8) -> Option<super::Volume> {
+        None
+    }
+}
+
+fn drives(
+    mask: u32,
+    permitted: &dyn Fn() -> bool,
+    probe: impl Fn(u8) -> Option<Volume>,
+) -> Option<Listing> {
+    if mask == 0 {
+        return None;
+    }
+    let mut list = Listing::default();
+    for letter in b'C'..=b'Z' {
+        if mask & (1 << (letter - b'A')) == 0 {
+            continue;
+        }
+        if !permitted() {
+            return None;
+        }
+        let Some(volume) = probe(letter) else {
+            continue;
+        };
+        let (kind, icon) = if volume.removable {
+            ("Extraíble", icons::PLUG)
+        } else {
+            ("Disco local", icons::LAYERS)
+        };
+        let title = format!("{kind} ({}:)", char::from(letter));
+        list.entries
+            .push(Entry::folder(&title, icon, Source::Drive(Arc::new(volume))));
+    }
+    permitted().then_some(list)
+}
+
+#[cfg(any(test, not(windows)))]
+impl Volume {
+    fn sample(letter: u8) -> Self {
+        Self {
+            letter,
+            removable: letter == b'D',
+            guid_path: format!("fake-{letter}").into(),
+            serial: u32::from(letter),
+        }
+    }
+}
+
+#[cfg(any(test, not(windows)))]
+impl Listing {
+    pub fn sample_drives() -> Self {
+        drives(0b1100, &|| true, |letter| Some(Volume::sample(letter))).unwrap()
+    }
+}
+
 impl Location {
+    fn read_only(&self) -> bool {
+        matches!(
+            self.stack.first().map(|(e, _)| &e.source),
+            Some(Source::Drives)
+        )
+    }
+    fn is_drive_list(&self) -> bool {
+        self.read_only() && self.stack.len() == 1
+    }
+    fn drive(&self) -> Option<&Volume> {
+        match &self.stack.get(1)?.0.source {
+            Source::Drive(drive) if self.read_only() => Some(drive),
+            _ => None,
+        }
+    }
+
+    fn mounted(&self, probe: impl FnOnce(u8) -> Option<Volume>) -> Option<&Volume> {
+        let drive = self.drive()?;
+        (probe(drive.letter)? == *drive).then_some(drive)
+    }
+
+    fn current(&self) -> bool {
+        !self.read_only() || self.mounted(media::probe).is_some()
+    }
+
+    // Shell APIs and associated applications expect a DOS path. Convert only
+    // at dispatch, after the GUID, serial and kind have been checked again.
+    #[cfg(windows)]
+    fn shell_path(&self, path: PathBuf) -> Option<PathBuf> {
+        if !self.read_only() {
+            return Some(path);
+        }
+        let drive = self.mounted(media::probe)?;
+        let relative = path.strip_prefix(&drive.guid_path).ok()?;
+        Some(PathBuf::from(format!("{}:\\", char::from(drive.letter))).join(relative))
+    }
+
     fn resolve(&self) -> Option<PathBuf> {
         let (_, rest) = self.stack.split_first()?;
-        let mut path = self.root.clone()?;
+        if self.read_only() {
+            let _quiet = media::Quiet::begin()?;
+            let drive = self.mounted(media::probe)?;
+            // A GUID path does not start pointing at the next device to
+            // receive this drive letter. Never join labels to build a root.
+            return Self::descend(drive.guid_path.clone(), &rest[1..]);
+        }
+        let path = self.root.clone()?;
         #[cfg(windows)]
         {
             use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
@@ -312,6 +597,9 @@ impl Location {
         if !directory(&path) {
             return None;
         }
+        Self::descend(path, rest)
+    }
+    fn descend(mut path: PathBuf, rest: &[(Entry, usize)]) -> Option<PathBuf> {
         for (entry, _) in rest {
             if !entry.name.to_str().is_some_and(valid_name) {
                 return None;
@@ -328,7 +616,17 @@ impl Location {
         if !permitted() {
             return None;
         }
-        scan(&self.resolve()?, permitted)
+        if !self.read_only() {
+            return scan(&self.resolve()?, permitted);
+        }
+        let _quiet = media::Quiet::begin()?;
+        if self.is_drive_list() {
+            return drives(media::mask(), permitted, media::probe);
+        }
+        let listing = scan(&self.resolve()?, permitted)?;
+        // Discard a partial or stale scan if the card changed mid-read.
+        self.mounted(media::probe)?;
+        permitted().then_some(listing)
     }
 }
 
@@ -377,6 +675,7 @@ fn scan(path: &Path, permitted: &dyn Fn() -> bool) -> Option<Listing> {
         };
         list.entries.push(Entry {
             name,
+            source: Source::Ordinary,
             created: meta.created().ok(),
             modified: meta.modified().ok(),
             directory,
@@ -408,6 +707,9 @@ impl Selection {
             },
             core::w,
         };
+        let Some(_quiet) = media::Quiet::begin() else {
+            return false;
+        };
         let Some(mut path) = self.location.resolve() else {
             return false;
         };
@@ -417,6 +719,9 @@ impl Selection {
                 return false;
             }
         }
+        let Some(path) = self.location.shell_path(path) else {
+            return false;
+        };
         let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
         if !permitted() {
             return false;
@@ -439,7 +744,9 @@ impl Selection {
             if item.is_null() {
                 return false;
             }
-            let ok = permitted() && SHOpenFolderAndSelectItems(item, 0, null(), 0) >= 0;
+            let ok = self.location.current()
+                && permitted()
+                && SHOpenFolderAndSelectItems(item, 0, null(), 0) >= 0;
             ILFree(item);
             ok
         }
@@ -455,6 +762,7 @@ mod tests {
     fn entry(name: &str, directory: bool) -> Entry {
         Entry {
             name: name.into(),
+            source: Source::Ordinary,
             created: None,
             modified: None,
             directory,
@@ -468,6 +776,110 @@ mod tests {
             partial: false,
         }
     }
+    #[test]
+    fn accept_only_local_disk_mappings_and_types() {
+        assert!(disk_mapping(r"\Device\HarddiskVolume12"));
+        for mapping in [
+            r"\Device\HarddiskVolume",
+            r"\Device\HarddiskVolume3\folder",
+            r"\Device\LanmanRedirector\server\folder",
+            r"\Device\Mup\server\share",
+            r"\Device\CdRom0",
+            r"\??\C:\folder",
+        ] {
+            assert!(!disk_mapping(mapping));
+        }
+        assert_eq!(removable(2), Some(true));
+        assert_eq!(removable(3), Some(false));
+        for kind in [0, 1, 4, 5, 6, 42] {
+            assert_eq!(removable(kind), None);
+        }
+    }
+
+    #[test]
+    fn drive_discovery_skips_floppies_unassigned_letters_and_empty_slots() {
+        let checked = std::cell::RefCell::new(Vec::new());
+        let probe = |letter| {
+            checked.borrow_mut().push(letter);
+            (letter != b'E').then(|| Volume::sample(letter))
+        };
+        let mask = 0b11111 | (1 << 25);
+        assert!(drives(0, &|| true, probe).is_none());
+        assert!(drives(mask, &|| false, probe).is_none());
+        assert!(checked.borrow().is_empty());
+        let list = drives(mask, &|| true, probe).unwrap();
+        assert_eq!(&*checked.borrow(), b"CDEZ");
+        assert_eq!(
+            list.entries.iter().map(Entry::label).collect::<Vec<_>>(),
+            ["Disco local (C:)", "Extraíble (D:)", "Disco local (Z:)"]
+        );
+        assert!(!format!("{list:?}").contains("fake-"));
+        assert!(drives(mask, &|| true, |_| None).unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn opening_drives_is_explicit_and_back_restores_the_card() {
+        let mut b = Browser::default();
+        assert!(b.home() && !b.read_only());
+        assert_eq!(b.count(), 6);
+        assert!(b.drives());
+        assert!(b.is_drive_list() && b.loading && !b.on_drive());
+        assert!(!b.drives());
+        b.finish(Some(Listing::sample_drives()), None);
+        assert!(b.read_only() && !b.searchable());
+        assert!(b.item(0).is_none() && b.selection(None).is_none());
+        let last = b.scene_index(LIMIT - 1);
+        assert!(b.enter(1));
+        assert!(b.scene_index(0) > last);
+        assert!(b.on_drive() && b.read_only() && !b.is_drive_list());
+        assert_eq!(b.trail(), "Unidades / Extraíble (D:)");
+        b.finish(Some(sample()), None);
+        assert_eq!(b.subtitle(), "Solo lectura");
+        b.list.partial = true;
+        assert_eq!(b.subtitle(), "3 · parcial");
+        assert!(b.searchable() && b.enter(0));
+        assert!(b.on_drive() && b.read_only());
+        assert_eq!(b.trail(), "Unidades / Extraíble (D:) / A");
+        b.up();
+        let cursor = b.up();
+        assert!(b.is_drive_list() && !b.on_drive());
+        assert_eq!(b.finish(Some(Listing::sample_drives()), cursor), 1);
+        b.up();
+        assert!(b.home() && !b.read_only() && b.count() == 6);
+    }
+
+    #[test]
+    fn a_reused_letter_cannot_revalidate_a_saved_selection() {
+        let mut b = Browser::default();
+        b.drives();
+        b.finish(Some(Listing::sample_drives()), None);
+        assert!(b.enter(1));
+        let location = b.location;
+        let card = location.mounted(|l| Some(Volume::sample(l))).unwrap();
+        assert_eq!(card.letter, b'D');
+        assert!(location.mounted(|_| None).is_none());
+        for replacement in [
+            Volume {
+                serial: 123,
+                ..Volume::sample(b'D')
+            },
+            Volume {
+                guid_path: "other".into(),
+                ..Volume::sample(b'D')
+            },
+            Volume {
+                removable: false,
+                ..Volume::sample(b'D')
+            },
+        ] {
+            assert!(location.mounted(|_| Some(replacement)).is_none());
+        }
+        // The test build has no access to the machine's drive probes.
+        assert!(location.resolve().is_none());
+        assert!(location.read(&|| true).is_none());
+        assert!(!location.current());
+    }
+
     #[test]
     fn folder_transitions_preserve_direction_and_destination() {
         let mut b = Browser::default();

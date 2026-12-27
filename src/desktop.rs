@@ -34,6 +34,7 @@ fn is_shell_class(class: &str) -> bool {
     matches!(
         class,
         "Progman"
+            | "LegionPanel.Home.v1"
             | "WorkerW"
             | "Shell_TrayWnd"
             | "Shell_SecondaryTrayWnd"
@@ -379,6 +380,7 @@ mod tests {
     #[test]
     fn skip_taskbars_and_menus_but_keep_dialogs_and_folders() {
         assert!(is_shell_class("Shell_SecondaryTrayWnd"));
+        assert!(is_shell_class("LegionPanel.Home.v1"));
         assert!(is_shell_class("#32768"));
         assert!(!is_shell_class("#32770"));
         assert!(!is_shell_class("CabinetWClass"));

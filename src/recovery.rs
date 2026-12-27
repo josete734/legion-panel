@@ -1,21 +1,22 @@
 //! One-shot desktop rehearsal. The supervisor never owns the UI, writes a
 //! logon setting, kills another process or loops on a broken executable.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+#[cfg(any(test, windows))]
+use legion_panel::rescue::{self, Desktop, Outcome};
+#[cfg(any(test, windows))]
 use std::{io, process::Child};
 
-#[derive(Debug, PartialEq, Eq)]
-enum Desktop {
-    Ready,
-    Partial,
-    Absent,
+#[cfg(windows)]
+fn main() {
+    windows::run();
+}
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("El escritorio requiere Windows 11 x64.");
+    std::process::exit(1);
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Outcome {
-    Unchanged,
-    Restored,
-    Unverified,
-}
-
+#[cfg(any(test, windows))]
 fn supervise(
     start: impl FnOnce() -> io::Result<Child>,
     wait: impl FnOnce(&mut Child),
@@ -25,29 +26,17 @@ fn supervise(
     if let Ok(mut child) = start() {
         wait(&mut child);
     }
-    match inspect() {
-        Desktop::Ready => Outcome::Unchanged,
-        // Never start a second Explorer to fix an ambiguous state.
-        Desktop::Partial => Outcome::Unverified,
-        Desktop::Absent => {
-            if restore() && inspect() == Desktop::Ready {
-                Outcome::Restored
-            } else {
-                Outcome::Unverified
-            }
-        }
-    }
+    rescue::ensure(inspect, restore)
 }
 
 #[cfg(windows)]
-pub(super) mod windows {
+mod windows {
     use super::*;
-    use crate::platform::{CLASS, warn};
-    use legion_panel::desktop;
+    use legion_panel::rescue::windows::{
+        FAILURE, PANEL_CLASS as CLASS, inspect, interactive, permitted, responsive, restore,
+    };
     use std::{
-        ffi::OsString,
-        os::windows::{ffi::OsStringExt, io::AsRawHandle},
-        path::PathBuf,
+        os::windows::io::AsRawHandle,
         process::Command,
         ptr::{null, null_mut},
         time::{Duration, Instant},
@@ -55,56 +44,23 @@ pub(super) mod windows {
     use windows_sys::{
         Win32::{
             Foundation::{HWND, WAIT_OBJECT_0, WAIT_TIMEOUT},
-            System::{
-                RemoteDesktop::ProcessIdToSessionId, SystemInformation::GetWindowsDirectoryW,
-                Threading::WaitForSingleObject,
-            },
-            UI::{Input::KeyboardAndMouse::*, Shell::IsUserAnAdmin, WindowsAndMessaging::*},
+            System::Threading::WaitForSingleObject,
+            UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
         },
         core::w,
     };
 
     const RETURN: i32 = 649;
-
-    fn inspect() -> Desktop {
-        // Both must be in this interactive desktop. An Explorer process
-        // alone could be a folder window or belong to a different user.
+    fn warn(message: &str) {
+        let text: Vec<u16> = message.encode_utf16().chain([0]).collect();
         unsafe {
-            match (
-                !GetShellWindow().is_null(),
-                !FindWindowW(w!("Shell_TrayWnd"), null()).is_null(),
-            ) {
-                (true, true) => Desktop::Ready,
-                (false, false) => Desktop::Absent,
-                _ => Desktop::Partial,
-            }
+            MessageBoxW(
+                null_mut(),
+                text.as_ptr(),
+                w!("Legion Panel · Escritorio"),
+                MB_OK | MB_ICONWARNING,
+            );
         }
-    }
-
-    fn restore() -> bool {
-        let mut path = [0u16; 32768];
-        let count = unsafe { GetWindowsDirectoryW(path.as_mut_ptr(), path.len() as u32) } as usize;
-        if count == 0 || count >= path.len() || !desktop::allowed() {
-            return false;
-        }
-        let directory = PathBuf::from(OsString::from_wide(&path[..count]));
-        // Explorer may have recovered on its own since the previous check.
-        if inspect() == Desktop::Absent
-            && Command::new(directory.join("explorer.exe"))
-                .current_dir(directory)
-                .spawn()
-                .is_err()
-        {
-            return false;
-        }
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(10) {
-            if inspect() == Desktop::Ready {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        false
     }
 
     fn panel(pid: u32) -> Option<HWND> {
@@ -117,38 +73,50 @@ pub(super) mod windows {
     }
 
     pub(super) fn wait(child: &mut Child) -> bool {
+        monitor(child, Duration::from_secs(3), Duration::from_secs(15))
+    }
+
+    fn monitor(child: &mut Child, interval: Duration, timeout: Duration) -> bool {
         let handle = child.as_raw_handle();
-        let mut responsive = Instant::now();
+        let mut responsive_at = Instant::now();
         // The child's process handle remains open until this loop exits.
         // No COM or shared UI thread is required by the escape shortcut.
         unsafe {
+            let mut next = Instant::now() + interval;
             loop {
-                match MsgWaitForMultipleObjects(1, &handle, 0, 3000, QS_ALLINPUT) {
+                // Check the deadline even with a continuously busy queue.
+                let now = Instant::now();
+                if now >= next {
+                    if panel(child.id()).is_some_and(|hwnd| responsive(hwnd as isize)) {
+                        responsive_at = Instant::now();
+                    } else if responsive_at.elapsed() >= timeout {
+                        break;
+                    }
+                    next = Instant::now() + interval;
+                }
+                let remaining = next
+                    .saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .max(1) as u32;
+                match MsgWaitForMultipleObjectsEx(
+                    1,
+                    &handle,
+                    remaining,
+                    QS_ALLINPUT,
+                    MWMO_INPUTAVAILABLE,
+                ) {
                     WAIT_OBJECT_0 => {
                         let _ = child.wait();
                         return true;
                     }
-                    WAIT_TIMEOUT => {
-                        if let Some(hwnd) = panel(child.id())
-                            && SendMessageTimeoutW(
-                                hwnd,
-                                WM_NULL,
-                                0,
-                                0,
-                                SMTO_ABORTIFHUNG | SMTO_BLOCK,
-                                500,
-                                null_mut(),
-                            ) != 0
-                        {
-                            responsive = Instant::now();
-                        } else if responsive.elapsed() >= Duration::from_secs(15) {
-                            break;
-                        }
-                    }
+                    WAIT_TIMEOUT => continue,
                     result if result == WAIT_OBJECT_0 + 1 => {
                         let mut msg = MSG::default();
                         let mut stop = false;
-                        while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        for _ in 0..64 {
+                            if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) == 0 {
+                                break;
+                            }
                             if msg.message == WM_QUIT
                                 || msg.message == WM_HOTKEY && msg.wParam == RETURN as usize
                             {
@@ -186,15 +154,21 @@ pub(super) mod windows {
     }
 
     pub fn run() {
-        let mut session = 0;
-        if unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } == 0
-            || session == 0
-            || !desktop::allowed()
-        {
+        if !interactive() || !legion_panel::desktop::allowed() {
             return;
         }
-        if unsafe { IsUserAnAdmin() } != 0 {
-            return warn("Abre el ensayo sin permisos de administrador.");
+        if !permitted() {
+            return warn("Abre el escritorio sin permisos de administrador.");
+        }
+        if let Some(mode) = std::env::args_os().nth(1) {
+            if mode == "--recuperar" && rescue::ensure(inspect, restore) == Outcome::Unverified {
+                warn(FAILURE);
+            }
+            return;
+        }
+        // A second launch must never supervise an unrelated instance.
+        if unsafe { !FindWindowW(CLASS, null()).is_null() } {
+            return warn("Cierra el panel abierto antes de iniciar el escritorio.");
         }
         let registered = unsafe {
             RegisterHotKey(
@@ -204,17 +178,18 @@ pub(super) mod windows {
                 VK_F11 as u32,
             ) != 0
         };
-        let mut finished = false;
+        let mut finished = None;
         let result = supervise(
             || {
-                if !registered || !desktop::allowed() {
+                if !registered || !permitted() {
                     return Err(io::ErrorKind::PermissionDenied.into());
                 }
-                Command::new(std::env::current_exe()?)
+                Command::new(std::env::current_exe()?.with_file_name("legion-panel.exe"))
                     .arg("--panel-escritorio")
+                    .arg(std::process::id().to_string())
                     .spawn()
             },
-            |child| finished = wait(child),
+            |child| finished = Some(wait(child)),
             inspect,
             restore,
         );
@@ -223,16 +198,16 @@ pub(super) mod windows {
                 UnregisterHotKey(null_mut(), RETURN);
             }
         }
-        if !desktop::allowed() {
+        if !permitted() {
             return;
         }
         if result == Outcome::Unverified {
-            warn(
-                "No se pudo confirmar el escritorio de Windows. Usa Ctrl + Alt + Supr y abre el Administrador de tareas.",
-            );
+            warn(FAILURE);
         } else if !registered {
             warn("Ctrl + Mayús + F11 ya está ocupado. No se inició el ensayo.");
-        } else if !finished {
+        } else if finished.is_none() {
+            warn("No se pudo abrir legion-panel.exe. Comprueba los archivos del paquete.");
+        } else if finished == Some(false) {
             warn(
                 "No se pudo confirmar la salida del ensayo. Comprueba Legion Panel en el Administrador de tareas.",
             );
@@ -246,10 +221,12 @@ pub(super) mod windows {
             LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId,
         };
 
+        const TEST: &str = "LEGION_PANEL_TEST_WINDOW";
+        static FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
         #[test]
-        fn emergency_message_closes_only_our_hidden_child() {
-            const TEST: &str = "LEGION_PANEL_TEST_WINDOW";
-            if std::env::var_os(TEST).is_some() {
+        fn hidden_panel_fixture() {
+            if let Some(scenario) = std::env::var_os(TEST) {
                 // This copy owns a hidden test window. No desktop capture,
                 // hotkey registration, appbar, or Explorer process is used.
                 unsafe {
@@ -277,6 +254,9 @@ pub(super) mod windows {
                     );
                     assert!(!hwnd.is_null());
                     let start = Instant::now();
+                    if scenario == "hung" {
+                        std::thread::sleep(Duration::from_millis(1350));
+                    }
                     loop {
                         assert!(start.elapsed() < Duration::from_secs(8));
                         assert_eq!(IsWindowVisible(hwnd), 0);
@@ -290,12 +270,12 @@ pub(super) mod windows {
                     }
                 }
             }
-            let mut child = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "recovery::windows::tests::emergency_message_closes_only_our_hidden_child",
-                ])
-                .env(TEST, "1")
+        }
+
+        fn fixture(scenario: &str) -> Child {
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "windows::tests::hidden_panel_fixture"])
+                .env(TEST, scenario)
                 .stdout(std::process::Stdio::null())
                 .spawn()
                 .unwrap();
@@ -305,6 +285,54 @@ pub(super) mod windows {
                 std::thread::sleep(Duration::from_millis(20));
             }
             assert!(panel(std::process::id()).is_none());
+            child
+        }
+
+        #[test]
+        fn hung_hidden_child_gets_a_close_request_without_a_shortcut() {
+            let _guard = FIXTURE.lock().unwrap();
+            let mut child = fixture("hung");
+            let start = Instant::now();
+            assert!(monitor(
+                &mut child,
+                Duration::from_millis(40),
+                Duration::from_millis(180)
+            ));
+            assert!(child.wait().unwrap().success());
+            assert!(start.elapsed() < Duration::from_secs(5));
+        }
+
+        #[test]
+        fn missing_panel_starts_and_checks_a_live_recovery_fixture() {
+            let _guard = FIXTURE.lock().unwrap();
+            let mut fallback = None;
+            let pid = std::cell::Cell::new(0);
+            let result = supervise(
+                || Command::new(std::env::current_exe()?.join("missing-panel.exe")).spawn(),
+                |_| panic!("unexpected child"),
+                || match panel(pid.get()) {
+                    Some(h) if responsive(h as isize) => Desktop::Ready,
+                    Some(_) => Desktop::Partial,
+                    None => Desktop::Absent,
+                },
+                || {
+                    let child = fixture("live");
+                    pid.set(child.id());
+                    fallback = Some(child);
+                    true
+                },
+            );
+            let mut child = fallback.unwrap();
+            let hwnd = panel(child.id()).unwrap();
+            assert_ne!(unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) }, 0);
+            assert!(child.wait().unwrap().success());
+            assert_eq!(result, Outcome::Restored);
+        }
+
+        #[test]
+        fn emergency_message_closes_only_our_hidden_child() {
+            let _guard = FIXTURE.lock().unwrap();
+            let mut child = fixture("live");
             unsafe {
                 PeekMessageW(&mut MSG::default(), null_mut(), 0, 0, PM_NOREMOVE);
                 assert_ne!(

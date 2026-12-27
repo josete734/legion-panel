@@ -13,6 +13,7 @@ use crate::{
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Shortcut {
+    Home,
     Open(Page),
     Favorite(usize),
     Fold,
@@ -22,6 +23,7 @@ impl Shortcut {
     /// Keep a stable, spoken name for each action, including icon-only pins.
     pub fn label(self, pin: Option<&str>, folded: bool) -> String {
         match self {
+            Self::Home => "Mostrar escritorio".into(),
             Self::Open(page) => page.title().into(),
             Self::Favorite(_) => pin.unwrap_or("Favorito").into(),
             Self::Fold if folded => "Desplegar barra".into(),
@@ -125,9 +127,20 @@ pub fn reserved_height(width: i32, height: i32) -> i32 {
 
 impl Status {
     pub fn draw(self, pressed: Option<Shortcut>, pins: &[(usize, std::rc::Rc<Image>)]) -> Strip {
+        self.draw_with_home(pressed, pins, false)
+    }
+
+    pub fn draw_with_home(
+        self,
+        pressed: Option<Shortcut>,
+        pins: &[(usize, std::rc::Rc<Image>)],
+        home: bool,
+    ) -> Strip {
         use Shortcut::*;
         let p = self.palette;
-        let unit = unit(self.width, self.height);
+        let unit = unit(self.width, self.height)
+            .min(self.width / if home { 10 } else { 9 })
+            .max(1);
         let u = unit as f32;
         let gap = (0.12 * u).round() as i32;
         let h = (0.9 * u).round() as i32;
@@ -171,6 +184,14 @@ impl Status {
             for (slot, _) in pins.iter().take(3).rev() {
                 buttons.insert(2, (Favorite(*slot), icons::STAR, p.text, ""));
             }
+        }
+        if home && !self.folded {
+            let title = if self.width >= unit * 18 {
+                "Inicio"
+            } else {
+                ""
+            };
+            buttons.insert(0, (Home, icons::MONITOR, blue, title));
         }
         // Never move the controls under a finger as the battery or clock changes.
         let width = |action: Shortcut, text: &str| {
@@ -299,6 +320,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn desktop_shortcut_does_not_push_the_clock_off_screen() {
+        let pins = [1, 2, 3].map(|i| (i, std::rc::Rc::new(Image::new(8, 8, 0xff20_76f0))));
+        for (width, height) in
+            crate::layout::SCREENS
+                .into_iter()
+                .chain([(320, 900), (600, 1440), (1366, 768)])
+        {
+            let status = Status {
+                width,
+                height,
+                clock: Clock::default(),
+                palette: DARK,
+                folded: false,
+                battery: Some((100, true)),
+            };
+            let full = status.draw_with_home(None, &pins, true);
+            assert!(
+                full.image.w as i32 <= width,
+                "{width} {height} vs {}",
+                full.image.w
+            );
+            assert!(full.image.h as i32 <= reserved_height(width, height));
+            let (r, action) = full.targets[0];
+            assert_eq!(action, Shortcut::Home);
+            assert_eq!(full.hit(r.w / 2, r.h / 2), Some(Shortcut::Home));
+            let mini = Status {
+                folded: true,
+                ..status
+            }
+            .draw_with_home(None, &pins, true);
+            assert_eq!(full.folding(&mini, 1.), full.image);
+        }
+    }
     #[test]
     fn spoken_labels_distinguish_clock_actions_and_use_the_correct_pin() {
         assert_eq!(Shortcut::Fold.label(None, false), "Plegar barra");

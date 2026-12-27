@@ -28,6 +28,7 @@ mod mac {
     use legion_panel::{
         canvas::{Canvas, Image, Shape},
         desktop::Window,
+        home,
         input::{Action, Sample},
         launch::{self, FavoriteEditor},
         layout::Rect,
@@ -88,64 +89,6 @@ mod mac {
     const SIZE: (i32, i32) = (1920, 1200);
     const FPS: u32 = 60;
 
-    fn dusk() -> Image {
-        use legion_panel::canvas::{Face, mix};
-        let (w, h) = SIZE;
-        let mut wall = Image::new(w, h, 0);
-        let blend = |from, to, t: f32| mix(from, to, (256. * t.clamp(0., 1.)) as u32);
-        for x in 0..w {
-            let u = x as f32 / w as f32;
-            let ridges = [
-                (
-                    0.50 + 0.045 * (u * 11.).sin() + 0.025 * (u * 24.).sin(),
-                    0xff7476ac,
-                    0xff495687,
-                ),
-                (
-                    0.55 + 0.062 * (u * 9. + 1.).cos() + 0.017 * (u * 23.).cos(),
-                    0xff485c90,
-                    0xff314477,
-                ),
-                (
-                    0.64 - 0.083 * (u * 7.).cos() - 0.032 * (u * 14.).sin(),
-                    0xff2a4370,
-                    0xff162957,
-                ),
-                (
-                    0.75 + 0.06 * (u * 8. - 1.).sin() + 0.037 * (u * 13.).sin(),
-                    0xff172c51,
-                    0xff0a1532,
-                ),
-            ];
-            for y in 0..h {
-                let v = y as f32 / h as f32;
-                let d = ((u - 0.795) * 1.6).hypot(v - 0.31);
-                let sky = blend(0xff172b5a, 0xff8e96d5, v * 2.35);
-                let sunset = blend(sky, 0xffffba9b, (v - 0.31) * 5.5);
-                let halo = blend(sunset, 0xffffcca3, 0.77 * (-d * 6.).exp());
-                let mut color = blend(halo, 0xffffedcb, (0.060 - d) * h as f32);
-                for (ridge, top, bottom) in ridges {
-                    let t = v - ridge;
-                    if t > 0. {
-                        color = blend(color, blend(top, bottom, t * 3.5), t * h as f32);
-                    }
-                }
-                wall.px[(y * w + x) as usize] = color;
-            }
-        }
-        let mut c = wall.canvas();
-        c.text(Face::Display, 50., 96., 102., 0xffffffff, "Legion Panel");
-        c.text(
-            Face::Medium,
-            25.,
-            98.,
-            160.,
-            0xffd9e8ff,
-            concat!("Demostración  ·  ", env!("CARGO_PKG_VERSION")),
-        );
-        wall
-    }
-
     fn demo_state() -> State {
         use legion_panel::icons;
         let apps = [
@@ -198,6 +141,7 @@ mod mac {
             .collect();
         State {
             windows,
+            rehearsal: true,
             looks,
             icons,
             favorites: (0..apps.len()).collect(),
@@ -209,7 +153,7 @@ mod mac {
             online: true,
             pad: Pad::Ready,
             clock: Clock {
-                hour: 18,
+                hour: 7,
                 minute: 42,
                 weekday: 6,
                 day: 26,
@@ -225,7 +169,7 @@ mod mac {
     }
 
     fn demo_bar(out: &mut std::process::Child, wall: &Image, s: &State, fold: bool) {
-        use legion_panel::dock::{Shortcut, Status};
+        use legion_panel::dock::Status;
         let (width, height) = SIZE;
         let pins: Vec<_> = s
             .icons
@@ -242,15 +186,14 @@ mod mac {
             palette: ui::DARK,
             folded: false,
         };
-        let full = status.draw(None, &pins);
+        let full = status.draw_with_home(None, &pins, true);
         let compact = Status {
             folded: true,
             ..status
         }
-        .draw(None, &pins);
-        let pressed = status.draw(Some(Shortcut::Open(Page::Windows)), &pins);
-        let mut show = |bar: &Image, count| {
-            let mut img = wall.clone();
+        .draw_with_home(None, &pins, true);
+        let mut show = |background: &Image, bar: &Image, count| {
+            let mut img = background.clone();
             let (w, h) = (bar.w as i32, bar.h as i32);
             img.canvas().image(
                 bar,
@@ -260,21 +203,38 @@ mod mac {
                 send(out, &img)
             }
         };
-        show(if fold { &full.image } else { &compact.image }, 36);
+        show(
+            wall,
+            if fold { &full.image } else { &compact.image },
+            if fold { 36 } else { 84 },
+        );
         // Same curve and durations as the desktop strip in platform/dock.rs.
         let duration = if fold { 0.145 } else { 0.185 };
         for n in 0..(duration * FPS as f32).ceil() as usize {
             let remaining = (1. - n as f32 / (duration * FPS as f32)).powi(3);
             show(
+                wall,
                 &full.folding(&compact, if fold { remaining } else { 1. - remaining }),
                 1,
             );
         }
         if fold {
-            show(&compact.image, 42);
+            show(wall, &compact.image, 42);
         } else {
-            show(&full.image, 64);
-            show(&pressed.image, 6);
+            show(wall, &full.image, 50);
+            for focus in [0, 1] {
+                let mut active = home::draw(width, height, s.clock, None, Some(focus));
+                let rect = active.targets[focus].0;
+                for frame in 0..25 {
+                    let elapsed = frame * 1000 / u64::from(FPS);
+                    home::animate_icon(&mut active.image.canvas(), rect, focus, elapsed);
+                    if elapsed >= home::ICON_MS {
+                        show(&active.image, &full.image, 25 - frame);
+                        break;
+                    }
+                    show(&active.image, &full.image, 1);
+                }
+            }
         }
     }
 
@@ -309,7 +269,23 @@ mod mac {
             ],
         );
         let mut s = demo_state();
-        let wall = dusk();
+        let high = Palette::system(0xff00_0000, 0xffff_ffff, 0xffff_e434, 0xff00_0000);
+        for (name, (w, h), palette, focus) in [
+            ("home-portrait", (800, 1280), None, Some(2)),
+            ("home-contrast", (1280, 800), Some(high), Some(4)),
+            ("home", SIZE, None, None),
+        ] {
+            let frame = home::draw(w, h, s.clock, palette, focus);
+            let mut png = ffmpeg(
+                (w, h),
+                1,
+                &to.join(format!("{name}.png")),
+                &["-frames:v", "1", "-update", "1"],
+            );
+            send(&mut png, &frame.image);
+            assert!(png.wait().unwrap().success());
+        }
+        let wall = home::draw(SIZE.0, SIZE.1, s.clock, None, None).image;
         demo_bar(&mut out, &wall, &s, false);
         let desk = Desk::new(wall.clone(), SIZE.1);
         let mut screen = wall.clone();
@@ -364,9 +340,15 @@ mod mac {
         s.nav.select(s.favorites.len() + 1);
         hold(&s, 33, Some(ui::CARD + s.nav.selected()));
         s.nav.push(Page::Files);
-        hold(&s, 50, None);
+        hold(&s, 72, Some(ui::EXTRA));
+        assert!(s.files.drives());
+        s.files.finish(Some(Listing::sample_drives()), None);
+        hold(&s, 56, None);
         s.nav.select(1);
-        hold(&s, 33, Some(ui::CARD + 1));
+        hold(&s, 48, Some(ui::HEADER_BACK));
+        s.files.up();
+        s.nav.select(1);
+        hold(&s, 48, Some(ui::CARD + 1));
 
         // Reuse the built-in folder names as a mock directory snapshot.
         let mut entries = [3, 5, 4].map(|i| s.files.list.entries[i].clone());
@@ -423,15 +405,7 @@ mod mac {
         s.nav.push(Page::Options);
         hold(&s, 45, None);
         s.nav.select(4);
-        hold(&s, 76, Some(ui::HEADER_BACK));
-        s.nav.back();
-        s.nav.select(8);
-        hold(&s, 57, Some(ui::CARD + 8));
-        s.work.request = Some(Request::Rehearse);
-        s.nav.push(Page::Confirm);
-        hold(&s, 123, Some(ui::CARD));
-        s.nav.back();
-        hold(&s, 24, None);
+        hold(&s, 76, None);
         demo_bar(&mut out, &wall, &s, true);
         drop(out.stdin.take());
         assert!(out.wait().unwrap().success());

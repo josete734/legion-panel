@@ -34,7 +34,7 @@ def licenses() -> bytes:
     return "\n\n".join(notes).encode()
 
 
-def executable(exe: Path, version: str, *, practice: bool = False) -> bytes:
+def executable(exe: Path, version: str) -> bytes:
     binary = exe.read_bytes()
     if len(binary) < 64:
         raise SystemExit("Truncated executable")
@@ -45,23 +45,27 @@ def executable(exe: Path, version: str, *, practice: bool = False) -> bytes:
             or b'level="asInvoker"' not in binary or b"PerMonitorV2" not in binary):
         raise SystemExit("Expected a Windows x64 GUI binary with a per-user DPI-aware manifest")
     manifest = (ROOT / "resources/panel.manifest").read_bytes()
-    if practice:
-        manifest = manifest.replace(b"LegionPanel", b"LegionPractice").replace(
-            b"Legion Panel", b"Legion Panel - Practicar"
-        )
-    identity = "practicar.exe" if practice else "legion-panel.exe"
+    identity = exe.name
+    variants = {"practicar.exe": (b"LegionPractice", b"Practicar"),
+                "escritorio.exe": (b"LegionDesktop", b"Escritorio")}
+    if identity in variants:
+        product, suffix = variants[identity]
+        manifest = manifest.replace(b"LegionPanel", product).replace(b"Legion Panel", b"Legion Panel - " + suffix)
     if (manifest not in binary or f'version="{version}.0"'.encode() not in manifest
             or (version + "\0").encode("utf-16le") not in binary
             or (identity + "\0").encode("utf-16le") not in binary):
         raise SystemExit(f"Unexpected version or application identity in {exe.name}")
-    # Both programs read the controller. Only the live panel may import the
-    # shell launcher and the global shortcut API. Inspect the final linked PE.
+    # The supervisor must still work when the panel is missing. It has no
+    # controller input, file operations or desktop rendering code of its own.
     imports = {line.split()[-1] for line in output("llvm-objdump", "-p", str(exe)).splitlines()
                if line.strip()}
-    live_apis = {"ShellExecuteW", "RegisterHotKey", "SHOpenFolderAndSelectItems", "UpdateLayeredWindow",
-                 "SHAppBarMessage", "GetShellWindow", "CopyFileExW"}
-    if ("XInputGetState" not in imports or (practice and live_apis & imports)
-            or (not practice and not live_apis <= imports)):
+    live_apis = {"ShellExecuteW", "SHOpenFolderAndSelectItems", "UpdateLayeredWindow",
+                 "SHAppBarMessage", "CopyFileExW"}
+    input_apis = {"XInputGetState"}
+    rescue_apis = {"RegisterHotKey", "GetShellWindow"}
+    required = {"practicar.exe": input_apis, "escritorio.exe": rescue_apis,
+                "legion-panel.exe": live_apis | input_apis | rescue_apis}
+    if imports & required["legion-panel.exe"] != required[identity]:
         raise SystemExit(f"Unexpected Windows imports in {exe.name}")
     return binary
 
@@ -73,7 +77,8 @@ def package(exe: Path) -> None:
         raise SystemExit("Package version differs from the guide")
     files = {
         "legion-panel.exe": executable(exe, version),
-        "Practicar.exe": executable(exe.with_name("practicar.exe"), version, practice=True),
+        "Practicar.exe": executable(exe.with_name("practicar.exe"), version),
+        "Escritorio.exe": executable(exe.with_name("escritorio.exe"), version),
         "LEEME.txt": guide,
         "licenses/dependencies.txt": licenses(),
     }

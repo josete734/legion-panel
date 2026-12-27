@@ -117,6 +117,8 @@ pub(super) struct Shell {
     s: State,
     guard: Guard,
     origin: Option<Window>,
+    from_home: bool,
+    pub return_home: bool,
     verify: Option<Window>,
     input: Input,
     slot: Option<usize>,
@@ -183,6 +185,8 @@ impl Shell {
             },
             guard: Guard::default(),
             origin: None,
+            from_home: false,
+            return_home: false,
             verify: None,
             input: Input::default(),
             slot: None,
@@ -397,6 +401,21 @@ impl Shell {
             .filter_map(|&i| self.s.icons.get(i)?.clone().map(|icon| (i, icon)))
             .collect()
     }
+
+    // At rehearsal startup the desktop is already usable while Windows is
+    // still returning the installed apps and their icons. Drain only ready
+    // replies. The dock defers this during a gesture so targets stay put.
+    pub fn refresh_pins(&mut self) -> bool {
+        if self.visible || !self.s.rehearsal {
+            return false;
+        }
+        let changed = self.take_apps();
+        if self.icons.poll() || changed {
+            self.dress();
+            return true;
+        }
+        false
+    }
     pub fn shortcut(&mut self, action: legion_panel::dock::Shortcut) {
         use legion_panel::dock::Shortcut;
         match action {
@@ -456,12 +475,29 @@ impl Shell {
                     self.render();
                 }
             }
-            Shortcut::Fold => (),
+            Shortcut::Fold | Shortcut::Home => (),
         }
     }
 
     pub fn dock_enabled(&self) -> bool {
         self.s.prefs.dock
+    }
+    pub fn pad_enabled(&self) -> bool {
+        !self.s.prefs.no_pad
+    }
+    pub fn rehearsing(&self) -> bool {
+        self.s.rehearsal
+    }
+    pub fn show_home(&mut self, home: &mut super::home::Home) {
+        if !self.permitted() || self.s.work.busy {
+            return;
+        }
+        if self.visible {
+            self.hide();
+        }
+        if !self.exit && super::available_session() {
+            home.summon();
+        }
     }
     pub fn dock_reserved(&self) -> bool {
         self.s.prefs.reserved
@@ -486,11 +522,12 @@ impl Shell {
         self.s.rehearsal = true;
         self.s.prefs.dock = true;
         self.s.prefs.reserved = unsafe { !GetShellWindow().is_null() };
-        self.open_at(Some(Page::Apps));
-        if self.active() {
-            self.tell("Ensayo de escritorio · Ctrl + Mayús + F11 para salir");
-            self.render();
-        }
+        // The desktop is the first page. Populate the dock without opening
+        // an overlay, taking a screenshot or stealing its input focus.
+        self.dress();
+        self.icons.settle(Duration::from_millis(40));
+        self.dress();
+        self.apps = icons::applications();
     }
     pub fn open_at(&mut self, page: Option<Page>) {
         if self.active() || !self.permitted() {
@@ -504,6 +541,13 @@ impl Shell {
         }
         self.session = SESSION.id();
         let source = unsafe { GetForegroundWindow() };
+        self.from_home = self.s.rehearsal
+            && !source.is_null()
+            && unsafe {
+                let mut pid = 0;
+                GetWindowThreadProcessId(source, &mut pid);
+                pid == std::process::id()
+            };
         self.origin = desktop::foreground();
         if now().saturating_sub(self.closed) > RECENT {
             self.s.song = None;
@@ -631,6 +675,7 @@ impl Shell {
         (self.news, self.leaving) = (false, false);
         (self.light_read, self.out) = (false, false);
         self.origin = None;
+        self.from_home = false;
         self.guard = Guard::default();
         let s = &mut self.s;
         s.game = None;
@@ -686,6 +731,11 @@ impl Shell {
     }
     pub fn back_to_origin(&mut self) {
         if !self.active() || !self.permitted() {
+            return;
+        }
+        if self.from_home {
+            self.hide();
+            self.return_home = true;
             return;
         }
         if let Some(w) = self.origin.clone().filter(desktop::valid) {
@@ -1171,6 +1221,16 @@ impl Shell {
         let Some(app) = self.s.catalog.get(index) else {
             return;
         };
+        if self.s.rehearsal
+            && let Some(root) = app.file_root()
+        {
+            self.typing(false);
+            self.files();
+            if self.s.files.enter(root) {
+                self.read_folder(None);
+            }
+            return;
+        }
         if app.game && !ready {
             self.s.game = Some(Game::App(index));
             self.s.nav.push(Page::Game);
@@ -1424,8 +1484,24 @@ impl Shell {
             Page::Library if self.s.typing => self.typing(false),
             Page::Library if !self.s.filtered.is_empty() => self.begin_edit(),
             Page::Apps => self.library(),
+            Page::Files if self.s.files.home() => {
+                if self.s.files.drives() {
+                    self.read_folder(None);
+                }
+            }
+            Page::Files if self.s.files.is_drive_list() => self.reload(),
             Page::Files if !self.s.files.query.is_empty() => self.filter_files(""),
             Page::Files if self.s.typing => self.typing(false),
+            Page::Files
+                if self.s.files.on_drive()
+                    && self
+                        .s
+                        .files
+                        .at(self.s.nav.selected())
+                        .is_some_and(|e| e.directory) =>
+            {
+                self.file_menu(None)
+            }
             Page::Files if !self.s.files.failed => self.file_menu(
                 self.s
                     .files
@@ -1621,6 +1697,8 @@ impl Shell {
             }
             if id == EXTRA
                 && self.s.nav.page() == Page::Files
+                && !self.s.files.home()
+                && !self.s.files.is_drive_list()
                 && !self.s.typing
                 && self.s.files.query.is_empty()
             {

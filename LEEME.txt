@@ -1,10 +1,10 @@
-LEGION PANEL 0.5.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
+LEGION PANEL 0.6.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
 
 ANTES DE EMPEZAR
 
 Cierra Cometa, incluso si está en modo demo. Comprueba el ZIP según
 «Entrega y retirada» y extráelo en una carpeta local nueva. Si falta un
-archivo o falla la verificación, no continúes. Ninguno de los dos
+archivo o falla la verificación, no continúes. Ninguno de los tres
 programas está firmado. No requieren administrador ni instalación.
 Si Windows bloquea un archivo, revisa su procedencia y la suma del ZIP.
 Mantén activas las protecciones de Windows.
@@ -46,17 +46,24 @@ Mantén activas las protecciones de Windows.
 PROBAR EL ESCRITORIO
 
 En Ajustes toca «Probar escritorio». Lee el aviso y elige «Probar».
-El panel vuelve a abrirse en Favoritos con su barra activa. Puedes usar
-las aplicaciones y los archivos de verdad. Solo las preferencias de
+También puedes abrir Escritorio.exe con el panel cerrado. Aparecen el
+reloj, Favoritos, Ventanas, Archivos, Ajustes y «Salir del ensayo».
+Las aplicaciones y los archivos son reales. Solo las preferencias de
 aspecto y mando son temporales. Los cambios en archivos y favoritos
 se conservan. Explorer y el inicio de sesión siguen como estaban.
 
-• Sal con Ajustes → Salir del panel o Ctrl + Mayús + F11. Este segundo
+• Toca Inicio en la barra o usa Ctrl + Mayús + F9 si está disponible.
+  Muévete con la cruceta, Tab o las flechas. A o Intro abre la selección.
+  Desde el escritorio, B o Esc vuelve a dejar las otras ventanas delante.
+  Ctrl + Mayús + F10 abre y oculta el panel.
+• Sal con «Salir del ensayo», Ajustes → Salir del panel o Ctrl + Mayús + F11. Este
   atajo pertenece a un proceso independiente que solo dura el ensayo.
   Si el atajo ya está ocupado, el ensayo no empieza.
 • Si el panel deja de responder, el supervisor le pide que cierre.
   Si no encuentra ni el escritorio ni la barra de Windows, intenta abrir
-  Explorer una vez. No garantiza recuperar una sesión sin Explorer.
+  Explorer una vez. Si el supervisor termina, el panel también verifica
+  el escritorio al salir. Puedes pedir la comprobación por separado con
+  Escritorio.exe --recuperar. No cambia el inicio de sesión.
 • No configures el panel como único escritorio de la cuenta. Aún falta
   comprobar el rescate tras iniciar sesión en un entorno aislado.
 
@@ -88,6 +95,12 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
 «Archivos». El acceso «Explorador» abre directamente el de Windows.
 
 • Elige Descargas, Documentos, Escritorio, Imágenes, Vídeos o Música.
+• En esa misma pantalla toca «Unidades y tarjetas SD» o pulsa X o F2.
+  El panel consulta las unidades locales cuando lo pides. Desde esa
+  vista puedes navegar, abrir archivos compatibles y copiar archivos a
+  una de las seis carpetas anteriores. El panel no permite pegar, mover,
+  crear ni renombrar dentro de esa vista. Otra aplicación que abra un
+  documento sí podría modificarlo. X o F2 actualiza la lista de unidades.
 • A entra en una carpeta o muestra las acciones de un archivo. X o los
   tres puntos abren las acciones del elemento. El botón de ajustes de la
   cabecera muestra las de la carpeta actual, incluso si está vacía.
@@ -205,7 +218,7 @@ si tu política de ejecución lo permite, puedes usar
     .\scripts\create-shortcut.ps1 -Add
     .\scripts\create-shortcut.ps1 -Remove
 
-El primero exige las ocho entradas en SHA256SUMS.txt y comprueba los
+El primero exige las nueve entradas en SHA256SUMS.txt y comprueba los
 archivos. También muestra datos locales del equipo. No autentica al autor.
 Si tu equipo no permite scripts, puedes usar Get-FileHash con el ZIP
 original y cotejarlo con el archivo .zip.sha256 externo antes de extraerlo.
@@ -215,7 +228,7 @@ retira la carpeta extraída. Los favoritos y las preferencias están en
 %LOCALAPPDATA%\LegionPanel.
 
 Compilado desde macOS para el procesador de la Legion Go (x86-64-v3).
-La 0.5.0 está pendiente de prueba interactiva en la Legion, incluidos
+La 0.6.0 está pendiente de prueba interactiva en la Legion, incluidos
 mandos, tacto y recuperación del escritorio.
 Guía del modelo 8APU1 de Lenovo
 https://download.lenovo.com/pccbbs/pubs/legion_go_8apu1/user_guide/es/index.html

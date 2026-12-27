@@ -7,18 +7,23 @@ fn main() {
         return;
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    for name in ["legion-panel", "practicar"] {
+    for name in ["legion-panel", "practicar", "escritorio"] {
         let dir = out.join(name);
         fs::create_dir_all(&dir).unwrap();
         let mut rc = fs::read_to_string("resources/panel.rc").unwrap();
         let mut manifest = fs::read_to_string("resources/panel.manifest").unwrap();
-        if name == "practicar" {
+        if name != "legion-panel" {
+            let (identity, description) = match name {
+                "practicar" => ("LegionPractice", "Legion Panel - Practicar"),
+                "escritorio" => ("LegionDesktop", "Legion Panel - Escritorio"),
+                _ => unreachable!(),
+            };
             rc = rc
-                .replace("legion-panel", "practicar")
-                .replace("Legion Panel", "Legion Panel - Practicar");
+                .replace("legion-panel", name)
+                .replace("Legion Panel", description);
             manifest = manifest
-                .replace("LegionPanel", "LegionPractice")
-                .replace("Legion Panel", "Legion Panel - Practicar");
+                .replace("LegionPanel", identity)
+                .replace("Legion Panel", description);
         }
         fs::write(dir.join("panel.rc"), rc).unwrap();
         fs::write(dir.join("panel.manifest"), manifest).unwrap();

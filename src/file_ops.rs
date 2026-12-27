@@ -22,7 +22,7 @@ pub enum Operation {
 
 impl Browser {
     pub fn item(&self, i: usize) -> Option<Item> {
-        if self.home() || self.loading || self.failed {
+        if self.home() || self.is_drive_list() || self.loading || self.failed {
             return None;
         }
         Some(Item {
@@ -121,7 +121,13 @@ impl Item {
         if !self.can_open() || !permitted() {
             return false;
         }
+        let Some(_quiet) = super::media::Quiet::begin() else {
+            return false;
+        };
         let Ok((_parent, path, _file)) = self.locked(false) else {
+            return false;
+        };
+        let Some(path) = self.parent.shell_path(path) else {
             return false;
         };
         let wide = os::wide(&path);
@@ -144,6 +150,9 @@ impl Item {
     }
 
     fn locked(&self, moving: bool) -> Result<(FolderGuard, PathBuf, fs::File), &'static str> {
+        if moving && self.parent.read_only() {
+            return Err(READ_ONLY);
+        }
         let parent = self.parent.locked()?;
         let name = self
             .entry
@@ -170,6 +179,7 @@ const INVALID: &str = "Elige un nombre válido sin rutas ni caracteres reservado
 const STALE: &str = "El elemento cambió. Vuelve a abrir la carpeta.";
 const CONFLICT: &str = "Ya existe ese nombre. No se reemplazó nada.";
 const CANCELLED: &str = "Operación cancelada.";
+const READ_ONLY: &str = "Unidad de solo lectura. Elige una de las seis carpetas de inicio.";
 const VOLUME: &str = "Solo puedes mover dentro de la misma unidad.";
 
 fn error(e: io::Error) -> &'static str {
@@ -216,6 +226,11 @@ impl Location {
         if !permitted() {
             return Err(CANCELLED);
         }
+        if self.read_only()
+            || matches!(&op, Operation::Move(item) | Operation::Rename(item, _) if item.parent.read_only())
+        {
+            return Err(READ_ONLY);
+        }
         let dest = self.locked()?;
         let name = match &op {
             Operation::CreateFolder(s) | Operation::Rename(_, s) => s.clone(),
@@ -248,11 +263,13 @@ impl Location {
                 if item.is_dir() {
                     return Err("Solo puedes copiar archivos.");
                 }
+                let _quiet = super::media::Quiet::begin().ok_or(STALE)?;
                 let (_parent, source, _file) = item.locked(false)?;
-                if !permitted() {
+                let still_here = || permitted() && item.parent.current();
+                if !still_here() {
                     return Err(CANCELLED);
                 }
-                os::copy(&source, &target, permitted).map_err(error)?;
+                os::copy(&source, &target, &still_here).map_err(error)?;
             }
             Operation::Rename(ref item, _) | Operation::Move(ref item) => {
                 let (parent, source, file) = item.locked(true)?;
@@ -570,6 +587,47 @@ mod tests {
     fn refresh(b: &mut Browser) {
         let listing = b.location.read(&|| true).unwrap();
         b.finish(Some(listing), None);
+    }
+
+    #[test]
+    fn drive_views_cannot_be_write_targets_or_sources_of_moves() {
+        let mut b = Browser::default();
+        let mut document = b.list.entries.remove(0);
+        document.name = "photo.jpg".into();
+        document.directory = false;
+        b.drives();
+        let create = || Operation::CreateFolder("New".into());
+        assert_eq!(b.location.apply(create(), &|| true), Err(READ_ONLY));
+        b.finish(Some(super::super::Listing::sample_drives()), None);
+        b.enter(1);
+        b.finish(
+            Some(super::super::Listing {
+                entries: vec![document],
+                partial: false,
+            }),
+            None,
+        );
+        let item = b.item(0).unwrap();
+        assert!(item.can_open());
+        assert_eq!(b.location.apply(create(), &|| true), Err(READ_ONLY));
+        assert_eq!(
+            b.location.apply(Operation::Copy(item.clone()), &|| true),
+            Err(READ_ONLY)
+        );
+        // The captured source retains the restriction even after navigating away.
+        b.up();
+        b.up();
+        assert_eq!(
+            b.location.apply(Operation::Move(item.clone()), &|| true),
+            Err(READ_ONLY)
+        );
+        assert_eq!(
+            b.location
+                .apply(Operation::Rename(item.clone(), "new.jpg".into()), &|| true),
+            Err(READ_ONLY)
+        );
+        assert_eq!(item.locked(false).err(), Some(STALE));
+        assert_eq!(item.locked(true).err(), Some(READ_ONLY));
     }
 
     #[test]
