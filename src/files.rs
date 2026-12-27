@@ -141,52 +141,50 @@ fn size_text(n: u64) -> String {
     .replace('.', ",")
 }
 
-fn utc_date(time: SystemTime) -> Option<String> {
-    let nanos = match time.duration_since(SystemTime::UNIX_EPOCH) {
-        Ok(d) => d.as_nanos() as i128,
-        Err(e) => -(e.duration().as_nanos() as i128),
+/// Day and hour of a moment here, as the clock on the wall had them then.
+#[cfg(windows)]
+fn local(time: SystemTime) -> Option<[String; 2]> {
+    use windows_sys::Win32::{
+        Foundation::{FILETIME, SYSTEMTIME},
+        System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
     };
-    // Count from 01/01/0001, rounding down even just before the Unix epoch.
-    let mut days = nanos.div_euclid(86_400_000_000_000) + 719_162;
-    if days < 0 {
-        return None;
-    }
-    // A Gregorian cycle ends on a leap year. Its last day still belongs
-    // to the fourth century and to the fourth year of its final block.
-    let mut year = 1 + days / 146_097 * 400;
-    days %= 146_097;
-    let centuries = (days / 36_524).min(3);
-    days -= centuries * 36_524;
-    year += centuries * 100 + days / 1_461 * 4;
-    days %= 1_461;
-    let years = (days / 365).min(3);
-    year += years;
-    days -= years * 365;
-    if year > 9999 {
-        return None;
-    }
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let months = [
-        31,
-        if leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    for (i, length) in months.into_iter().enumerate() {
-        if days < length {
-            return Some(format!("{:02}/{:02}/{year:04}", days + 1, i + 1));
-        }
-        days -= length;
-    }
-    None
+    // Windows counts from 1601.
+    let start = SystemTime::UNIX_EPOCH - std::time::Duration::from_secs(11_644_473_600);
+    let ticks = u64::try_from(time.duration_since(start).ok()?.as_nanos() / 100).ok()?;
+    let file = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let (mut utc, mut here) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    // SAFETY: every structure is ours, and no time zone means the current one.
+    let known = unsafe {
+        FileTimeToSystemTime(&file, &mut utc) != 0
+            && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut here) != 0
+    };
+    known.then(|| {
+        [
+            format!("{:02}/{:02}/{:04}", here.wDay, here.wMonth, here.wYear),
+            format!("{}:{:02}", here.wHour, here.wMinute),
+        ]
+    })
+}
+
+/// Drawings and tests away from Windows have no time zone.
+#[cfg(not(windows))]
+fn local(time: SystemTime) -> Option<[String; 2]> {
+    let secs = time.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
+    // Years here start in March, so that a leap day is the last one.
+    let days = secs / 86_400 + 719_468;
+    let (era, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let (day, month) = (day - (153 * month + 2) / 5 + 1, (month + 2) % 12 + 1);
+    let year = era * 400 + year + u64::from(month <= 2);
+    Some([
+        format!("{day:02}/{month:02}/{year:04}"),
+        format!("{}:{:02}", secs / 3600 % 24, secs / 60 % 60),
+    ])
 }
 
 #[derive(Clone, Debug, Default)]
@@ -539,18 +537,12 @@ impl Browser {
             Sort::Size => "Tamaño",
         }
     }
-    pub fn order_caption(&self) -> &'static str {
-        if self.sort == Sort::Recent {
-            "Recientes · UTC"
-        } else {
-            self.sort_label()
-        }
-    }
     pub fn detail(&self, entry: &Entry) -> String {
         if self.sort == Sort::Recent
-            && let Some(date) = entry.modified.and_then(utc_date)
+            && let Some([day, hour]) = entry.modified.and_then(local)
         {
-            return date;
+            let today = local(SystemTime::now()).is_some_and(|[now, _]| now == day);
+            return if today { hour } else { day };
         }
         if entry.directory {
             String::new()
@@ -1699,13 +1691,15 @@ mod tests {
 
     fn sortable() -> Listing {
         let mut list = sample();
-        list.entries[1].modified = Some(UNIX_EPOCH);
+        // Noon, so that it is the same day almost everywhere.
+        let noon = UNIX_EPOCH + Duration::from_secs(43_200);
+        list.entries[1].modified = Some(noon);
         list.entries[1].bytes = u64::MAX;
         list.entries[2].bytes = 10;
-        list.entries[2].modified = Some(UNIX_EPOCH + Duration::from_secs(1));
+        list.entries[2].modified = Some(noon + Duration::from_secs(1));
         list.entries.push(entry("notes.txt", false));
         list.entries.push(entry("video.mp4", false));
-        list.entries[4].modified = Some(UNIX_EPOCH + Duration::from_secs(2));
+        list.entries[4].modified = Some(noon + Duration::from_secs(2));
         list
     }
 
@@ -1720,11 +1714,13 @@ mod tests {
         assert_eq!(b.cycle_sort(2), 3);
         assert_eq!(b.sort_label(), "Recientes");
         assert_eq!(labels(&b), ["B", "A", "video.mp4", "demo.exe", "notes.txt"]);
-        assert_eq!(b.order_caption(), "Recientes · UTC");
         assert_eq!(b.detail(b.at(0).unwrap()), "01/01/1970");
         assert_eq!(b.detail(b.at(1).unwrap()), "");
         assert_eq!(b.detail(b.at(2).unwrap()), "01/01/1970");
         assert_eq!(b.detail(b.at(4).unwrap()), "1 kB");
+        b.list.entries[2].modified = Some(SystemTime::now());
+        let today = b.detail(b.at(2).unwrap());
+        assert!(today.len() <= 5 && today.contains(':'), "{today}");
         assert_eq!(b.cycle_sort(3), 4);
         assert_eq!(b.sort_label(), "Tamaño");
         assert_eq!(labels(&b), ["A", "B", "notes.txt", "video.mp4", "demo.exe"]);
@@ -1803,20 +1799,30 @@ mod tests {
     }
 
     #[test]
-    fn utc_dates_handle_pre_epoch_times_and_gregorian_centuries() {
-        let date = |t| utc_date(t).unwrap();
-        assert_eq!(date(UNIX_EPOCH - Duration::from_micros(1)), "31/12/1969");
-        for (days, expected) in [
+    fn a_date_is_the_one_on_the_wall() {
+        let at = |secs| local(UNIX_EPOCH + Duration::from_secs(secs)).unwrap();
+        #[cfg(not(windows))]
+        for (day, expected) in [
+            (0, "01/01/1970"),
             (11_016, "29/02/2000"),
             (11_322, "31/12/2000"),
             (19_782, "29/02/2024"),
             (47_541, "01/03/2100"),
         ] {
-            assert_eq!(
-                date(UNIX_EPOCH + Duration::from_secs(days * 86_400)),
-                expected
+            assert_eq!(at(day * 86_400 + 35_100), [expected, "9:45"]);
+        }
+        // Ten in the morning in summer and in winter is that day nearly
+        // everywhere, and never half past something odd.
+        #[cfg(windows)]
+        for (utc, expected) in [(1_782_900_000, "01/07/2026"), (1_798_452_000, "28/12/2026")] {
+            let [day, hour] = at(utc);
+            assert_eq!(day, expected);
+            assert!(
+                [":00", ":30", ":45"].iter().any(|end| hour.ends_with(end)),
+                "{hour}"
             );
         }
+        assert_eq!(local(SystemTime::now()).unwrap()[0].len(), 10);
     }
 
     #[test]

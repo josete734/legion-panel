@@ -238,7 +238,7 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   cabecera muestra las de la carpeta actual, incluso si está vacía.
 • Toca «Nombre» abajo a la derecha o elige «Cambiar orden» en Acciones.
   Se alternan nombre, recientes y tamaño. Las carpetas van primero.
-  En Recientes se muestra la fecha de modificación en UTC si se conoce.
+  En Recientes se ve cuándo se modificó: la hora si es de hoy, o el día.
   En Tamaño los archivos mayores van primero. Se conserva la selección
   al ordenar, también durante una búsqueda con el teclado cerrado.
 • Las acciones de un archivo empiezan por «Abrir» y «Abrir con…». Las dos

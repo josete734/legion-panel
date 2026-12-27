@@ -29,8 +29,8 @@ pub enum Preview {
         width: u32,
         height: u32,
     },
-    /// What a folder holds, or that it is still being counted.
-    Folder(String),
+    /// What a folder holds or where a shortcut leads, or that it is coming.
+    Fact(String),
 }
 
 /// What «Abrir» does with a file.
@@ -266,14 +266,18 @@ impl Item {
         let kind = if self.is_dir() {
             "Carpeta".to_owned()
         } else {
-            let ty = self
-                .entry
-                .icon_type()
-                .map_or_else(|| "Archivo".into(), |ext| ext.to_uppercase());
+            let ty = match (self.opening(), self.entry.icon_type()) {
+                (Some(Opening::Program), _) => "Programa".into(),
+                (Some(Opening::Shortcut), _) => "Acceso directo".into(),
+                (_, Some(ext)) => ext.to_uppercase(),
+                (_, None) => "Archivo".into(),
+            };
             format!("{} · {}", ty, self.entry.size())
         };
-        let date =
-            |time: Option<SystemTime>| time.and_then(super::utc_date).unwrap_or_else(|| "—".into());
+        let date = |time: Option<SystemTime>| {
+            time.and_then(super::local)
+                .map_or_else(|| "—".into(), |moment| moment.join(", "))
+        };
         [
             ("Tipo", kind),
             ("Ubicación", self.source_folder()),
@@ -286,7 +290,10 @@ impl Item {
     /// particular, don't let an image decoder reopen a path or fetch a URI.
     pub fn preview(&self, permitted: &dyn Fn() -> bool) -> Preview {
         if self.is_dir() {
-            return self.count(permitted).map_or(Preview::Info, Preview::Folder);
+            return self.count(permitted).map_or(Preview::Info, Preview::Fact);
+        }
+        if let Ok(Some(to)) = self.leads_to() {
+            return Preview::Fact(to);
         }
         if !self.previewable() {
             return Preview::Info;
@@ -297,7 +304,10 @@ impl Item {
     /// What shows while `preview` works, if it has anything to read.
     pub fn pending_preview(&self) -> Option<Preview> {
         if self.is_dir() {
-            return Some(Preview::Folder("Calculando…".into()));
+            return Some(Preview::Fact("Calculando…".into()));
+        }
+        if self.opening() == Some(Opening::Shortcut) {
+            return Some(Preview::Fact("Leyendo…".into()));
         }
         self.previewable().then_some(Preview::Loading)
     }
@@ -1023,16 +1033,6 @@ impl Item {
         Ok(Change::done(name, Some(Box::new(ticket))))
     }
 
-    fn locked(&self, moving: bool) -> Result<(FolderGuard, PathBuf, fs::File), &'static str> {
-        if moving && self.parent.read_only() {
-            return Err(READ_ONLY);
-        }
-        let parent = self.parent.locked()?;
-        let name = self
-            .entry
-            .name
-            .to_str()
-            .filter(|n| valid_name(n))
     /// Whether that folder is this one or is inside it. Asked first: Windows
     /// does not let go of what holds an open folder, and would only say that.
     fn holds(&self, folder: &FolderGuard) -> bool {
@@ -1043,6 +1043,16 @@ impl Item {
                 .is_ok_and(|parent| folder.path.starts_with(parent.path.join(&self.entry.name)))
     }
 
+    fn locked(&self, moving: bool) -> Result<(FolderGuard, PathBuf, fs::File), &'static str> {
+        if moving && self.parent.read_only() {
+            return Err(READ_ONLY);
+        }
+        let parent = self.parent.locked()?;
+        let name = self
+            .entry
+            .name
+            .to_str()
+            .filter(|n| valid_name(n))
             .ok_or(INVALID)?;
         let path = parent.path.join(name);
         let file = os::source(&path, moving).map_err(error)?;
@@ -1071,7 +1081,7 @@ const OMITTED: &str = "Hay elementos ocultos, enlaces o nombres no admitidos.";
 const NESTED: &str = "No puedes copiar una carpeta dentro de sí misma.";
 const NESTED_MOVE: &str = "No puedes mover una carpeta dentro de sí misma.";
 const INCOMPLETE: &str = "Copia sin terminar. Revisa «Copia incompleta» en el destino.";
-const UNFOLLOWED: &str = "Este acceso directo solo se abre desde el Explorador.";
+const UNFOLLOWED: &str = "No se puede enseñar entero a dónde lleva. No se abre desde aquí.";
 const EMPTIED: &str = "Ya no está en la Papelera.";
 #[cfg(windows)]
 const UNFIT: &str = "No cabe en la Papelera o está desactivada. No se borró.";
@@ -1249,6 +1259,9 @@ impl Location {
                 }
             }
             Operation::Rename(ref item, _) | Operation::Move(ref item) => {
+                if item.holds(&dest) {
+                    return Err(NESTED_MOVE);
+                }
                 let (parent, source, file) = item.locked(true)?;
                 if matches!(op, Operation::Rename(..)) {
                     if parent.path != dest.path {
@@ -1259,9 +1272,6 @@ impl Location {
                             .extension()
                             .unwrap_or_default()
                             .eq_ignore_ascii_case(target.extension().unwrap_or_default())
-                if item.holds(&dest) {
-                    return Err(NESTED_MOVE);
-                }
                     {
                         return Err("Conserva la extensión original del archivo.");
                     }
@@ -1359,6 +1369,9 @@ impl Location {
         }
         let _quiet = super::media::Quiet::begin().ok_or(STALE)?;
         let dest = self.locked()?;
+        if item.holds(&dest) {
+            return Err(if copying { NESTED } else { NESTED_MOVE });
+        }
         let (parent, source, file) = item.locked(!copying)?;
         if matches!(step, Operation::Trash(_)) {
             return Stamp::read(&file).map(drop);
@@ -1369,9 +1382,6 @@ impl Location {
         }
         if item.is_dir() {
             if self.stack.len() >= super::DEPTH {
-        if item.holds(&dest) {
-            return Err(if copying { NESTED } else { NESTED_MOVE });
-        }
                 return Err(TOO_DEEP);
             }
             if copying {
@@ -1815,6 +1825,7 @@ mod bin {
     use std::os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle};
     use windows::{
         Win32::{
+            Foundation::ERROR_CANCELLED,
             Storage::EnhancedStorage::{
                 PKEY_Link_Arguments, PKEY_Link_TargetParsingPath, PKEY_Link_TargetUrl,
             },
@@ -1836,7 +1847,6 @@ mod bin {
             unsafe { CoUninitialize() };
         }
     }
-            Foundation::ERROR_CANCELLED,
 
     /// Runs `step` with the transfer of the folder that holds the object, and
     /// returns a handle that keeps pointing at that object wherever it went.
@@ -1899,25 +1909,6 @@ mod bin {
         ])
     }
 
-    /// `RecycleItem` never deletes. `IFileOperation` would do it with whatever
-    /// does not fit in the bin, and no option of it turns that into an error.
-    pub fn recycle(path: &Path, expected: &Stamp) -> CopyResult<PathBuf> {
-        // SAFETY: fixed identifiers and live interfaces.
-        let (object, sent) = transfer(path, expected, |source, item| unsafe {
-            let bin: IShellItem =
-                SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, None)?;
-            source.RecycleItem(item, &bin, TSF_NORMAL.0 as u32)
-        })?;
-        // Report where the object is, not what the call says it did.
-        match place(&object) {
-            Some(now) if inside(&now) => Ok(now),
-            _ => Err(sent.err().map_or(UNCONFIRMED, |e| reason(e.code()))),
-        }
-    }
-
-    /// Fails if the name is taken. It never replaces or merges anything.
-    pub fn restore(path: &Path, expected: &Stamp, target: &Path) -> CopyResult<()> {
-        let folder = os::wide(target.parent().ok_or(INVALID)?);
     /// The «Open with» dialog of Windows, which opens the file with what is
     /// chosen there. The call only comes back once it is closed, so it waits in
     /// a thread of its own. Says whether the dialog came out.
@@ -1962,6 +1953,25 @@ mod bin {
         true
     }
 
+    /// `RecycleItem` never deletes. `IFileOperation` would do it with whatever
+    /// does not fit in the bin, and no option of it turns that into an error.
+    pub fn recycle(path: &Path, expected: &Stamp) -> CopyResult<PathBuf> {
+        // SAFETY: fixed identifiers and live interfaces.
+        let (object, sent) = transfer(path, expected, |source, item| unsafe {
+            let bin: IShellItem =
+                SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, None)?;
+            source.RecycleItem(item, &bin, TSF_NORMAL.0 as u32)
+        })?;
+        // Report where the object is, not what the call says it did.
+        match place(&object) {
+            Some(now) if inside(&now) => Ok(now),
+            _ => Err(sent.err().map_or(UNCONFIRMED, |e| reason(e.code()))),
+        }
+    }
+
+    /// Fails if the name is taken. It never replaces or merges anything.
+    pub fn restore(path: &Path, expected: &Stamp, target: &Path) -> CopyResult<()> {
+        let folder = os::wide(target.parent().ok_or(INVALID)?);
         let name = os::wide(Path::new(target.file_name().ok_or(INVALID)?));
         // SAFETY: both strings are NUL-terminated and outlive the call.
         let (_object, sent) = transfer(path, expected, |source, item| unsafe {
@@ -2537,9 +2547,9 @@ mod tests {
         let item = f.browser().item(0).unwrap();
         assert!(matches!(
             item.pending_preview(),
-            Some(Preview::Folder(text)) if text == "Calculando…"
+            Some(Preview::Fact(text)) if text == "Calculando…"
         ));
-        let Preview::Folder(text) = item.preview(&|| true) else {
+        let Preview::Fact(text) = item.preview(&|| true) else {
             panic!("no figures")
         };
         assert_eq!(text, "4 kB · 2 archivos");
@@ -2647,6 +2657,7 @@ mod tests {
             (r"C:\a\Cometa.exe", ""),
             (r"C:\a\python.exe", r"C:\ally-neo\main.py"),
             (r"C:\a\b.exe", "uno\ndos"),
+            (r"C:\Windows\System32\cmd", "/c echo"),
             ("C:\\a\\b\u{202e}txt.exe", ""),
         ] {
             assert_eq!(opens(false, target, options), None, "{target} {options}");
@@ -2665,7 +2676,6 @@ mod tests {
         ] {
             assert_eq!(opens(true, target, "").is_some(), allowed, "{target}");
         }
-            (r"C:\Windows\System32\cmd", "/c echo"),
     }
 
     #[cfg(windows)]

@@ -2040,7 +2040,7 @@ impl<'a> Pen<'a> {
                     } else {
                         &trail
                     };
-                    let label = files.order_caption();
+                    let label = files.sort_label();
                     let x = self.px(0.44);
                     let width = measure(Semi, self.u * 0.245, label) + self.px(0.64);
                     let cx = self.w - x - width;
@@ -2346,8 +2346,13 @@ impl<'a> Pen<'a> {
             return self.header(s, "Información", "", &[]);
         };
         let mut details = item.details();
-        if let Preview::Folder(contents) = &s.work.preview {
-            details[0] = ("Carpeta", contents.clone());
+        if let Preview::Fact(known) = &s.work.preview {
+            let what = if item.is_dir() {
+                "Carpeta"
+            } else {
+                "Acceso directo a"
+            };
+            details[0] = (what, known.clone());
         }
         let (heading, note) = match &s.work.preview {
             Preview::Photo { width, height, .. } => ("Vista previa", format!("{width} × {height}")),
@@ -2400,7 +2405,7 @@ impl<'a> Pen<'a> {
                 };
                 self.middle(Medium, 0.28, center, mid, width, self.p.dim, message);
             }
-            Preview::Info | Preview::Unavailable | Preview::Folder(_) => {
+            Preview::Info | Preview::Unavailable | Preview::Fact(_) => {
                 for (i, (key, value)) in details.iter().enumerate() {
                     let top = y + self.px(0.38 + 0.94 * i as f32);
                     self.text(Medium, 0.23, left, top, width, self.p.dim, key);
@@ -2441,7 +2446,7 @@ impl<'a> Pen<'a> {
         );
         let caption = match &s.work.preview {
             Preview::Photo { .. } => format!("{} · {}", details[0].1, details[1].1),
-            Preview::Info | Preview::Unavailable | Preview::Folder(_) => "Fechas en UTC".into(),
+            Preview::Info | Preview::Unavailable | Preview::Fact(_) => String::new(),
             _ => details[1].1.clone(),
         };
         self.text(
@@ -5692,7 +5697,7 @@ pub(crate) mod tests {
         // The longest thing a folder can say is not cut.
         let long = "Más de 912,4 GB · más de 1.203.200 archivos";
         s.work.menu = s.file_actions(Some(2));
-        s.work.preview = Preview::Folder(long.into());
+        s.work.preview = Preview::Fact(long.into());
         s.nav.push(Page::Preview);
         for (w, h) in SCREENS {
             let f = frame(&s, w, h);

@@ -1460,9 +1460,9 @@ impl Shell {
         if let Some(result) = preview {
             self.preview = None;
             if self.s.nav.page() == Page::Preview {
-                // A folder that never answered keeps the rest of its facts.
+                // What never answered keeps the rest of its facts.
                 let lost = match self.s.work.preview {
-                    Preview::Folder(_) => Preview::Info,
+                    Preview::Fact(_) => Preview::Info,
                     _ => Preview::Unavailable,
                 };
                 self.s.work.preview = result.unwrap_or(lost);
