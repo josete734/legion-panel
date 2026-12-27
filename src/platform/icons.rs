@@ -353,9 +353,8 @@ mod os {
             self.worker = None;
             self.pending.clear();
             self.found.retain(|source, found| match source {
-                Source::Task { .. } => true,
-                // A missing shell image may become available on the next open.
-                Source::Item(_) => found.icon.is_some(),
+                // A missing image may become available on the next open.
+                Source::Task { .. } | Source::Item(_) => found.icon.is_some(),
                 _ => false,
             });
         }
@@ -848,6 +847,19 @@ mod tests {
         assert_eq!((out.w, out.h), (4, 4));
         assert_eq!(out.px[4..8], [0xff00_0000; 4]);
         assert_eq!(out.px.iter().filter(|&&p| p != 0).count(), 4);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_icon_that_did_not_come_is_asked_for_on_the_next_open() {
+        let mut icons = Icons::new(std::ptr::null_mut(), 0);
+        // No window has that handle.
+        let source = Source::Task { hwnd: 1, pid: 7 };
+        icons.ask(&source);
+        icons.settle(std::time::Duration::from_secs(10));
+        assert!(icons.get(&source).is_some_and(|found| found.icon.is_none()));
+        icons.retire();
+        assert!(icons.get(&source).is_none());
     }
 
     #[cfg(windows)]
