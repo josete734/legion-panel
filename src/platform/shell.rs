@@ -2144,6 +2144,10 @@ impl Shell {
                 if self.copy.is_some() {
                     return self.tell("Espera a que termine la copia en curso.");
                 }
+                // Cut by hiding the panel, but still busy with one item.
+                if self.stopped.is_some() {
+                    return self.tell("Espera a que termine el cambio anterior.");
+                }
                 if let Some(item) = operation.copy_source().cloned() {
                     return self.start_copy(operation, item);
                 }
