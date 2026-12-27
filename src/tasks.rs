@@ -232,7 +232,7 @@ impl Request {
             Self::Open(file, None) if file.opening() == Some(Opening::Program) => (
                 "Abrir programa",
                 file.label(),
-                "Se ejecutará en esta consola. Ábrelo solo si sabes de dónde viene.".into(),
+                "Se ejecutará en este equipo. Ábrelo solo si sabes de dónde viene.".into(),
                 "Ejecutar",
             ),
             Self::Open(file, None) => (
