@@ -1,5 +1,6 @@
-//! Keeps the Windows taskbar out of sight behind the landscape of Home. No
-//! setting changes: the window goes with its process, and the taskbar is there.
+//! Takes the landscape of Home to the foot of the screen, behind the bar and
+//! over the Windows taskbar. No setting changes: the window goes with its
+//! process, and the taskbar is there.
 use super::{dock::TIMER, win::*};
 use legion_panel::{
     home::{self, Theme},
@@ -66,12 +67,14 @@ pub(super) struct Cover {
 }
 
 impl Cover {
-    /// Right below the strip.
-    pub fn show(&mut self, strip: HWND, tray: HWND, look: Look) {
+    /// Right below the strip, and over the taskbar if there is one to cover.
+    pub fn show(&mut self, strip: HWND, tray: Option<HWND>, look: Look) {
         if self.hwnd.is_null() {
             self.hwnd = super::dock::surface(null());
         }
-        self.listen(tray);
+        if let Some(tray) = tray {
+            self.listen(tray);
+        }
         let first = self.shown.is_none();
         if self.shown != Some(look) && !self.paint(&look) {
             return self.hide();
@@ -80,7 +83,7 @@ impl Cover {
         let place = if first {
             Some(HWND_TOPMOST)
         } else {
-            self.behind(tray)
+            tray.and_then(|tray| self.behind(tray))
         };
         if let Some(after) = place {
             let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
@@ -140,7 +143,8 @@ impl Cover {
             look.theme,
             look.palette,
         );
-        bitmap.pixels().copy_from_slice(&foot.px);
+        let pixels = bitmap.pixels();
+        pixels.copy_from_slice(&foot.px[..pixels.len()]);
         // Windows keeps its own copy.
         bitmap.present(self.hwnd, area.x, area.y, 255)
     }

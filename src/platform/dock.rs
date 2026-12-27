@@ -525,20 +525,22 @@ impl Dock {
         } else {
             floor
         };
-        if let Some((tray, h)) = tray {
-            let top = if self.reserving() {
-                slot.y
-            } else {
-                screen.bottom() - h
-            };
+        // The landscape goes on behind the bar, and down to the end of the
+        // screen if the taskbar is there to be covered.
+        let foot = if self.home && self.reserving() {
+            Some((slot.y, tray.map_or(slot, |_| screen).bottom()))
+        } else {
+            tray.map(|(_, h)| (screen.bottom() - h, screen.bottom()))
+        };
+        if let Some((top, bottom)) = foot {
             let look = Look {
-                area: Rect::new(screen.x, top, screen.w, screen.bottom() - top),
+                area: Rect::new(screen.x, top, screen.w, bottom - top),
                 screen,
                 hour: current.hour,
                 theme: self.theme,
                 palette,
             };
-            self.cover.show(self.hwnd, tray, look);
+            self.cover.show(self.hwnd, tray.map(|(tray, _)| tray), look);
         } else {
             self.cover.hide();
         }
