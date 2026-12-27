@@ -561,7 +561,12 @@ impl Stop {
         } else {
             format!("{} {done} de {total}", verb[usize::from(done != 1)])
         };
-        let notice = if cancelled {
+        // What became of that item is told even after cancelling.
+        let unsure = why == UNCONFIRMED;
+        let notice = if unsure && done == 0 {
+            // That nothing was done is not known either.
+            format!("«{}»: {why}", short(&name))
+        } else if cancelled && !unsure {
             let left = if why == INCOMPLETE {
                 " Revisa «Copia incompleta»."
             } else {
@@ -1099,10 +1104,9 @@ const NESTED_MOVE: &str = "No puedes mover una carpeta dentro de sí misma.";
 const INCOMPLETE: &str = "Copia sin terminar. Revisa «Copia incompleta» en el destino.";
 const UNFOLLOWED: &str = "No se puede enseñar entero a dónde lleva. No se abre desde aquí.";
 const EMPTIED: &str = "Ya no está en la Papelera.";
+const UNCONFIRMED: &str = "No se pudo confirmar. Comprueba la carpeta y la Papelera.";
 #[cfg(windows)]
 const UNFIT: &str = "No cabe en la Papelera o está desactivada. No se borró.";
-#[cfg(windows)]
-const UNCONFIRMED: &str = "No se pudo confirmar. Comprueba la carpeta y la Papelera.";
 
 fn error(e: io::Error) -> &'static str {
     match e.kind() {
@@ -3415,6 +3419,15 @@ mod tests {
         );
         assert_eq!(say(0, CANCELLED, true), "Cancelado. No se movió nada.");
         assert_eq!(say(1, CANCELLED, true), "Cancelado. Se movió 1 de 4.");
+        // Nobody knows about that one, so it is never told that nothing moved.
+        for cancelled in [false, true] {
+            let unsure = format!("«1»: {UNCONFIRMED}");
+            assert_eq!(say(0, UNCONFIRMED, cancelled), unsure);
+            assert_eq!(
+                say(1, UNCONFIRMED, cancelled),
+                format!("Se movió 1 de 4. {unsure}")
+            );
+        }
     }
 
     #[test]
