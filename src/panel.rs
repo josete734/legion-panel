@@ -725,7 +725,7 @@ pub struct Deadline {
 }
 impl Deadline {
     pub const TIMEOUT_MS: u64 = 4000;
-    pub const COPY_MS: u64 = 120_000;
+    pub const TRASH_MS: u64 = 120_000;
     pub fn current(self, session: &Session, now: u64) -> bool {
         self.within(session, now, Self::TIMEOUT_MS)
     }
@@ -765,10 +765,10 @@ mod focus_tests {
         assert!(!job.current(&session, 99));
         assert!(job.current(&session, 4099));
         assert!(!job.current(&session, 4100));
-        assert!(job.within(&session, 4100, Deadline::COPY_MS));
-        assert!(!job.within(&session, 120100, Deadline::COPY_MS));
+        assert!(job.within(&session, 4100, Deadline::TRASH_MS));
+        assert!(!job.within(&session, 120100, Deadline::TRASH_MS));
         session.invalidate();
-        assert!(!job.within(&session, 4101, Deadline::COPY_MS));
+        assert!(!job.within(&session, 4101, Deadline::TRASH_MS));
         assert!(!job.current(&session, u64::MAX));
     }
 }

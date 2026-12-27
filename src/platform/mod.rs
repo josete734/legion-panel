@@ -344,7 +344,10 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
                             (event == Event::Tray).then_some(legion_panel::panel::Page::Tray),
                         );
                     }
-                    Event::Exit => shell.exit = true,
+                    Event::Exit => {
+                        dock.before_capture();
+                        shell.quit();
+                    }
                     _ => (),
                 }
             }
@@ -371,7 +374,10 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
                                 shell.shortcut(legion_panel::dock::Shortcut::Favorite(index));
                             }
                         }
-                        HomeAction::Exit => shell.exit = true,
+                        HomeAction::Exit => {
+                            dock.before_capture();
+                            shell.quit();
+                        }
                     }
                 }
             }

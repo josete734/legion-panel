@@ -195,6 +195,18 @@ pub struct Location {
     root: Option<PathBuf>,
 }
 
+impl Location {
+    pub fn same_folder(&self, other: &Self) -> bool {
+        let names = |l: &Self| {
+            l.stack
+                .iter()
+                .map(|(e, _)| e.name.clone())
+                .collect::<Vec<_>>()
+        };
+        self.root == other.root && names(self) == names(other)
+    }
+}
+
 #[derive(Default, Debug)]
 pub struct Listing {
     pub entries: Vec<Entry>,
@@ -862,7 +874,7 @@ impl Listing {
 }
 
 impl Location {
-    fn trail(&self) -> String {
+    pub(crate) fn trail(&self) -> String {
         self.stack
             .iter()
             .map(|(entry, _)| entry.label())

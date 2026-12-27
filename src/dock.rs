@@ -93,6 +93,8 @@ pub struct Status {
     pub folded: bool,
     pub width: i32,
     pub height: i32,
+    /// Percent of the copy at work, drawn round the Files shortcut.
+    pub copy: Option<u8>,
 }
 
 pub struct Strip {
@@ -125,6 +127,25 @@ fn marker(r: Rect, active: bool) -> Shape {
         thick,
         thick * 0.5,
     )
+}
+
+/// A thin arc clockwise from the top. In high contrast it has no track,
+/// so its length alone tells how far it has gone.
+fn progress_ring(c: &mut Canvas<'_>, cx: f32, cy: f32, u: f32, percent: u8, p: Palette) {
+    let (radius, half) = (u * 0.255, (u * 0.022).max(1.));
+    if !p.high {
+        let track = Shape::circle(cx, cy, radius + half);
+        c.stroke(track, half * 2., p.tick);
+    }
+    let ink = if p.high { p.text } else { p.blue };
+    // Something shows from the first moment.
+    for step in 0..=u32::from(percent.clamp(3, 100)) {
+        let (sin, cos) = (step as f32 / 100. * std::f32::consts::TAU).sin_cos();
+        c.fill(
+            Shape::circle(cx + radius * sin, cy - radius * cos, half),
+            ink,
+        );
+    }
 }
 
 impl Strip {
@@ -521,6 +542,11 @@ impl Status {
                 center
             };
             let time_only = action == Open(Page::Help) && !p.high && !label.is_empty();
+            if action == Open(Page::Files)
+                && let Some(percent) = self.copy
+            {
+                progress_ring(&mut c, cx, cy, u, percent, p);
+            }
             if let Some(img) = artwork {
                 let d = u * if held { 0.45 } else { 0.50 };
                 c.image(img, Shape::new(cx - d / 2., cy - d / 2., d, d, d * 0.18));
@@ -591,6 +617,7 @@ mod tests {
                 battery: Some((100, true)),
                 signals: Default::default(),
                 folded: false,
+                copy: None,
             };
             for code in 0..=Modules::ALL {
                 let modules = Modules::from_code(code).unwrap();
@@ -643,6 +670,7 @@ mod tests {
                 signals: Default::default(),
                 palette: crate::ui::DARK,
                 folded: false,
+                copy: None,
             };
             let bar = status.draw_on_desktop(None);
             let compact = Status {
@@ -697,6 +725,7 @@ mod tests {
                 battery: Some((100, true)),
                 signals: Default::default(),
                 folded: false,
+                copy: None,
             };
             let full = status.draw_with_running(None, &pins, &windows);
             let regular = status.draw_with_home(None, &pins, true);
@@ -771,6 +800,7 @@ mod tests {
                 battery: Some((45, false)),
                 signals: Default::default(),
                 folded: false,
+                copy: None,
             };
             let connected = Status {
                 signals: crate::tray::Signals {
@@ -801,6 +831,7 @@ mod tests {
             battery: Some((9, false)),
             signals: Default::default(),
             folded: false,
+            copy: None,
         };
         let powered = Status {
             battery: Some((100, true)),
@@ -834,6 +865,7 @@ mod tests {
             signals: Default::default(),
             palette: DARK,
             folded: false,
+            copy: None,
         };
         let draw = |active| {
             let list = [0, 1, 2].map(|i| Running {
@@ -873,6 +905,7 @@ mod tests {
             battery: None,
             signals: Default::default(),
             clock: Clock::default(),
+            copy: None,
         };
         let running = [false, true].map(|active| Running { icon: None, active });
         let strip = status.draw_with_running(None, &[], &running);
@@ -924,6 +957,7 @@ mod tests {
                 folded: false,
                 battery: Some((100, true)),
                 signals: Default::default(),
+                copy: None,
             };
             let full = status.draw(None, &pins);
             let compact = Status {
@@ -970,6 +1004,7 @@ mod tests {
                 folded: false,
                 battery: Some((87, false)),
                 signals: Default::default(),
+                copy: None,
             };
             let full = status.draw_with_running(None, &pins, &running);
             let folded = Status {
@@ -1008,6 +1043,7 @@ mod tests {
                 folded: false,
                 battery: Some((100, true)),
                 signals: Default::default(),
+                copy: None,
             };
             let full = status.draw_with_home(None, &pins, true);
             assert!(
@@ -1027,6 +1063,46 @@ mod tests {
             assert_eq!(full.folding(&mini, 1.), full.image);
         }
     }
+    #[test]
+    fn a_copy_rings_only_the_files_shortcut_without_moving_or_renaming_it() {
+        let high = Palette::system(0xff00_0000, 0xffff_ffff, 0xff1a_ebff, 0xff00_0000);
+        for palette in [DARK, high] {
+            let idle = Status {
+                width: 2560,
+                height: 1600,
+                palette,
+                clock: Clock::default(),
+                battery: None,
+                signals: Default::default(),
+                folded: false,
+                copy: None,
+            };
+            let before = idle.draw(None, &[]);
+            let mut previous = before.image.clone();
+            for percent in [0, 40, 99] {
+                let copy = Status {
+                    copy: Some(percent),
+                    ..idle
+                }
+                .draw(None, &[]);
+                assert_eq!(copy.targets, before.targets);
+                assert!(copy.image != previous);
+                previous = copy.image.clone();
+                let files = Shortcut::Open(Page::Files);
+                let (r, _) = copy.targets.iter().find(|(_, a)| *a == files).unwrap();
+                for (i, (a, b)) in copy.image.px.iter().zip(&before.image.px).enumerate() {
+                    let x = (i % copy.image.w) as i32;
+                    assert!(a == b || (r.x..r.right()).contains(&x));
+                }
+            }
+            // Without the shortcut there is nowhere to show it.
+            let mut modules = Modules::default();
+            modules.toggle(Modules::FILES);
+            let draw = |copy| Status { copy, ..idle }.render(None, &[], false, &[], false, modules);
+            assert!(draw(Some(40)).image == draw(None).image);
+        }
+    }
+
     #[test]
     fn spoken_labels_distinguish_clock_actions_and_use_the_correct_pin() {
         assert_eq!(Shortcut::Fold.label(None, false), "Plegar barra");
@@ -1061,6 +1137,7 @@ mod tests {
                     signals: Default::default(),
                     palette: DARK,
                     folded,
+                    copy: None,
                 };
                 let strip = status.draw(None, &[]);
                 assert!(strip.image.w <= width as usize);
@@ -1108,6 +1185,7 @@ mod pin_tests {
             signals: Default::default(),
             folded: false,
             palette: crate::ui::DARK,
+            copy: None,
         };
         let night = start.draw(None, &pins);
         let full = Status {

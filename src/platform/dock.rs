@@ -337,6 +337,7 @@ pub(super) struct Dock {
     last_release: u64,
     next_check: u64,
     pins: Vec<(usize, std::rc::Rc<Image>)>,
+    copy: Option<u8>,
 }
 
 impl Dock {
@@ -404,6 +405,7 @@ impl Dock {
         self.theme = shell.home_state().prefs.theme;
         self.modules = shell.home_state().prefs.modules;
         self.covers = shell.rehearsing() && !shell.home_state().prefs.taskbar;
+        self.copy = shell.copy_percent();
         if self.reserved != shell.dock_reserved() {
             self.pause();
             self.reserved = shell.dock_reserved();
@@ -555,16 +557,23 @@ impl Dock {
             } else {
                 slot.h
             },
+            copy: self.copy,
         };
         if !pins_changed
             && let Some((old, r, _)) = &self.shown
-            && *old == status
+            && (Status {
+                copy: old.copy,
+                ..status
+            }) == *old
             && *r == slot
         {
+            // The progress alone never takes a press away.
             if self.pressed.is_some_and(|p| p.cancelled(now())) {
                 self.cancel();
-                self.paint(status, slot);
+            } else if *old == status {
+                return;
             }
+            self.paint(status, slot);
             return;
         }
         self.cancel();
@@ -839,6 +848,9 @@ impl Dock {
                     && shell
                         .refresh_pins(self.shown.as_ref().map(|(_, _, strip)| strip), self.folded)
                     && self.set_pins(shell);
+                // Nobody else watches the copy while the panel is hidden.
+                shell.poll_copy();
+                self.copy = shell.copy_percent();
                 self.refresh(changed);
             }
             return Ok(None);
@@ -1023,6 +1035,7 @@ mod tests {
             battery: Some((94, true)),
             signals: Default::default(),
             clock: Default::default(),
+            copy: None,
         };
         let work = Rect::new(0, 0, 2560, 1504);
         for folded in [false, true, false] {

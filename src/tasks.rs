@@ -2,7 +2,7 @@
 //! pending copy, move or confirmation. Nothing uses the Windows clipboard.
 use crate::{
     desktop::{Half, Window},
-    files::{Browser, Item, Opening, Operation},
+    files::{Browser, CopyStage, Item, Location, Opening, Operation},
     icons,
 };
 
@@ -32,6 +32,7 @@ pub enum Command {
     Trash,
     Paste,
     CancelTransfer,
+    CopyStatus,
 }
 impl Command {
     pub fn label(self) -> (&'static str, char) {
@@ -67,6 +68,7 @@ impl Command {
             Trash => ("Enviar a la Papelera", icons::TRASH_2),
             Paste => ("Pegar aquí", icons::DOWNLOAD),
             CancelTransfer => ("Cancelar transferencia", icons::X),
+            CopyStatus => ("Copia en curso", icons::LAYERS),
         }
     }
 }
@@ -321,6 +323,14 @@ impl Request {
     }
 }
 
+/// A copy that goes on by itself, whatever the panel is showing.
+#[derive(Clone, Debug)]
+pub struct Copying {
+    pub item: Item,
+    pub destination: Location,
+    pub stage: CopyStage,
+}
+
 #[derive(Default)]
 pub struct Tasks {
     pub menu: Option<Menu>,
@@ -332,20 +342,8 @@ pub struct Tasks {
     pub name: String,
     pub request: Option<Request>,
     pub busy: bool,
-    pub copying: Option<crate::files::CopyStage>,
 }
 impl Tasks {
-    pub fn can_cancel_copy(&self) -> bool {
-        self.busy
-            && self
-                .request
-                .as_ref()
-                .and_then(Request::copy_source)
-                .is_some()
-            && self
-                .copying
-                .is_some_and(|s| s != crate::files::CopyStage::Cancelling)
-    }
     pub fn transfer_label(&self) -> Option<String> {
         match &self.transfer {
             Some(Operation::Copy(item)) => Some(format!("Copiar · {}", item.label())),

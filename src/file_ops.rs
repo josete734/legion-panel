@@ -376,6 +376,17 @@ pub enum CopyStage {
     Cancelling,
 }
 
+impl CopyStage {
+    /// How far round the ring on the strip goes.
+    pub fn percent(self) -> u8 {
+        match self {
+            Self::Copying(n) => n.min(99),
+            Self::Checking => 99,
+            Self::Preparing | Self::Cancelling => 0,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct CopyProgress(std::sync::Mutex<CopyStage>);
 
@@ -453,14 +464,7 @@ pub struct Change {
 
 impl Undo {
     pub fn applies_to(&self, location: &Location) -> bool {
-        let saved = &self.current.parent;
-        !location.read_only()
-            && saved.root == location.root
-            && saved
-                .stack
-                .iter()
-                .map(|(e, _)| &e.name)
-                .eq(location.stack.iter().map(|(e, _)| &e.name))
+        !location.read_only() && self.current.parent.same_folder(location)
     }
 
     pub fn description(&self) -> (String, String) {

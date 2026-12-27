@@ -388,6 +388,7 @@ mod mac {
             },
             palette: s.prefs.theme.palette(s.clock.hour),
             folded: false,
+            copy: None,
         };
         let full = status.draw_on_desktop(None);
         let compact = Status {
@@ -567,6 +568,7 @@ mod mac {
                 link: s.tray.link,
                 sound: s.volume,
             },
+            copy: None,
         };
         // Home, and below it the window that covers the Windows taskbar.
         let area = h - legion_panel::dock::reserved_height(w, h);
@@ -734,7 +736,12 @@ mod mac {
             show("transfer", &s);
             s.work.request = Some(Request::Change(Operation::Copy(transfer_file)));
             s.work.busy = true;
-            s.work.copying = Some(legion_panel::files::CopyStage::Copying(64));
+            let request = s.work.request.take().unwrap();
+            s.copy = Some(legion_panel::tasks::Copying {
+                item: request.copy_source().unwrap().clone(),
+                destination: s.files.location.clone(),
+                stage: legion_panel::files::CopyStage::Copying(64),
+            });
             show("copying", &s);
             s.nav.back();
             s.work = Default::default();
@@ -1552,6 +1559,7 @@ mod mac {
                         folded,
                         width: WIDE.0,
                         height: WIDE.1 - 96,
+                        copy: None,
                     }
                     .draw(None, &pins)
                     .image;

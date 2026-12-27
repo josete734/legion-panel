@@ -265,6 +265,8 @@ pub struct State {
     pub files: crate::files::Browser,
     pub file_tabs: crate::files::Tabs,
     pub work: Tasks,
+    /// Outside `work`: leaving a page or the panel does not end it.
+    pub copy: Option<crate::tasks::Copying>,
     pub rehearsal: bool,
     pub report: crate::shell_policy::Report,
     pub readings: u32,
@@ -360,6 +362,20 @@ impl State {
             && !self.files.loading
     }
 
+    /// The progress screen is the confirmation page with nothing to confirm.
+    pub fn showing_copy(&self) -> bool {
+        self.nav.page() == Page::Confirm && self.work.request.is_none() && self.copy.is_some()
+    }
+
+    pub fn can_cancel_copy(&self) -> bool {
+        use crate::files::CopyStage;
+        self.showing_copy()
+            && self
+                .copy
+                .as_ref()
+                .is_some_and(|c| c.stage != CopyStage::Cancelling)
+    }
+
     fn preview_index(&self) -> Option<usize> {
         if let Some(crate::tasks::Target::Entry(_, at)) = self.work.menu.as_ref().map(|m| &m.target)
         {
@@ -397,6 +413,9 @@ impl State {
             let at = menu.entries.iter().position(|&e| e == Task::OpenWith);
             let at = at.map_or(usize::from(index.is_some()), |i| i + 1);
             menu.entries.insert(at, Task::Undo);
+        }
+        if self.copy.is_some() {
+            menu.entries.insert(0, Task::CopyStatus);
         }
         Some(if self.rehearsal {
             menu.internal_only()
@@ -437,13 +456,9 @@ impl State {
             Page::Files => self.files.count(),
             Page::Actions => self.work.menu.as_ref().map_or(0, |m| m.entries.len()),
             Page::Name | Page::Preview => 1,
-            Page::Confirm => {
-                if self.work.busy {
-                    usize::from(self.work.can_cancel_copy())
-                } else {
-                    2
-                }
-            }
+            Page::Confirm if self.showing_copy() => usize::from(self.can_cancel_copy()),
+            Page::Confirm if self.work.busy => 0,
+            Page::Confirm => 2,
             Page::Library if self.typing => self.filtered.len().min(FOUND),
             Page::LibraryOptions => 4 + usize::from(self.library.has_hidden()),
             Page::LibraryOrder => crate::library::Order::ALL.len(),
@@ -1734,13 +1749,14 @@ impl<'a> Pen<'a> {
             |pending| format!("Acciones de la carpeta, {pending}"),
         );
         let open = (EXTRA, icons::SLIDERS_HORIZONTAL, actions.as_str());
+        let copying = s.copy.as_ref().map(|c| copy_status(c.stage));
         let find = (FIND, icons::SEARCH, "Buscar en esta carpeta");
         let y = if files.is_drive_list() {
             let refresh = [(EXTRA, icons::REFRESH_CW, "Actualizar unidades")];
             self.header(
                 s,
                 "Archivos",
-                &files.subtitle(),
+                copying.as_deref().unwrap_or(&files.subtitle()),
                 if files.loading { &[] } else { &refresh },
             )
         } else if !files.query.is_empty() {
@@ -1770,13 +1786,22 @@ impl<'a> Pen<'a> {
             } else {
                 1
             };
-            let summary = files.subtitle();
-            self.header(
+            let summary = if files.home() {
+                String::new()
+            } else {
+                files.subtitle()
+            };
+            let y = self.header(
                 s,
                 "Archivos",
-                if files.home() { "" } else { &summary },
+                copying.as_deref().unwrap_or(&summary),
                 &buttons[..n],
-            )
+            );
+            // Read out with the button, without renaming it at every percent.
+            if let Some(status) = copying.as_ref().filter(|_| n > 0) {
+                self.reading(EXTRA, format!(". {status}"));
+            }
+            y
         };
         let y = if s.typing { y } else { self.folder_tabs(s) };
         let start = s.nav.start();
@@ -2471,13 +2496,9 @@ impl<'a> Pen<'a> {
         self.legend(s, y)
     }
 
-    fn copying(
-        &mut self,
-        s: &State,
-        item: &crate::files::Item,
-        stage: crate::files::CopyStage,
-    ) -> f32 {
+    fn copying(&mut self, s: &State, copy: &crate::tasks::Copying) -> f32 {
         use crate::files::CopyStage;
+        let (item, stage) = (&copy.item, copy.stage);
         let (heading, value) = match stage {
             CopyStage::Preparing => ("Preparando copia…", None),
             CopyStage::Copying(n) => ("Copiando", Some(n.min(99))),
@@ -2485,7 +2506,7 @@ impl<'a> Pen<'a> {
             CopyStage::Cancelling => ("Cancelando…", None),
         };
         let pad = self.px(PAD);
-        let y = self.title(pad + self.px(0.20), self.w - pad, heading, "");
+        let y = self.header(s, heading, "", &[]);
         let well = Shape::new(pad, y, self.w - 2. * pad, self.px(2.94), self.px(ROUND));
         self.plate(well, self.p.inner);
         let x = well.x + self.px(0.32);
@@ -2521,7 +2542,7 @@ impl<'a> Pen<'a> {
                 },
             );
         }
-        let target = format!("Destino · {}", s.files.trail());
+        let target = format!("Destino · {}", copy.destination.trail());
         self.text(
             Medium,
             0.25,
@@ -2538,11 +2559,11 @@ impl<'a> Pen<'a> {
             y + self.px(2.34),
             width,
             self.p.dim,
-            "Mantén el panel abierto hasta que termine.",
+            "La copia sigue aunque cierres el panel.",
         );
         let bottom = y + well.h + self.px(GUTTER);
-        if !s.work.can_cancel_copy() {
-            return bottom + pad;
+        if !s.can_cancel_copy() {
+            return self.legend(s, bottom);
         }
         let bottom = self.list(
             bottom,
@@ -2550,7 +2571,7 @@ impl<'a> Pen<'a> {
             &[Row {
                 mark: Lead::Glyph(icons::X, self.p.text),
                 title: "Cancelar copia".into(),
-                tail: Tail::Text("Esc".into()),
+                tail: Tail::Text("Intro".into()),
             }],
         );
         let label = item.label();
@@ -2560,14 +2581,12 @@ impl<'a> Pen<'a> {
 
     fn confirm(&mut self, s: &State) -> f32 {
         let Some(request) = &s.work.request else {
-            return self.header(s, "Confirmar", "", &[]);
+            return match &s.copy {
+                Some(copy) => self.copying(s, copy),
+                None => self.header(s, "Confirmar", "", &[]),
+            };
         };
         if s.work.busy {
-            if let Some(item) = request.copy_source()
-                && let Some(stage) = s.work.copying
-            {
-                return self.copying(s, item, stage);
-            }
             return self.empty(
                 self.px(PAD),
                 icons::CLOCK,
@@ -3508,6 +3527,7 @@ impl<'a> Pen<'a> {
             folded: false,
             width: 1520,
             height: 950,
+            copy: None,
         }
         .render(None, &pins, s.rehearsal, &[], false, modules);
         let width = (self.w - self.px(0.65)).min(strip.image.w as f32 * self.u / 140.);
@@ -4000,10 +4020,10 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
             return hints;
         }
         Page::Name => return vec![(if s.keys { "Menú" } else { "A" }, "Continuar"), b],
+        Page::Confirm if s.can_cancel_copy() => return vec![("A", "Cancelar copia"), b],
+        Page::Confirm if s.showing_copy() => return vec![b],
         Page::Confirm => {
-            return if s.work.can_cancel_copy() {
-                vec![("A B", "Cancelar copia")]
-            } else if s.work.busy {
+            return if s.work.busy {
                 vec![]
             } else {
                 vec![("A", "Elegir"), b]
@@ -4506,9 +4526,22 @@ fn side(s: &State, p: &Palette, l: &Layout, i: usize, area: Rect) -> Sheet {
 }
 
 /// What B does here. The panel stays ready when it is only hidden.
+/// The progress of the copy, as short as the header needs it.
+fn copy_status(stage: crate::files::CopyStage) -> String {
+    use crate::files::CopyStage;
+    match stage {
+        CopyStage::Preparing => "Preparando copia…".into(),
+        CopyStage::Copying(n) => format!("Copiando · {} %", n.min(99)),
+        CopyStage::Checking => "Comprobando copia…".into(),
+        CopyStage::Cancelling => "Cancelando copia…".into(),
+    }
+}
+
 fn way_out(s: &State) -> (char, &'static str) {
     match s.nav.page() {
         Page::Edit | Page::Visibility => (icons::X, "Descartar"),
+        // Leaving the progress screen cancels nothing.
+        Page::Confirm if s.showing_copy() => (icons::X, "Volver"),
         Page::Replace | Page::Confirm | Page::Name => (icons::X, "Cancelar"),
         Page::Library | Page::Files if s.typing => (icons::X, "Cerrar"),
         Page::Files if !s.files.query.is_empty() => (icons::X, "Borrar"),
@@ -5019,10 +5052,7 @@ pub(crate) mod tests {
 
     #[test]
     fn duplicate_needs_confirmation_and_keeps_cancellation_available() {
-        use crate::{
-            files::{CopyStage, Listing},
-            tasks::Request,
-        };
+        use crate::{files::Listing, tasks::Request};
         let mut s = state(Page::Files, 0);
         assert!(s.files.enter(1));
         s.files.finish(Some(Listing::sample_documents()), None);
@@ -5043,12 +5073,14 @@ pub(crate) mod tests {
                     .name
                     .contains("Costa norte - copia.jpg")
             );
-            s.work.busy = true;
-            s.work.copying = Some(CopyStage::Copying(64));
-            assert!(s.work.can_cancel_copy());
+            let request = s.work.request.take().unwrap();
+            s.copy = Some(copying(&s, request.copy_source().unwrap().clone(), 64));
+            assert!(s.can_cancel_copy());
             let f = frame(&s, w, h);
             check(&f, "duplicate progress");
             assert!(f.target(CARD).unwrap().name.contains("Cancelar copia"));
+            s.work.request = Some(request);
+            s.copy = None;
         }
     }
 
@@ -5631,17 +5663,29 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn only_a_running_copy_exposes_cancellation_and_the_reported_percent() {
-        use crate::files::{CopyStage, Listing, Operation};
+    fn copying(s: &State, item: crate::files::Item, percent: u8) -> crate::tasks::Copying {
+        crate::tasks::Copying {
+            item,
+            destination: s.files.location.clone(),
+            stage: crate::files::CopyStage::Copying(percent),
+        }
+    }
+
+    fn documents_with_a_copy() -> State {
         let mut s = State::default();
         s.nav.push(Page::Files);
-        s.files.enter(1);
-        s.files.finish(Some(Listing::sample_documents()), None);
-        let item = s.files.item(0).unwrap();
-        s.work.request = Some(crate::tasks::Request::Change(Operation::Copy(item)));
+        assert!(s.files.enter(1));
+        s.files
+            .finish(Some(crate::files::Listing::sample_documents()), None);
+        s.copy = Some(copying(&s, s.files.item(0).unwrap(), 37));
+        s
+    }
+
+    #[test]
+    fn only_a_running_copy_exposes_cancellation_and_the_reported_percent() {
+        use crate::files::CopyStage;
+        let mut s = documents_with_a_copy();
         s.nav.push(Page::Confirm);
-        s.work.busy = true;
         for (w, h) in SCREENS {
             for phase in [
                 CopyStage::Preparing,
@@ -5649,26 +5693,73 @@ pub(crate) mod tests {
                 CopyStage::Checking,
                 CopyStage::Cancelling,
             ] {
-                s.work.copying = Some(phase);
+                s.copy.as_mut().unwrap().stage = phase;
                 let f = frame(&s, w, h);
                 check(&f, "copying");
                 assert!(f.target(CARD + 1).is_none());
+                assert_eq!(f.target(HEADER_BACK).unwrap().name, "Volver");
                 assert_eq!(s.items(), usize::from(phase != CopyStage::Cancelling));
                 assert_eq!(f.target(CARD).is_some(), phase != CopyStage::Cancelling);
+                assert_eq!(hints(&s).last(), Some(&("B", "Volver")));
                 if phase == CopyStage::Copying(37) {
                     let label = f.target(CARD).unwrap().label();
                     assert!(label.contains("37 %") && label.starts_with("Cancelar copia"));
+                    assert!(hints(&s).contains(&("A", "Cancelar copia")));
                 }
             }
         }
-        s.work.copying = Some(CopyStage::Preparing);
+        // Another change waiting to be confirmed is not the progress screen.
         s.work.request = Some(crate::tasks::Request::Rehearse);
-        assert!(!s.work.can_cancel_copy());
+        assert!(!s.showing_copy() && !s.can_cancel_copy());
+        assert_eq!(s.items(), 2);
+    }
+
+    #[test]
+    fn files_shows_the_copy_and_leads_back_to_it_from_every_menu() {
+        use crate::files::CopyStage;
+        let mut s = documents_with_a_copy();
+        assert!(!s.showing_copy());
+        for index in [None, Some(0)] {
+            let menu = s.file_actions(index).unwrap();
+            assert_eq!(menu.entries[0], Task::CopyStatus);
+        }
+        for (w, h) in SCREENS {
+            let f = frame(&s, w, h);
+            check(&f, "files while copying");
+            let actions = f.target(EXTRA).unwrap();
+            assert!(actions.label().ends_with("Copiando · 37 %"));
+            assert!(!actions.name.contains('%'));
+        }
+        let before = frame(&s, 1280, 800);
+        s.copy.as_mut().unwrap().stage = CopyStage::Copying(38);
+        let after = frame(&s, 1280, 800);
+        assert!(after.same_commands(&before.targets));
+        assert!(
+            before
+                .islands
+                .iter()
+                .zip(&after.islands)
+                .any(|(a, b)| a.face != b.face)
+        );
+        s.copy = None;
+        assert!(
+            !s.file_actions(None)
+                .unwrap()
+                .entries
+                .contains(&Task::CopyStatus)
+        );
+        assert!(
+            !frame(&s, 1280, 800)
+                .target(EXTRA)
+                .unwrap()
+                .label()
+                .contains('%')
+        );
     }
 
     #[test]
     fn a_reading_that_changes_by_itself_is_still_the_same_command() {
-        use crate::files::{CopyStage, Listing, Operation};
+        use crate::files::{CopyStage, Listing};
         let keeps = |s: &mut State, what: &str, change: fn(&mut State)| {
             let before = frame(s, 1280, 800).targets;
             change(s);
@@ -5696,18 +5787,17 @@ pub(crate) mod tests {
         assert!(s.files.enter(1));
         s.files.finish(Some(Listing::sample_documents()), None);
         let item = s.files.item(0).unwrap();
-        s.work.request = Some(crate::tasks::Request::Change(Operation::Copy(item)));
+        s.copy = Some(copying(&s, item, 0));
         s.nav.push(Page::Confirm);
-        s.work.busy = true;
-        s.work.copying = Some(CopyStage::Preparing);
+        s.copy.as_mut().unwrap().stage = CopyStage::Preparing;
         keeps(&mut s, "copy", |s| {
-            s.work.copying = Some(CopyStage::Copying(8))
+            s.copy.as_mut().unwrap().stage = CopyStage::Copying(8)
         });
         keeps(&mut s, "percent", |s| {
-            s.work.copying = Some(CopyStage::Copying(9))
+            s.copy.as_mut().unwrap().stage = CopyStage::Copying(9)
         });
         let before = frame(&s, 1280, 800).targets;
-        s.work.copying = Some(CopyStage::Cancelling);
+        s.copy.as_mut().unwrap().stage = CopyStage::Cancelling;
         assert!(!frame(&s, 1280, 800).same_commands(&before));
     }
 

@@ -11,14 +11,16 @@ use legion_panel::{
     area, audio, brightness,
     canvas::legible,
     desktop::{self, Window},
-    files::{Browser, Change, CopyProgress, CopyStage, Listing, Operation, Preview},
+    files::{
+        Browser, Change, CopyProgress, CopyStage, Item, Listing, Location, Operation, Preview,
+    },
     input::{Action, Input},
     keyboard::{self as kb, Cap},
     launch::{self, App, FavoriteEditor},
     media::{self, Command, Watch},
     mixer,
     panel::{Deadline, Effect, Guard, MUSIC, PAD_SETTING, Page, is_game_client, move_origin_last},
-    tasks::{Command as Task, Menu, Request, Target as Subject, Tasks},
+    tasks::{Command as Task, Copying, Menu, Request, Target as Subject, Tasks},
     tray,
     ui::*,
 };
@@ -30,6 +32,9 @@ use std::{
         mpsc::{self, Receiver},
     },
     time::Duration,
+};
+use windows_sys::Win32::System::Power::{
+    ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
 };
 
 struct TileArea {
@@ -118,15 +123,33 @@ const HELD: u64 = 700;
 const RECENT: u64 = 300_000;
 /// The touch keyboard that has not come out by then is not going to.
 const PATIENCE: u64 = 900;
+const UNCHECKED: &str = "Comprueba el destino antes de volver a intentarlo.";
 const NO_LIGHT: &str = "El brillo no se puede cambiar desde aquí. Prueba en «Pantalla».";
 
+/// Asks Windows not to suspend while this thread works. The screen may go off.
+struct Awake;
+impl Awake {
+    fn begin() -> Self {
+        // SAFETY: only changes the flags of the calling thread.
+        unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
+        Self
+    }
+}
+impl Drop for Awake {
+    fn drop(&mut self) {
+        // SAFETY: as above, on the same thread.
+        unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+    }
+}
+
 /// One slow call on its own thread. It loses its permission when the panel stops
-/// being in front, when nobody waits for it and after a few seconds.
+/// being in front, when nobody waits for it and after a few seconds. A copy only
+/// loses it when cancelled or when the flight app opens.
 pub(super) struct Job<T> {
     cancel: Arc<AtomicBool>,
     receiver: Receiver<T>,
     pub(super) deadline: Deadline,
-    limit: u64,
+    limit: Option<u64>,
 }
 
 impl<T: Send + 'static> Job<T> {
@@ -143,10 +166,33 @@ impl<T: Send + 'static> Job<T> {
         limit: u64,
         work: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static,
     ) -> Option<Self> {
+        let owner = owner as isize;
+        Self::spawn(session, Some(limit), move |current| {
+            work(&|| {
+                current()
+                    && desktop::allowed()
+                    && unsafe {
+                        GetForegroundWindow() as isize == owner && IsIconic(owner as HWND) == 0
+                    }
+                    && current()
+            })
+        })
+    }
+    /// Without a window, a session or a time limit, and keeping Windows awake.
+    fn background(work: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static) -> Option<Self> {
+        Self::spawn(SESSION.id(), None, move |current| {
+            let _awake = Awake::begin();
+            work(&|| current() && desktop::allowed())
+        })
+    }
+    fn spawn(
+        session: usize,
+        limit: Option<u64>,
+        work: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static,
+    ) -> Option<Self> {
         let (sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let token = Arc::clone(&cancel);
-        let owner = owner as isize;
         let deadline = Deadline {
             started: now(),
             session,
@@ -154,17 +200,11 @@ impl<T: Send + 'static> Job<T> {
         std::thread::Builder::new()
             .name("system-control".into())
             .spawn(move || {
-                let current =
-                    || !token.load(Ordering::Acquire) && deadline.within(&SESSION, now(), limit);
-                let permitted = || {
-                    current()
-                        && desktop::allowed()
-                        && unsafe {
-                            GetForegroundWindow() as isize == owner && IsIconic(owner as HWND) == 0
-                        }
-                        && current()
+                let current = || {
+                    !token.load(Ordering::Acquire)
+                        && limit.is_none_or(|limit| deadline.within(&SESSION, now(), limit))
                 };
-                let _ = sender.send(work(&permitted));
+                let _ = sender.send(work(&current));
             })
             .ok()?;
         Some(Self {
@@ -180,7 +220,11 @@ impl<T: Send + 'static> Job<T> {
         // started *after* this frame's timestamp. Sample the clock here so
         // its first poll cannot look like a backwards clock and cancel it.
         match self.receiver.try_recv() {
-            Err(mpsc::TryRecvError::Empty) if self.deadline.within(&SESSION, now(), self.limit) => {
+            Err(mpsc::TryRecvError::Empty)
+                if self
+                    .limit
+                    .is_none_or(|limit| self.deadline.within(&SESSION, now(), limit)) =>
+            {
                 None
             }
             result => Some(result.ok()),
@@ -191,6 +235,20 @@ impl<T> Drop for Job<T> {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release)
     }
+}
+
+/// The copy at work and what it was asked to do.
+struct Transfer {
+    job: Job<Result<Change, &'static str>>,
+    progress: Arc<CopyProgress>,
+    operation: Operation,
+}
+
+/// How a copy went, kept until there is a panel to say it on.
+struct Finished {
+    operation: Operation,
+    folder: Location,
+    result: Result<String, &'static str>,
 }
 
 pub(super) struct Shell {
@@ -245,7 +303,8 @@ pub(super) struct Shell {
     light_read: bool,
     folder: Option<Job<Option<Listing>>>,
     preview: Option<Job<Preview>>,
-    progress: Option<Arc<CopyProgress>>,
+    copy: Option<Transfer>,
+    finished: Option<Finished>,
     change: Option<Job<Result<Change, &'static str>>>,
     confirm_after: u64,
     cursor: Option<(String, usize)>,
@@ -326,7 +385,8 @@ impl Shell {
             light_read: false,
             folder: None,
             preview: None,
-            progress: None,
+            copy: None,
+            finished: None,
             change: None,
             confirm_after: 0,
             cursor: None,
@@ -976,6 +1036,7 @@ impl Shell {
         self.icons.settle(Duration::from_millis(40));
         self.dress();
         self.news = false;
+        self.poll_copy();
         self.render();
         // Window enumeration can take time. Do not steal focus from
         // another app if the user moved on while the panel was loading.
@@ -1009,6 +1070,9 @@ impl Shell {
             },
             move || SESSION.valid(session),
         );
+        if self.report_copy() {
+            self.render();
+        }
     }
 
     /// Before leaving. Windows forgets that the keyboard has to go if another
@@ -1044,7 +1108,17 @@ impl Shell {
         self.music = None;
         self.folder = None;
         self.preview = None;
-        self.progress = None;
+        // Only leaving the program ends a copy, with the same grace.
+        if self.exit
+            && let Some(transfer) = self.copy.take()
+        {
+            transfer.job.cancel.store(true, Ordering::Release);
+            let _ = transfer
+                .job
+                .receiver
+                .recv_timeout(Duration::from_millis(500));
+            self.s.copy = None;
+        }
         if let Some(job) = self.change.take() {
             job.cancel.store(true, Ordering::Release);
             // Give CopyFileEx a chance to remove its incomplete destination
@@ -1207,14 +1281,11 @@ impl Shell {
 
     fn finish_jobs(&mut self) -> bool {
         let change = self.change.as_ref().and_then(Job::poll);
-        let completed = change.is_some();
+        let completed = change.is_some() | self.poll_copy();
         if let Some(result) = change {
             self.change = None;
-            self.progress = None;
             self.s.work.busy = false;
             let (transfer, saved) = match self.s.work.request.as_ref() {
-                Some(Request::Change(Operation::Copy(_))) => (true, "Copia completada."),
-                Some(Request::Change(Operation::Duplicate(..))) => (false, "Duplicado creado."),
                 Some(Request::Change(Operation::Move(_))) => (true, "Elemento movido."),
                 Some(Request::Change(Operation::Trash(_))) => {
                     (false, "En la Papelera. Puedes deshacerlo desde Acciones.")
@@ -1229,12 +1300,10 @@ impl Shell {
                 self.s.work.request,
                 Some(Request::Change(Operation::Trash(_)))
             );
-            let timeout = match self.s.work.request.as_ref().and_then(Request::copy_source) {
-                Some(item) if item.is_dir() => {
-                    "Comprueba si quedó una «Copia incompleta» en el destino."
-                }
-                _ if deleted => "Comprueba la Papelera antes de volver a intentarlo.",
-                _ => "Comprueba el destino antes de volver a intentarlo.",
+            let unknown = if deleted {
+                "Comprueba la Papelera antes de volver a intentarlo."
+            } else {
+                UNCHECKED
             };
             let beside = match self.s.work.menu.as_ref().map(|menu| &menu.target) {
                 Some(&Subject::Entry(_, at)) if deleted => self.s.files.beside(at),
@@ -1251,11 +1320,12 @@ impl Shell {
                     self.read_folder(Some((beside.unwrap_or(name), 0)));
                 }
                 other => {
-                    self.tell(other.and_then(Result::err).unwrap_or(timeout));
+                    self.tell(other.and_then(Result::err).unwrap_or(unknown));
                     self.read_folder(None);
                 }
             }
         }
+        let reported = self.report_copy();
         let light = self.light.as_ref().and_then(Job::poll);
         let player = self.player.as_ref().and_then(Job::poll);
         let listing = self
@@ -1274,16 +1344,8 @@ impl Shell {
                 );
             }
         }
-        let mut advanced = false;
-        if let Some(progress) = &self.progress
-            && self.s.work.copying != Some(CopyStage::Cancelling)
-        {
-            let at = Some(progress.current());
-            advanced = self.s.work.copying != at;
-            self.s.work.copying = at;
-        }
         let any = completed
-            || advanced
+            || reported
             || status.is_some()
             || preview.is_some()
             || listing.is_some()
@@ -1337,6 +1399,136 @@ impl Shell {
             }
         }
         any
+    }
+
+    /// Takes what the copy has to say, on screen or not. True if it changed.
+    pub fn poll_copy(&mut self) -> bool {
+        let Some(transfer) = &self.copy else {
+            return false;
+        };
+        let Some(result) = transfer.job.poll() else {
+            let stage = transfer.progress.current();
+            let going = self.s.copy.as_mut();
+            return going
+                .filter(|copy| copy.stage != CopyStage::Cancelling)
+                .is_some_and(|copy| std::mem::replace(&mut copy.stage, stage) != stage);
+        };
+        if let (Some(transfer), Some(copy)) = (self.copy.take(), self.s.copy.take()) {
+            self.finished = Some(Finished {
+                operation: transfer.operation,
+                folder: copy.destination,
+                result: result.unwrap_or(Err(UNCHECKED)).map(|change| change.name),
+            });
+        }
+        true
+    }
+
+    /// Says how the last copy went and rereads its folder if it is on screen.
+    /// Whoever is elsewhere stays there.
+    fn report_copy(&mut self) -> bool {
+        if !self.visible {
+            return false;
+        }
+        let Some(done) = self.finished.take() else {
+            return false;
+        };
+        if self.s.nav.page() == Page::Confirm
+            && self.s.work.request.is_none()
+            && self.s.copy.is_none()
+        {
+            self.leave_actions();
+        }
+        let copied = matches!(done.operation, Operation::Copy(_));
+        let name = match done.result {
+            Ok(name) => {
+                self.tell(if copied {
+                    "Copia completada."
+                } else {
+                    "Duplicado creado."
+                });
+                self.s.work.undo = None;
+                Some((name, 0))
+            }
+            Err(error) => {
+                self.tell(error);
+                // Ready to paste again, unless something else is by now.
+                if copied && self.s.work.transfer.is_none() {
+                    self.s.work.transfer = Some(done.operation);
+                }
+                None
+            }
+        };
+        if self.s.nav.page() == Page::Files
+            && !self.s.typing
+            && self.s.files.query.is_empty()
+            && self.s.files.location.same_folder(&done.folder)
+        {
+            self.read_folder(name);
+        }
+        true
+    }
+
+    pub fn copy_percent(&self) -> Option<u8> {
+        self.s.copy.as_ref().map(|copy| copy.stage.percent())
+    }
+
+    fn start_copy(&mut self, operation: Operation, item: Item) {
+        let destination = self.s.files.location.clone();
+        let progress = Arc::new(CopyProgress::default());
+        let (location, worker) = (destination.clone(), Arc::clone(&progress));
+        let wanted = operation.clone();
+        let Some(job) =
+            Job::background(move |permit| location.change_with_progress(wanted, permit, &worker))
+        else {
+            return self.tell("No se pudo iniciar la operación.");
+        };
+        // The pending paste is under way. A duplicate leaves it alone.
+        if matches!(operation, Operation::Copy(_)) {
+            self.s.work.transfer = None;
+        }
+        self.s.copy = Some(Copying {
+            item,
+            destination,
+            stage: CopyStage::Preparing,
+        });
+        self.copy = Some(Transfer {
+            job,
+            progress,
+            operation,
+        });
+        self.show_copy();
+    }
+
+    fn show_copy(&mut self) {
+        self.leave_actions();
+        self.s.nav.push(Page::Confirm);
+        self.s.nav.select(0);
+        // Nor can the press that led here cancel it.
+        self.confirm_after = now() + 350;
+        self.rearm_pad();
+    }
+
+    /// True, and said, while leaving would cut a copy short.
+    fn copy_holds_exit(&mut self) -> bool {
+        self.poll_copy();
+        let held = self.copy.is_some();
+        if held {
+            self.tell("Hay una copia en curso. Espera o cancélala antes.");
+        }
+        held
+    }
+
+    /// Leaving by choice. Closing from outside does not come through here.
+    pub fn quit(&mut self) {
+        if !self.copy_holds_exit() {
+            self.exit = true;
+        } else {
+            if !self.active() {
+                self.open();
+                self.copy_holds_exit();
+            }
+            self.render();
+        }
     }
 
     pub fn reload(&mut self) {
@@ -1597,6 +1789,9 @@ impl Shell {
                 });
                 self.tell("Elige el destino en la otra pestaña y pulsa «Pegar aquí».");
             }
+            (Task::CopyStatus, _) if self.s.copy.is_some() => self.show_copy(),
+            // It ended with the menu open: the notice has already said how.
+            (Task::CopyStatus, _) => self.leave_actions(),
             (Task::CancelTransfer, _) => {
                 self.s.work.transfer = None;
                 self.leave_actions();
@@ -1642,6 +1837,9 @@ impl Shell {
         }
     }
     fn confirm_task(&mut self, index: usize) {
+        if self.s.work.request.is_none() {
+            return self.cancel_copy();
+        }
         if index == 0 {
             return self.leave_actions();
         }
@@ -1655,6 +1853,9 @@ impl Shell {
         let game = matches!(&request, Request::Open(_, Some(to)) if launch::is_game_link(to));
         match request {
             Request::Rehearse => {
+                if self.copy_holds_exit() {
+                    return;
+                }
                 self.start_rehearsal = !self.s.rehearsal;
                 self.exit = true;
             }
@@ -1671,27 +1872,24 @@ impl Shell {
             }
             Request::Close(w) => self.manage_window(Task::Close, &w),
             Request::Change(operation) => {
+                // One change of files at a time. What was prepared stays.
+                if self.copy.is_some() {
+                    return self.tell("Espera a que termine la copia en curso.");
+                }
+                if let Some(item) = operation.copy_source().cloned() {
+                    return self.start_copy(operation, item);
+                }
                 let location = self.s.files.location.clone();
-                let copying = operation.copy_source().is_some();
                 // The shell measures a whole folder before recycling it.
-                let limit = if copying || matches!(operation, Operation::Trash(_)) {
-                    Deadline::COPY_MS
+                let limit = if matches!(operation, Operation::Trash(_)) {
+                    Deadline::TRASH_MS
                 } else {
                     Deadline::TIMEOUT_MS
                 };
-                let progress = Arc::new(CopyProgress::default());
-                let worker = Arc::clone(&progress);
                 self.change = Job::start_for(self.hwnd, self.session, limit, move |permit| {
-                    location.change_with_progress(operation, permit, &worker)
+                    location.change_with_progress(operation, permit, &CopyProgress::default())
                 });
                 self.s.work.busy = self.change.is_some();
-                if self.s.work.busy && copying {
-                    self.progress = Some(progress);
-                    self.s.work.copying = Some(CopyStage::Preparing);
-                    self.s.nav.select(0);
-                    self.confirm_after = now() + 350;
-                    self.rearm_pad();
-                }
                 if !self.s.work.busy {
                     self.tell("No se pudo iniciar la operación.")
                 }
@@ -2267,7 +2465,7 @@ impl Shell {
                 self.s.nav.push(Page::DesktopStatus);
                 self.read_status();
             }
-            9 => self.exit = true,
+            9 => self.quit(),
             _ => self.slider_hint(),
         }
     }
@@ -2338,6 +2536,9 @@ impl Shell {
             return;
         }
         let page = self.s.nav.page();
+        if page == Page::Game && i == 1 && !self.s.rehearsal && self.copy_holds_exit() {
+            return;
+        }
         if page == Page::Game && i == 1 && !self.guard.can_start_game(now()) {
             self.tell("Confirma de nuevo para salir y abrir el juego.");
             return;
@@ -2512,18 +2713,17 @@ impl Shell {
         }
     }
     fn cancel_copy(&mut self) {
-        if !self.s.work.can_cancel_copy()
-            || self.s.nav.page() != Page::Confirm
+        if !self.s.can_cancel_copy()
             || now() < self.confirm_after
             || !self.active()
             || !self.view.card_ready()
         {
             return;
         }
-        if let Some(job) = &self.change {
-            job.cancel.store(true, Ordering::Release);
+        if let (Some(transfer), Some(copy)) = (&self.copy, &mut self.s.copy) {
             // Keep the receiver until the worker reports the real outcome.
-            self.s.work.copying = Some(CopyStage::Cancelling);
+            transfer.job.cancel.store(true, Ordering::Release);
+            copy.stage = CopyStage::Cancelling;
             self.rearm_pad();
             self.render();
         }
@@ -2531,9 +2731,6 @@ impl Shell {
 
     fn act(&mut self, a: Action) {
         if self.s.work.busy {
-            if matches!(a, Action::Back | Action::Confirm) {
-                self.cancel_copy();
-            }
             return;
         }
         if !self.permitted() || !self.active() {
@@ -2805,9 +3002,6 @@ impl Shell {
     /// makes sense: elsewhere it would land on whatever the first one opened.
     fn press(&mut self, id: usize, again: bool) {
         if self.s.work.busy {
-            if !again && matches!(id, BACK | ACCEPT | CARD | HEADER_BACK) {
-                self.cancel_copy();
-            }
             return;
         }
         if !self.permitted() || !self.active() {
@@ -3290,7 +3484,7 @@ mod tests {
                 started: now(),
             },
             cancel: Arc::new(AtomicBool::new(false)),
-            limit: Deadline::TIMEOUT_MS,
+            limit: Some(Deadline::TIMEOUT_MS),
         };
         // A frame timestamp taken before the follow-up starts would fail
         // the strict deadline. The pending read must instead stay alive.
@@ -3301,6 +3495,88 @@ mod tests {
         assert_eq!(job.poll(), Some(Some(42)));
         drop(sender);
         assert_eq!(job.poll(), Some(None));
+    }
+
+    fn copying(shell: &mut Shell) -> (mpsc::Sender<Result<Change, &'static str>>, Arc<AtomicBool>) {
+        // A known folder card stands for any item: nothing here touches it.
+        let files = Browser::default();
+        let item = files.item(0).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        shell.s.copy = Some(Copying {
+            item: item.clone(),
+            destination: files.location.clone(),
+            stage: CopyStage::Preparing,
+        });
+        shell.copy = Some(Transfer {
+            job: Job {
+                receiver,
+                cancel: Arc::clone(&cancel),
+                // Long gone, in another session: a copy does not care.
+                deadline: Deadline {
+                    session: SESSION.id().wrapping_sub(1),
+                    started: 0,
+                },
+                limit: None,
+            },
+            progress: Arc::default(),
+            operation: Operation::Copy(item),
+        });
+        (sender, cancel)
+    }
+
+    #[test]
+    fn hiding_the_panel_keeps_the_copy_and_only_leaving_cancels_it() {
+        let mut shell = Shell::new(std::ptr::null_mut(), false);
+        let (_sender, cancel) = copying(&mut shell);
+        shell.hide();
+        assert!(!shell.poll_copy() && shell.copy.is_some() && shell.s.copy.is_some());
+        assert!(!cancel.load(Ordering::Acquire));
+        assert!(shell.copy_holds_exit() && !shell.exit);
+        shell.exit = true;
+        shell.hide();
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(shell.copy.is_none() && shell.s.copy.is_none());
+    }
+
+    #[test]
+    fn a_copy_that_ends_out_of_sight_waits_to_be_told() {
+        let mut shell = Shell::new(std::ptr::null_mut(), false);
+        let (sender, _) = copying(&mut shell);
+        sender.send(Err("Operación cancelada.")).unwrap();
+        assert!(shell.poll_copy());
+        shell.hide();
+        assert!(!shell.report_copy() && shell.finished.is_some());
+        assert!(shell.copy_percent().is_none() && !shell.copy_holds_exit());
+        shell.visible = true;
+        assert!(shell.report_copy());
+        assert_eq!(shell.s.notice, "Operación cancelada.");
+        assert!(!shell.report_copy());
+    }
+
+    #[test]
+    fn a_background_job_needs_no_window_and_releases_the_computer() {
+        let job = Job::background(|permitted| {
+            // SAFETY: flags of this thread only; returns the previous ones.
+            let held = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
+            (
+                permitted() == desktop::allowed(),
+                held & ES_SYSTEM_REQUIRED != 0,
+            )
+        })
+        .unwrap();
+        assert_eq!(
+            job.receiver.recv_timeout(Duration::from_secs(5)),
+            Ok((true, true))
+        );
+        std::thread::spawn(|| {
+            drop(Awake::begin());
+            // SAFETY: as above.
+            let after = unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+            assert_eq!(after & ES_SYSTEM_REQUIRED, 0);
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
