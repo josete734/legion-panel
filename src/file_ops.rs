@@ -121,10 +121,11 @@ enum PreviewKind {
     Photo,
 }
 
-/// Windows knows of more types that run code than the list does.
+/// Windows knows of more types that run code than the list does. It takes for
+/// one of them whatever has no extension, as folders do not.
 fn script(ext: &str) -> bool {
     #[cfg(windows)]
-    {
+    if !ext.is_empty() {
         use windows_sys::Win32::UI::Shell::AssocIsDangerous;
         let dotted = os::wide(Path::new(&format!(".{ext}")));
         // SAFETY: the string is NUL-terminated and outlives the call.
@@ -153,7 +154,7 @@ fn follow(url: bool, target: &str, options: &str) -> Option<String> {
         let program = matches!(ext, "exe" | "msi");
         local_path(target)
             && (program || !script(ext))
-            && (options.is_empty() || !INTERPRETERS.contains(&file))
+            && (options.is_empty() || !(ext.is_empty() || INTERPRETERS.contains(&file)))
     };
     allowed.then_some(shown)
 }
@@ -2656,6 +2657,7 @@ mod tests {
         ] {
             assert_eq!(opens(true, target, "").is_some(), allowed, "{target}");
         }
+            (r"C:\Windows\System32\cmd", "/c echo"),
     }
 
     #[cfg(windows)]
@@ -2703,10 +2705,14 @@ mod tests {
         fs::write(f.0.join("g.url"), "nada").unwrap();
         fs::write(f.0.join("h.txt"), "nada").unwrap();
         let b = f.browser();
-        let leads = |i| b.item(i).unwrap().leads_to();
-        let notepad = format!(r"{system}\notepad.exe");
+        // Windows writes its own folder in more than one way.
+        let leads = |i| {
+            let to = b.item(i).unwrap().leads_to()?;
+            Ok(to.map(|to| to.to_lowercase()))
+        };
+        let notepad = format!(r"{system}\notepad.exe").to_lowercase();
         assert_eq!(leads(0), Ok(Some(notepad.clone())));
-        assert_eq!(leads(1), Ok(Some(format!(r"{notepad} C:\con espacio.txt"))));
+        assert_eq!(leads(1), Ok(Some(format!(r"{notepad} c:\con espacio.txt"))));
         assert_eq!(leads(2), Err(UNFOLLOWED));
         assert_eq!(leads(3), Ok(Some("https://example.com/a?b=1".into())));
         assert_eq!(leads(4), Ok(Some("steam://rungameid/730".into())));
