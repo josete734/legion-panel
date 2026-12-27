@@ -13,6 +13,13 @@ const VERSION: &str = "legion-panel-favorites-v1";
 const APPS: &str = r"shell:AppsFolder\";
 /// How the shortcuts that game stores leave in Start begin.
 const GAMES: [&str; 3] = ["steam://", "com.epicgames.launcher://", "uplay://"];
+/// The only tools of Windows that the Library offers, by program and not by name.
+const TOOLS: [&str; 3] = [
+    r":\windows\system32\taskmgr.exe",
+    r":\windows\system32\cmd.exe",
+    r":\windows\system32\msinfo32.exe",
+];
+const CONTROL_PANEL: &str = "Microsoft.Windows.ControlPanel";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct App {
@@ -154,13 +161,20 @@ pub struct Installed {
 }
 
 impl Installed {
-    /// Leaves out the tools of Windows, documents, links and uninstallers.
+    /// A console with arguments is some other tool's prompt.
+    fn tool(&self, path: &str) -> bool {
+        TOOLS.iter().any(|tool| path.ends_with(tool))
+            && (self.options.is_none() || !path.ends_with(r"\cmd.exe"))
+    }
+
+    /// Leaves out most tools of Windows, documents, links and uninstallers.
     fn useful(&self) -> bool {
         let useful = match self.path.as_deref().map(str::to_lowercase) {
+            _ if self.id == CONTROL_PANEL => true,
             None => self.id.contains('!'),
             Some(path) if path.ends_with(".exe") => {
                 let file = path.rsplit('\\').next().unwrap_or_default();
-                !path.contains(r":\windows\") && !file.starts_with("unins")
+                self.tool(&path) || !path.contains(r":\windows\") && !file.starts_with("unins")
             }
             Some(path) => is_game_link(&path),
         };
@@ -168,12 +182,16 @@ impl Installed {
         let cometa = [Some(&self.name), Some(&self.id), self.path.as_ref()]
             .into_iter()
             .flatten()
-            .map(|s| s.to_lowercase())
-            .any(|s| s.contains("cometa") || s.contains("ally-neo"));
+            .any(|s| flight_app(s));
         // The identifier becomes a line in the file of favorites.
         let sound = self.id.len() <= ID_LIMIT && !self.id.contains(char::is_control);
         useful && !cometa && sound && legible(&self.name)
     }
+}
+
+pub(crate) fn flight_app(s: &str) -> bool {
+    let s = s.to_lowercase();
+    s.contains("cometa") || s.contains("ally-neo")
 }
 
 fn is_game_link(s: &str) -> bool {
@@ -1101,6 +1119,7 @@ mod tests {
             names,
             [
                 "7-Zip File Manager",
+                "Administrador de tareas",
                 "AMD Software",
                 "Battle.net",
                 "Bloc de notas",
@@ -1133,6 +1152,8 @@ mod tests {
         assert_eq!(exe("chiaki-ng"), "chiaki.exe");
         assert_eq!(exe("Battle.net"), "Battle.net.exe");
         for name in [
+            // With its arguments it never takes the window of another.
+            "Administrador de tareas",
             "chiaki-ng (OpenGL)",
             "Counter-Strike 2",
             "LegionSpace",
@@ -1267,6 +1288,40 @@ mod tests {
             assert!(!entry(name, id, path).useful(), "{name} {id} {path:?}");
         }
         assert!(entry("Largo", &long[4..], None).useful());
+    }
+
+    #[test]
+    fn only_four_tools_of_windows_are_offered() {
+        let system = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}";
+        let tool = |file: &str, options: Option<&str>| Installed {
+            name: "Herramienta".into(),
+            id: format!(r"{system}\{file}"),
+            path: Some(format!(r"C:\WINDOWS\system32\{file}")),
+            options: options.map(String::from),
+        };
+        let panel = |path| entry("Panel de control", CONTROL_PANEL, path);
+        for useful in [
+            tool("Taskmgr.exe", Some("/7")),
+            tool("cmd.exe", None),
+            tool("msinfo32.exe", None),
+            panel(None),
+            panel(Some("::{26EE0668-A00A-44D7-9371-BEB064C98683}")),
+        ] {
+            assert!(useful.useful(), "{useful:?}");
+        }
+        for other in [
+            tool("cleanmgr.exe", None),
+            tool("services.msc", None),
+            tool("osk.exe", None),
+            tool("cmd.exe", Some(r"/k C:\nodejs\nodevars.bat")),
+            entry(
+                "Símbolo del sistema",
+                "x",
+                Some(r"C:\WINDOWS\SysWOW64\cmd.exe"),
+            ),
+        ] {
+            assert!(!other.useful(), "{other:?}");
+        }
     }
 
     #[test]

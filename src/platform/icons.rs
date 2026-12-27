@@ -877,6 +877,20 @@ mod tests {
             start.elapsed()
         );
         assert!(apps.iter().any(|app| !app.known()));
+        // The tools of Windows that the filter lets through by their program.
+        let sources: Vec<_> = apps
+            .iter()
+            .filter_map(|app| app.source())
+            .map(|s| s.to_lowercase())
+            .collect();
+        for id in [
+            "39f3b85b-63fb-0256-8a0a-aac177410d28",
+            "microsoft.windows.controlpanel",
+            r"\cmd.exe",
+            r"\msinfo32.exe",
+        ] {
+            assert!(sources.iter().any(|s| s.contains(id)), "{id}");
+        }
         assert!(found > 0 && found <= requested);
     }
 
