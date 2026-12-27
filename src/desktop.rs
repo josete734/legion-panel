@@ -139,21 +139,31 @@ fn prioritize(windows: &mut [Window], foreground: isize) {
     }
 }
 
+/// What the flight check found, ordered by how much it rules out.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Flight {
+    Clear,
+    /// The mutex or the process list could not be read.
+    Unknown,
+    Running,
+}
+
 // Require positive evidence for both checks. A mutex can appear while
 // Toolhelp is walking the process list, so check again after a clean scan.
-fn exclusions_clear(
-    mut mutex_absent: impl FnMut() -> bool,
-    clean_snapshot: impl FnOnce() -> bool,
-) -> bool {
-    mutex_absent() && clean_snapshot() && mutex_absent()
+fn exclusions(mut mutex: impl FnMut() -> Flight, snapshot: impl FnOnce() -> Flight) -> Flight {
+    let first = mutex();
+    if first == Flight::Running {
+        return first;
+    }
+    first.max(snapshot()).max(mutex())
 }
 
 #[cfg(windows)]
 pub(crate) use native::session_executable;
 #[cfg(windows)]
 pub use native::{
-    activate, allowed, foreground, foreground_target, is_foreground, list, process_start, running,
-    valid,
+    activate, allowed, flight, foreground, foreground_target, is_foreground, list, process_start,
+    running, valid,
 };
 
 #[cfg(windows)]
@@ -166,8 +176,8 @@ mod native {
     use windows_sys::{
         Win32::{
             Foundation::{
-                CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, GetLastError, HWND,
-                INVALID_HANDLE_VALUE, LPARAM, SetLastError,
+                CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES,
+                GetLastError, HWND, INVALID_HANDLE_VALUE, LPARAM, SetLastError,
             },
             Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
             System::{
@@ -196,33 +206,38 @@ mod native {
         core::{BOOL, w},
     };
 
-    fn mutex_absent() -> bool {
+    fn mutex() -> Flight {
         // SAFETY: name is a NUL-terminated UTF-16 string. No wait, creation
         // or ownership transfer. Release an existing mutex handle immediately.
         unsafe {
             let mutex = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, w!("Local\\cometa-rs"));
             if !mutex.is_null() {
                 CloseHandle(mutex);
-                return false;
+                return Flight::Running;
             }
-            GetLastError() == ERROR_FILE_NOT_FOUND
+            match GetLastError() {
+                ERROR_FILE_NOT_FOUND => Flight::Clear,
+                // It exists, but belongs to a process with more rights.
+                ERROR_ACCESS_DENIED => Flight::Running,
+                _ => Flight::Unknown,
+            }
         }
     }
 
-    fn clean_snapshot() -> bool {
+    fn snapshot() -> Flight {
         // SAFETY: local, zero-initialized POD with SDK size, valid for all
         // writes until enumeration finishes. The handle is closed once.
         unsafe {
             let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
             if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
-                return false;
+                return Flight::Unknown;
             }
             let mut entry = PROCESSENTRY32W {
                 dwSize: size_of::<PROCESSENTRY32W>() as u32,
                 ..Default::default()
             };
             let mut available = Process32FirstW(snapshot, &mut entry) != 0;
-            let mut clear = false;
+            let mut found = Flight::Unknown;
             while available {
                 let Some(end) = entry.szExeFile.iter().position(|&unit| unit == 0) else {
                     break;
@@ -231,20 +246,28 @@ mod native {
                     break;
                 };
                 if !permitted_image(&image) {
+                    if !image.is_empty() {
+                        found = Flight::Running;
+                    }
                     break;
                 }
                 available = Process32NextW(snapshot, &mut entry) != 0;
-                if !available {
-                    clear = GetLastError() == ERROR_NO_MORE_FILES;
+                if !available && GetLastError() == ERROR_NO_MORE_FILES {
+                    found = Flight::Clear;
                 }
             }
-            CloseHandle(snapshot) != 0 && clear
+            CloseHandle(snapshot);
+            found
         }
+    }
+
+    pub fn flight() -> Flight {
+        exclusions(mutex, snapshot)
     }
 
     /// False also covers inaccessible mutexes and incomplete process scans.
     pub fn allowed() -> bool {
-        exclusions_clear(mutex_absent, clean_snapshot)
+        flight() == Flight::Clear
     }
 
     fn process_id(hwnd: HWND) -> Option<u32> {
@@ -473,7 +496,7 @@ mod native {
                 })
             })
             .collect();
-        if !mutex_absent() {
+        if mutex() != Flight::Clear {
             return Vec::new();
         }
         prioritize(&mut windows, foreground as isize);
@@ -638,11 +661,17 @@ mod tests {
 
     #[test]
     fn checks_before_and_after_process_scan_fail_closed() {
-        assert!(!exclusions_clear(|| false, || panic!("skip process scan")));
-        assert!(!exclusions_clear(|| true, || false));
-        let mut scans = [true, false].into_iter();
-        assert!(!exclusions_clear(|| scans.next().unwrap(), || true));
-        assert!(exclusions_clear(|| true, || true));
+        use Flight::*;
+        assert_eq!(
+            exclusions(|| Running, || panic!("skip process scan")),
+            Running
+        );
+        assert_eq!(exclusions(|| Clear, || Unknown), Unknown);
+        // A mutex that cannot be read must not hide the process itself.
+        assert_eq!(exclusions(|| Unknown, || Running), Running);
+        let mut scans = [Clear, Running].into_iter();
+        assert_eq!(exclusions(|| scans.next().unwrap(), || Clear), Running);
+        assert_eq!(exclusions(|| Clear, || Clear), Clear);
     }
 
     #[test]

@@ -1,5 +1,11 @@
 //! One-shot return to an existing or newly started Windows shell. No logon
 //! settings, restart loops, process termination or desktop switching.
+#[cfg(any(test, windows))]
+use {
+    crate::desktop::Flight,
+    std::time::{Duration, Instant},
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Desktop {
     Ready,
@@ -55,6 +61,33 @@ fn wait_for_input(
             Access::Away => pause(),
         }
     }
+}
+
+/// A flight is waited out, however long it takes. A check that only fails is
+/// not: after half a minute with an empty screen, some desktop has to return.
+#[cfg(any(test, windows))]
+fn settled(flight: Flight, blind: &mut Option<Instant>, now: Instant) -> bool {
+    if flight != Flight::Unknown {
+        *blind = None;
+        return flight == Flight::Clear;
+    }
+    now.saturating_duration_since(*blind.get_or_insert(now)) >= Duration::from_secs(30)
+}
+
+#[test]
+fn a_flight_is_waited_out_but_a_broken_check_is_not() {
+    let start = Instant::now();
+    let at = |s| start + Duration::from_secs(s);
+    let mut blind = None;
+    assert!(settled(Flight::Clear, &mut blind, at(0)));
+    assert!(!settled(Flight::Running, &mut blind, at(9000)));
+    assert!(!settled(Flight::Unknown, &mut blind, at(9001)));
+    assert!(!settled(Flight::Unknown, &mut blind, at(9030)));
+    // Seeing the app again starts the count over.
+    assert!(!settled(Flight::Running, &mut blind, at(9031)));
+    assert!(!settled(Flight::Unknown, &mut blind, at(9032)));
+    assert!(!settled(Flight::Unknown, &mut blind, at(9061)));
+    assert!(settled(Flight::Unknown, &mut blind, at(9062)));
 }
 
 #[test]
@@ -154,7 +187,6 @@ pub mod windows {
         path::PathBuf,
         process::Command,
         ptr::{null, null_mut},
-        time::{Duration, Instant},
     };
     use windows_sys::{
         Win32::{
@@ -276,22 +308,24 @@ pub mod windows {
     }
 
     /// Never touches the lock screen. In a configured shell session, an
-    /// absent input desktop is a reason to postpone the single check, never
-    /// evidence of an absent Explorer. The caller still revalidates access.
+    /// absent input desktop or a flight is a reason to postpone the single
+    /// check, never evidence of an absent Explorer. The caller still
+    /// revalidates access.
     pub fn supervisor_ready() -> bool {
-        if active_desktop() {
+        if active_desktop() && desktop::allowed() {
             return true;
         }
         let Some(id) = session(std::process::id()) else {
             return false;
         };
-        use crate::shell_policy::{Policy, configuration};
+        let mut blind = None;
         wait_for_input(
             || {
-                if unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 || IsUserAnAdmin() != 0 }
-                    || !desktop::allowed()
-                {
+                if unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } != 0 {
                     return Access::Stop;
+                }
+                if !settled(desktop::flight(), &mut blind, Instant::now()) {
+                    return Access::Away;
                 }
                 match query_unlocked(id) {
                     None => Access::Stop,
@@ -299,13 +333,26 @@ pub mod windows {
                     Some(_) => Access::Away,
                 }
             },
-            || configuration() == Policy::Package,
+            replaced,
             || std::thread::sleep(Duration::from_secs(2)),
         )
     }
 
     pub fn recovery_permitted() -> bool {
         permitted() && receives_input()
+    }
+
+    /// Whether Explorer may be started. Once replaced there is nothing else
+    /// on the screen, so only an unattended session or a flight that was seen
+    /// keeps it away. Wait with `supervisor_ready` first.
+    pub fn may_restore() -> bool {
+        recovery_permitted()
+            || replaced() && active_desktop() && desktop::flight() != Flight::Running
+    }
+
+    fn replaced() -> bool {
+        use crate::shell_policy::{Policy, configuration};
+        configuration() == Policy::Package
     }
 
     #[cfg(test)]
@@ -715,7 +762,7 @@ pub mod windows {
         let Some(directory) = explorer.parent() else {
             return false;
         };
-        if !recovery_permitted() {
+        if !may_restore() {
             return false;
         }
         let Some((_attempt, first)) = Attempt::claim(r"Local\LegionPanel.Recovery.v1") else {
@@ -724,7 +771,7 @@ pub mod windows {
         // Explorer may have recovered on its own since the previous check.
         if first
             && inspect() == Desktop::Absent
-            && recovery_permitted()
+            && may_restore()
             && Command::new(&explorer)
                 .current_dir(directory)
                 .spawn()
@@ -733,7 +780,7 @@ pub mod windows {
             return false;
         }
         let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(10) && recovery_permitted() {
+        while started.elapsed() < Duration::from_secs(10) && may_restore() {
             if inspect() == Desktop::Ready {
                 return true;
             }

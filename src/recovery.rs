@@ -96,8 +96,8 @@ fn supervise(
 mod windows {
     use super::*;
     use legion_panel::rescue::windows::{
-        FAILURE, PANEL_CLASS as CLASS, TrayStop, active_desktop, inspect, recovery_permitted,
-        responsive, restore, supervisor_ready,
+        FAILURE, PANEL_CLASS as CLASS, TrayStop, active_desktop, inspect, may_restore,
+        recovery_permitted, responsive, restore, supervisor_ready,
     };
     use std::{
         os::windows::io::AsRawHandle,
@@ -315,25 +315,24 @@ mod windows {
                 return Report::Usage;
             }
             let recover = mode == "--recuperar";
-            let report = check(
-                recover,
-                active_desktop,
-                recovery_permitted,
-                inspect,
-                restore,
-            );
-            if recover && report == Report::Unverified && recovery_permitted() {
+            let report = check(recover, active_desktop, may_restore, inspect, restore);
+            if recover && report == Report::Unverified && may_restore() {
                 warn(FAILURE);
             }
             return report;
         }
+        use legion_panel::shell_policy::{Policy, configuration};
+        let alternative = configuration() == Policy::Package;
         if !supervisor_ready() {
-            return Report::Unavailable;
+            return if active_desktop() {
+                Report::Excluded
+            } else {
+                Report::Unavailable
+            };
         }
-        if !legion_panel::desktop::allowed() {
-            return Report::Excluded;
-        }
-        if !recovery_permitted() {
+        // In a replacement, whatever keeps the panel from starting still has
+        // to end in Explorer: leaving here would leave an empty screen.
+        if !alternative && !recovery_permitted() {
             if active_desktop() && legion_panel::desktop::allowed() {
                 warn("Abre el escritorio sin permisos de administrador.");
             }
@@ -352,8 +351,6 @@ mod windows {
                 VK_F11 as u32,
             ) != 0
         };
-        use legion_panel::shell_policy::{Policy, configuration};
-        let alternative = configuration() == Policy::Package;
         let release = alternative.then(TrayStop::create).flatten();
         let mut finished = None;
         let result = supervise(
@@ -372,14 +369,13 @@ mod windows {
                     event.release(child);
                 }
                 finished = Some(exited);
-                // Do not mistake a locked session for a verified recovery.
-                // This only waits in a real, explicitly configured replacement.
-                if !active_desktop() {
-                    supervisor_ready();
-                }
+                // Do not mistake a locked session or a flight for a verified
+                // recovery. This only waits in a real, explicitly configured
+                // replacement.
+                supervisor_ready();
             },
             || {
-                if recovery_permitted() {
+                if may_restore() {
                     inspect()
                 } else {
                     Desktop::Partial
@@ -395,7 +391,7 @@ mod windows {
         if !active_desktop() {
             return Report::Unavailable;
         }
-        if !recovery_permitted() {
+        if !may_restore() {
             return Report::Excluded;
         }
         if result == Outcome::Unverified {
