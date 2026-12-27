@@ -1043,8 +1043,9 @@ mod tests {
     }
 
     #[test]
-    fn pencil_and_press_follow_the_sheet_as_the_keyboard_closes() {
+    fn settings_and_press_follow_the_list_as_the_keyboard_closes() {
         let mut s = state(Page::Library, 4);
+        s.library.list = true;
         for (w, h) in [(1280, 800), (2560, 1600), (1600, 2560)] {
             s.write(true);
             let mut stage = Stage::new(0., false);
@@ -1068,6 +1069,26 @@ mod tests {
                 assert!(!stage.outside(hit.x + hit.w / 2, hit.y + hit.h / 2, t));
             }
             assert_eq!(stage.control_area(area, 1.45), area);
+        }
+    }
+
+    #[test]
+    fn grid_waits_for_the_keyboard_and_respects_reduced_motion() {
+        let mut s = state(Page::Library, 1);
+        s.write(true);
+        let input = ui::frame(&s, 1280, 800);
+        s.write(false);
+        let grid = ui::frame(&s, 1280, 800);
+        let cell = grid.target(ui::CARD + 8).unwrap().area;
+        for calm in [false, true] {
+            let mut stage = Stage::new(0., calm);
+            stage.aim(&input, 0.);
+            stage.aim(&grid, 1.);
+            assert_eq!(
+                stage.control_area(cell, 1.025),
+                if calm { cell } else { Rect::default() }
+            );
+            assert_eq!(stage.control_area(cell, 1.6), cell);
         }
     }
 

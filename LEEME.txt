@@ -1,4 +1,4 @@
-LEGION PANEL 0.11.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
+LEGION PANEL 0.12.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
 
 ANTES DE EMPEZAR
 
@@ -47,14 +47,14 @@ PROBAR EL ESCRITORIO
 
 En Ajustes toca «Probar escritorio». Lee el aviso y elige «Probar».
 También puedes abrir Escritorio.exe con el panel cerrado. Aparecen el
-reloj, Favoritos, Ventanas, Archivos, Ajustes y «Salir del ensayo».
+reloj, Biblioteca, Ventanas, Archivos, Ajustes y «Salir del ensayo».
 Las aplicaciones y los archivos son reales. Solo las preferencias de
-aspecto y mando son temporales. Los cambios en archivos y favoritos
-se conservan. Explorer y el inicio de sesión siguen como estaban.
+aspecto y mando son temporales. Los cambios en archivos, favoritos y
+biblioteca se conservan. Explorer y el inicio de sesión siguen como estaban.
 
 • Inicio muestra tus cuatro primeros favoritos. En horizontal están
   en una fila y en vertical se reparten en dos columnas. Para cambiar
-  los accesos, abre Favoritos → Todas las aplicaciones y toca el lápiz.
+  los accesos, abre Biblioteca → Personalizar → Editar favoritos.
 • Toca un icono para abrir la aplicación o volver a ella. Si tiene
   varias ventanas podrás elegir una. Los juegos piden confirmación.
   Con la barra desplegada, un punto indica que se ha detectado una
@@ -130,7 +130,7 @@ normal empieza apagada si no la habías activado.
 
 BANDEJA DEL SISTEMA
 
-La prueba «Bandeja sin Explorer» de la versión 0.11.0 se distribuye
+La prueba «Bandeja sin Explorer» de la versión 0.12.0 se distribuye
 por separado en Legion-Bandeja. No hace falta instalarla para usar
 el panel. El receptor de prueba nunca se inicia desde el panel.
 
@@ -147,7 +147,9 @@ Si entras desde la barra, B o la flecha te llevan a Ajustes.
   que el panel no ha podido leer el nivel.
   «Ajustes de notificaciones» abre la configuración de los avisos.
 • «Iconos de Windows» busca botones visibles compatibles de Explorer.
-  La inicial junto al nombre de una aplicación ayuda a localizarla.
+  Si el nombre completo coincide con una sola aplicación, puede aparecer
+  su icono del catálogo. No muestra cambios de estado ni contadores.
+  Sin coincidencia o imagen, se muestra una inicial o un símbolo.
   Los símbolos de los controles de Windows indican su función.
   A o un toque solicita su acción principal. LT y RT pasan de página.
   X o F2 actualizan la vista. Si el botón cambia, actualiza y vuelve
@@ -236,17 +238,30 @@ TRABAJO
   un toque en su título muestra las acciones. Puedes minimizar, maximizar,
   restaurar y pedir el cierre. La aplicación puede pedirte guardar.
   En juegos hay menos acciones. Usa la flecha circular para actualizar.
-• Favoritos. X abre «Todas las aplicaciones». Salen los accesos habituales
+• Favoritos. X abre «Biblioteca». Salen los accesos habituales
   y las aplicaciones del menú Inicio, que se abren igual que desde allí. No
   salen las herramientas internas de Windows, los documentos, los enlaces ni
   los desinstaladores. Cometa no sale a propósito: se abre con el panel cerrado.
-• Editar favoritos. En esa misma lista, pulsa X o toca el lápiz.
+• Biblioteca. Desde Inicio toca Biblioteca. En el panel abre Favoritos
+  y pulsa X. LT y RT cambian de página. Para personalizarla toca el
+  botón de ajustes junto a la lupa o pulsa X o F2 sin búsqueda activa.
+  «Vista» alterna Cuadrícula (9 por página) y Lista (7). «Orden» ofrece
+  Manual, Nombre o Favoritos primero. Vista y orden se guardan al elegir.
+• Mostrar y ordenar apps. A o un toque muestra u oculta la aplicación.
+  La flecha hacia arriba, Y o F1 la muestra y la pone primera en orden
+  manual. X guarda y B descarta. Ocultar quita la entrada de la biblioteca
+  y su búsqueda. Si dos accesos tienen el mismo identificador de Inicio,
+  se ordenan y ocultan juntos. Los favoritos se mantienen y no se desinstala
+  nada.
+  Si hay aplicaciones ocultas, «Mostrar todas las apps» prepara la lista
+  completa. X confirma el cambio. También funciona con la biblioteca vacía.
+• Editar favoritos. En Personalizar elige «Editar favoritos».
   A o un toque añade o quita una aplicación sin abrirla. Si ya hay seis,
   elige cuál sustituir. El número indica el orden. Para poner un favorito
   en primer lugar toca su flecha hacia arriba o selecciónalo y pulsa Y
   o F1. Los demás conservan su orden. X guarda y B descarta los cambios.
   Al ocultar el panel se pierde lo que no hayas guardado.
-• Buscar. En «Todas las aplicaciones», pulsa Y o toca la lupa. Sale el
+• Buscar. En «Biblioteca», pulsa Y o toca la lupa. Sale el
   teclado de Windows y la tarjeta sube, con los tres mejores resultados,
   para que no la tape. Si no aparece, ábrelo con Legion L + B. Un teclado
   físico sirve sin abrir nada.
@@ -310,10 +325,11 @@ original y cotejarlo con el archivo .zip.sha256 externo antes de extraerlo.
 El acceso directo del panel es manual, sin inicio automático. Para retirar
 el panel, sal, vuelve al perfil original, quita el acceso si lo creaste y
 retira la carpeta extraída. Los favoritos y las preferencias están en
-%LOCALAPPDATA%\LegionPanel.
+%LOCALAPPDATA%\LegionPanel. Para restablecer solo la biblioteca, con
+el panel cerrado cambia el nombre de library.txt. Se conserva favorites.txt.
 
 Compilado desde macOS para el procesador de la Legion Go (x86-64-v3).
-La 0.11.0 está pendiente de prueba interactiva en la Legion, incluidos
+La 0.12.0 está pendiente de prueba interactiva en la Legion, incluidos
 mandos, tacto y recuperación del escritorio.
 Guía del modelo 8APU1 de Lenovo
 https://download.lenovo.com/pccbbs/pubs/legion_go_8apu1/user_guide/es/index.html

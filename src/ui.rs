@@ -10,7 +10,7 @@ use crate::{
     },
     desktop::Window,
     icons,
-    launch::{self, App, FavoriteEditor},
+    launch::{App, FavoriteEditor},
     layout::{Layout, Rect},
     media::{Playback, Playing},
     panel::{CONTROLS, MUSIC, Nav, OPTIONS, PAD_SETTING, Page},
@@ -261,10 +261,13 @@ pub struct State {
     pub catalog: Vec<App>,
     /// In the order of `catalog`. May be shorter while icons load.
     pub icons: Vec<Option<Rc<Image>>>,
+    pub file_icons: std::collections::HashMap<&'static str, Rc<Image>>,
     pub favorites: Vec<usize>,
     /// Only the rehearsal dock updates these, from its caption-free snapshot.
     pub home_open: [bool; 4],
     pub editor: FavoriteEditor,
+    pub library: crate::library::Library,
+    pub draft: Option<crate::library::Library>,
     pub filtered: Vec<usize>,
     pub query: String,
     /// The query is being written on the touch keyboard, or at least it was
@@ -307,7 +310,9 @@ impl State {
                 }
             }
             Page::Library if self.typing => self.filtered.len().min(FOUND),
-            Page::Library | Page::Edit => self.filtered.len(),
+            Page::LibraryOptions => 4 + usize::from(self.library.has_hidden()),
+            Page::LibraryOrder => crate::library::Order::ALL.len(),
+            Page::Library | Page::Visibility | Page::Edit => self.filtered.len(),
             Page::Replace => self.editor.items().len(),
             // Without a song only the volume row is left.
             Page::Music if self.song.is_none() => VOLUME_ROW,
@@ -330,6 +335,10 @@ impl State {
             self.nav.select(0);
         }
         (self.typing, self.keys) = (on, on);
+        if self.nav.page() == Page::Library {
+            self.nav
+                .set_grid(!on && self.query.is_empty() && !self.library.list);
+        }
     }
     /// Shows the applications that match, or all. What a search found is still
     /// the chosen one when its text is gone, unless only the first ones are seen.
@@ -338,7 +347,10 @@ impl State {
         let found = self.app_at(self.nav.selected()).filter(|_| here);
         self.nav.push(Page::Library);
         self.query = query.into();
-        self.filtered = launch::filtered(&self.catalog, query);
+        self.filtered = self
+            .library
+            .items(&self.catalog, &self.favorites, query, false);
+        self.nav.set_grid(!self.searching() && !self.library.list);
         let at = self.filtered.iter().position(|&i| Some(i) == found);
         self.nav.select(at.unwrap_or(0));
     }
@@ -375,7 +387,10 @@ impl State {
             .flatten();
         self.icons.clear();
         self.home_open = [false; 4];
-        self.filtered = launch::filtered(&catalog, &self.query);
+        self.filtered = self.library.items(&catalog, &favorites, &self.query, false);
+        if page == Page::Library {
+            self.nav.set_grid(!self.searching() && !self.library.list);
+        }
         (self.catalog, self.favorites) = (catalog, favorites);
         let same = |i: &usize| {
             let app = self.app_at(*i).map(|i| &self.catalog[i].id);
@@ -398,13 +413,64 @@ impl State {
     }
     pub fn app_at(&self, i: usize) -> Option<usize> {
         match self.nav.page() {
-            Page::Library | Page::Edit => self.filtered.get(i),
+            Page::Library | Page::Visibility | Page::Edit => self.filtered.get(i),
             Page::Replace => self.editor.items().get(i),
             _ => self.favorites.get(i),
         }
         .copied()
     }
+    /// Editors include hidden entries. Keep focus by identity across both lists.
+    pub fn organize(&mut self, page: Page) {
+        let app = self.app_at(self.nav.selected());
+        match page {
+            Page::Visibility => self.draft = Some(self.library.clone()),
+            Page::Edit => self.editor = FavoriteEditor::begin(&self.favorites),
+            _ => return,
+        }
+        self.filtered = self.library.items(&self.catalog, &self.favorites, "", true);
+        self.nav.push(page);
+        self.nav.select(
+            self.filtered
+                .iter()
+                .position(|&i| Some(i) == app)
+                .unwrap_or(0),
+        );
+    }
+    /// The editor remains open on a failed write, including its cursor and draft.
+    pub fn commit_library(&mut self, write: impl FnOnce(&crate::library::Library) -> bool) -> bool {
+        if self.nav.page() != Page::Visibility || !self.draft.as_ref().is_some_and(write) {
+            return false;
+        }
+        self.library = self.draft.take().unwrap();
+        self.finish_organization();
+        true
+    }
+    pub fn finish_organization(&mut self) {
+        let at = self.nav.selected();
+        let app = self.app_at(at);
+        self.nav.back();
+        self.draft = None;
+        self.editor = FavoriteEditor::default();
+        self.search("");
+        self.nav.select(
+            self.filtered
+                .iter()
+                .position(|&i| Some(i) == app)
+                .unwrap_or(at.min(self.filtered.len().saturating_sub(1))),
+        );
+    }
     pub fn promote(&mut self, row: usize) -> bool {
+        if self.nav.page() == Page::Visibility
+            && let Some(index) = self.app_at(row)
+            && let Some(draft) = &mut self.draft
+        {
+            draft.promote(&self.catalog[index]);
+            self.filtered = draft.items(&self.catalog, &self.favorites, "", true);
+            // Start may list multiple names for one launch identity.
+            self.nav
+                .select(self.filtered.iter().position(|&i| i == index).unwrap_or(0));
+            return true;
+        }
         if self.nav.page() == Page::Edit
             && let Some(index) = self.app_at(row)
             && self.editor.promote(index)
@@ -667,6 +733,8 @@ pub fn frame(s: &State, w: i32, h: i32) -> Frame {
     let p = s.colors();
     let mut out = Frame::new(w, h, l.unit, p);
     let start = match s.nav.page() {
+        Page::Library if s.nav.grid() => 1 + s.nav.start() * 2,
+        Page::Library => s.nav.start() * 2,
         Page::Files => s.files.scene_index(s.nav.start()),
         // Loading has no actions. Give results a separate scene so the
         // incoming buttons stay inert until their labels become readable.
@@ -867,7 +935,7 @@ impl<'a> Pen<'a> {
 
     /// Returns how far to the left they reach.
     fn arrows(&mut self, s: &State, right: f32, cy: f32) -> f32 {
-        let per_page = s.nav.page().per_page();
+        let per_page = s.nav.per_page();
         let pages = s.items().div_ceil(per_page);
         if pages < 2 {
             return right;
@@ -1018,6 +1086,24 @@ impl<'a> Pen<'a> {
                 self.icon(*icon, 0.32, tail, cy, *color);
                 tail - self.px(0.2)
             }
+            Tail::Visible(visible) => {
+                let cx = right - self.px(0.18);
+                let eye = cx - self.px(0.78);
+                let (mark, color) = if *visible {
+                    (icons::EYE, p.blue)
+                } else {
+                    (icons::EYE_OFF, p.dim)
+                };
+                self.icon(mark, 0.34, eye, cy, color);
+                let button = self.disc(cx, cy, 0.72, p.button);
+                self.icon(icons::CHEVRON_UP, 0.36, cx, cy, p.text);
+                self.target(
+                    MORE + pos,
+                    button,
+                    format!("Mostrar {} en primer lugar", row.title),
+                );
+                eye - self.px(0.25)
+            }
             Tail::Rank(rank) => {
                 let cx = right - self.px(0.18);
                 let badge = cx - self.px(0.75);
@@ -1096,6 +1182,8 @@ impl<'a> Pen<'a> {
             }
             Tail::Check(true) => format!("{}, sí", row.title),
             Tail::Check(false) => format!("{}, no", row.title),
+            Tail::Visible(true) => format!("Ocultar {}", row.title),
+            Tail::Visible(false) => format!("Mostrar {}", row.title),
             Tail::Rank(rank) => format!("{}, favorito {rank}", row.title),
             Tail::Glyph(..) => row.title.clone(),
         };
@@ -1103,7 +1191,10 @@ impl<'a> Pen<'a> {
             self.focus = Some(area);
         }
         // Buttons inside the row keep their own place to be touched.
-        let w = if matches!(row.tail, Tail::Actions(_) | Tail::Rank(_)) {
+        let w = if matches!(
+            row.tail,
+            Tail::Actions(_) | Tail::Rank(_) | Tail::Visible(_)
+        ) {
             right - self.px(0.61) - area.x
         } else if matches!(row.tail, Tail::Steps(_)) {
             end - area.x
@@ -1290,8 +1381,8 @@ impl<'a> Pen<'a> {
         let rows = s.favorites.len().div_ceil(3);
         y += rows as f32 * (h + self.px(GUTTER));
         let all = Row {
-            mark: Lead::Glyph(icons::SEARCH, self.p.blue),
-            title: "Todas las aplicaciones".into(),
+            mark: Lead::Glyph(icons::LAYOUT_GRID, self.p.blue),
+            title: "Biblioteca".into(),
             tail: Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim),
         };
         let files = Row {
@@ -1433,14 +1524,20 @@ impl<'a> Pen<'a> {
         } else {
             let rows = items
                 .map(|e| Row {
-                    mark: Lead::Glyph(
-                        e.glyph,
-                        if e.directory {
-                            self.p.blue
-                        } else {
-                            self.p.text
-                        },
-                    ),
+                    mark: if !files.is_drive_list()
+                        && let Some(icon) = e.icon_type().and_then(|kind| s.file_icons.get(kind))
+                    {
+                        Lead::App(Mark(Some(icon.clone()), e.glyph))
+                    } else {
+                        Lead::Glyph(
+                            e.glyph,
+                            if e.directory {
+                                self.p.blue
+                            } else {
+                                self.p.text
+                            },
+                        )
+                    },
                     title: e.label(),
                     tail: if files.is_drive_list() {
                         Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim)
@@ -1512,12 +1609,113 @@ impl<'a> Pen<'a> {
         self.legend(s, y)
     }
 
+    fn library_options(&mut self, s: &State) -> f32 {
+        let p = *self.p;
+        if s.nav.page() == Page::LibraryOrder {
+            let y = self.header(s, "Ordenar por", "", &[]);
+            let rows = crate::library::Order::ALL.map(|order| {
+                let icon = match order {
+                    crate::library::Order::Manual => icons::HAND,
+                    crate::library::Order::Name => icons::MOVE_VERTICAL,
+                    crate::library::Order::Favorites => icons::STAR,
+                };
+                Row {
+                    mark: Lead::Glyph(icon, p.blue),
+                    title: order.label().into(),
+                    tail: Tail::Check(s.library.order == order),
+                }
+            });
+            let y = self.list(y, 0, &rows);
+            return self.legend(s, y);
+        }
+        let y = self.header(s, "Personalizar biblioteca", "", &[]);
+        let mut rows = vec![
+            Row {
+                mark: Lead::Glyph(icons::LAYOUT_GRID, p.blue),
+                title: "Vista".into(),
+                tail: Tail::Text(s.library.view_label().into()),
+            },
+            Row {
+                mark: Lead::Glyph(icons::MOVE_VERTICAL, p.blue),
+                title: "Orden".into(),
+                tail: Tail::Text(s.library.order.label().into()),
+            },
+            Row {
+                mark: Lead::Glyph(icons::EYE, p.blue),
+                title: "Mostrar y ordenar apps".into(),
+                tail: Tail::Glyph(icons::CHEVRON_RIGHT, p.dim),
+            },
+            Row {
+                mark: Lead::Glyph(icons::STAR, p.blue),
+                title: "Editar favoritos".into(),
+                tail: Tail::Glyph(icons::CHEVRON_RIGHT, p.dim),
+            },
+        ];
+        if s.library.has_hidden() {
+            rows.push(Row {
+                mark: Lead::Glyph(icons::ROTATE_CCW, p.blue),
+                title: "Mostrar todas las apps".into(),
+                tail: Tail::Glyph(icons::CHEVRON_RIGHT, p.dim),
+            });
+        }
+        let y = self.list(y, 0, &rows);
+        self.legend(s, y)
+    }
+
+    fn library_grid(&mut self, s: &State, y: f32) -> f32 {
+        let h = self.px(2.16);
+        let start = s.nav.start();
+        for (pos, &index) in s
+            .filtered
+            .iter()
+            .skip(start)
+            .take(s.nav.per_page())
+            .enumerate()
+        {
+            let tile = self.tile(pos, 3, y, h);
+            let cx = tile.x + tile.w / 2.;
+            let app = &s.catalog[index];
+            self.mark(&s.app_mark(index), 1.06, cx, tile.y + self.px(0.78));
+            let max = tile.w - self.px(0.18);
+            let lines = wrap(Medium, 0.25 * self.u, &app.name, max, 2);
+            let top = if lines.len() == 1 { 1.66 } else { 1.55 };
+            for (i, line) in lines.iter().enumerate() {
+                self.middle(
+                    Medium,
+                    0.25,
+                    cx,
+                    tile.y + self.px(top + 0.30 * i as f32),
+                    max,
+                    self.p.text,
+                    line,
+                );
+            }
+            self.item(pos, tile, app.name.clone());
+        }
+        let rows = s.items().min(s.nav.per_page()).div_ceil(3);
+        let end = y + h * rows as f32 + self.px(GUTTER) * rows.saturating_sub(1) as f32;
+        self.legend(s, end)
+    }
+
     fn library(&mut self, s: &State) -> f32 {
         let editing = s.nav.page() == Page::Edit;
         let count = s.items();
         let picked = s.editor.items().len();
         let find = (FIND, icons::SEARCH, "Buscar");
-        let y = if editing {
+        let y = if let Some(draft) = &s.draft {
+            let visible = s.catalog.iter().filter(|app| draft.visible(app)).count();
+            let note = if visible == 1 {
+                tabular("1 visible")
+            } else {
+                tabular(&format!("{visible} visibles"))
+            };
+            self.header(
+                s,
+                "Organizar",
+                &note,
+                &[(EXTRA, icons::SAVE, "Guardar cambios")],
+            )
+        } else if editing {
             let note = tabular(&format!("{picked}/{}", FavoriteEditor::LIMIT));
             let save = (EXTRA, icons::SAVE, "Guardar");
             self.header(s, "Editar favoritos", &note, &[save])
@@ -1535,20 +1733,34 @@ impl<'a> Pen<'a> {
             let close = (EXTRA, icons::X, "Cerrar el teclado");
             self.header(s, "Buscar", "Escribe el nombre", &[close])
         } else {
-            let edit = (EXTRA, icons::PENCIL, "Editar favoritos");
-            self.header(s, "Aplicaciones", "", &[edit, find])
+            let edit = (EXTRA, icons::SLIDERS_HORIZONTAL, "Personalizar biblioteca");
+            self.header(s, "Biblioteca", "", &[edit, find])
         };
         if count == 0 {
+            if !s.searching() {
+                let y = self.empty(
+                    y,
+                    icons::LAYOUT_GRID,
+                    "Biblioteca vacía",
+                    "En Personalizar puedes volver a mostrar las aplicaciones.",
+                );
+                return self.legend(s, y);
+            }
             let text = "Prueba con menos letras o borra la búsqueda.";
             let y = self.empty(y, icons::SEARCH, "Sin coincidencias", text);
             return self.legend(s, y);
         }
+        if s.nav.grid() {
+            return self.library_grid(s, y);
+        }
         let start = s.nav.start();
-        let rows: Vec<_> = (start..count.min(start + s.nav.page().per_page()))
+        let rows: Vec<_> = (start..count.min(start + s.nav.per_page()))
             .map(|i| {
                 let index = s.filtered[i];
                 let app = &s.catalog[index];
-                let tail = if editing {
+                let tail = if let Some(draft) = &s.draft {
+                    Tail::Visible(draft.visible(app))
+                } else if editing {
                     s.editor.rank(index).map_or(Tail::Check(false), Tail::Rank)
                 } else if s.favorites.contains(&index) {
                     Tail::Glyph(icons::STAR_FILL, self.p.blue)
@@ -1566,7 +1778,7 @@ impl<'a> Pen<'a> {
             .collect();
         self.list(y, 0, &rows);
         let shown = if count > rows.len() {
-            s.nav.page().per_page()
+            s.nav.per_page()
         } else {
             count
         };
@@ -2034,13 +2246,21 @@ impl<'a> Pen<'a> {
                     .take(Page::TrayIcons.per_page())
                     .map(|entry| {
                         let mark = match entry.kind {
-                            Kind::App => entry
-                                .label
-                                .chars()
-                                .find(char::is_ascii_alphanumeric)
-                                .map_or(Lead::Glyph(icons::APP_WINDOW, p.text), |ch| {
-                                    Lead::Initial(ch.to_ascii_uppercase())
-                                }),
+                            Kind::App => {
+                                if let Some(index) = entry.catalog_icon(&s.catalog)
+                                    && s.icons.get(index).is_some_and(Option::is_some)
+                                {
+                                    Lead::App(s.app_mark(index))
+                                } else {
+                                    entry
+                                        .label
+                                        .chars()
+                                        .find(char::is_ascii_alphanumeric)
+                                        .map_or(Lead::Glyph(icons::APP_WINDOW, p.text), |ch| {
+                                            Lead::Initial(ch.to_ascii_uppercase())
+                                        })
+                                }
+                            }
                             Kind::Overflow => Lead::Glyph(icons::CHEVRON_UP, p.blue),
                             Kind::QuickSettings => Lead::Glyph(icons::SLIDERS_HORIZONTAL, p.blue),
                             Kind::Notifications => Lead::Glyph(icons::INFO, p.blue),
@@ -2573,6 +2793,7 @@ enum Tail {
     Glyph(char, u32),
     Check(bool),
     Rank(usize),
+    Visible(bool),
     Steps(String),
 }
 struct Row {
@@ -2610,7 +2831,8 @@ fn card(s: &State, p: &Palette, l: &Layout) -> Sheet {
             Page::Tray => pen.tray(s),
             Page::TrayIcons => pen.tray_icons(s),
             Page::Help => pen.help(s),
-            Page::Library | Page::Edit => pen.library(s),
+            Page::Library | Page::Edit | Page::Visibility => pen.library(s),
+            Page::LibraryOptions | Page::LibraryOrder => pen.library_options(s),
             Page::Replace => pen.replace(s),
             Page::Game => pen.game(s),
             Page::Options => pen.options(s),
@@ -2729,9 +2951,22 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
             return vec![("Menú", "Abrir"), ("LB RB", "Elegir"), b];
         }
         Page::Library if s.keys => return vec![b],
-        Page::Library if s.filtered.is_empty() => vec![b],
+        Page::Library if s.filtered.is_empty() && s.searching() => vec![b],
+        Page::Library if s.filtered.is_empty() => vec![b, ("X", "Personalizar")],
         Page::Library if s.searching() => vec![("A", "Abrir"), b],
-        Page::Library => vec![("A", "Abrir"), b, ("X", "Editar")],
+        Page::Library => vec![("A", "Abrir"), b, ("X", "Personalizar")],
+        Page::LibraryOptions | Page::LibraryOrder => vec![("A", "Elegir"), b],
+        Page::Visibility => {
+            let visible = s
+                .app_at(s.nav.selected())
+                .is_some_and(|i| s.draft.as_ref().is_some_and(|d| d.visible(&s.catalog[i])));
+            vec![
+                ("A", if visible { "Ocultar" } else { "Mostrar" }),
+                b,
+                ("X", "Guardar"),
+                ("Y", "Primero"),
+            ]
+        }
         Page::Edit => vec![("A", "Marcar"), b, ("X", "Guardar")],
         Page::Replace => vec![("A", "Sustituir"), b],
         Page::Options => vec![("A", "Cambiar"), b, ("X", "Tema")],
@@ -2767,7 +3002,7 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
     } else if !s.nav.editing() && page != Page::Help {
         out.push(("Y", "Ayuda"));
     }
-    if s.items() > page.per_page() {
+    if s.items() > s.nav.per_page() {
         out.push(("LT RT", "Página"));
     }
     // The last one is the first to go when there is no room for all.
@@ -3146,7 +3381,7 @@ fn side(s: &State, p: &Palette, l: &Layout, i: usize, area: Rect) -> Sheet {
 /// What B does here. The panel stays ready when it is only hidden.
 fn way_out(s: &State) -> (char, &'static str) {
     match s.nav.page() {
-        Page::Edit => (icons::X, "Descartar"),
+        Page::Edit | Page::Visibility => (icons::X, "Descartar"),
         Page::Replace | Page::Confirm | Page::Name => (icons::X, "Cancelar"),
         Page::Library | Page::Files if s.typing => (icons::X, "Cerrar"),
         Page::Files if !s.files.query.is_empty() => (icons::X, "Borrar"),
@@ -3322,7 +3557,7 @@ pub const HELP: [Topic; 17] = [
     topic(
         icons::SEARCH,
         "Buscar una aplicación",
-        "En «Todas las aplicaciones», pulsa Y, toca la lupa o escribe con un teclado físico.",
+        "En «Biblioteca», pulsa Y, toca la lupa o escribe con un teclado físico.",
     ),
     topic(
         icons::LOG_OUT,
@@ -3371,7 +3606,7 @@ pub(crate) mod tests {
     };
     use std::{collections::HashMap, sync::Arc};
 
-    const PAGES: [Page; 17] = [
+    const PAGES: [Page; 20] = [
         Page::Tray,
         Page::TrayIcons,
         Page::Actions,
@@ -3384,6 +3619,9 @@ pub(crate) mod tests {
         Page::Controls,
         Page::Help,
         Page::Library,
+        Page::LibraryOptions,
+        Page::LibraryOrder,
+        Page::Visibility,
         Page::Edit,
         Page::Replace,
         Page::Matches,
@@ -3449,6 +3687,7 @@ pub(crate) mod tests {
                     false,
                 ));
             }
+            Page::Visibility => s.draft = Some(s.library.clone()),
             Page::Name => s.work.name = "Nueva carpeta de trabajo".into(),
             Page::Confirm => {
                 s.files.enter(0);
@@ -3792,6 +4031,124 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn library_grid_hit_targets_match_each_page_in_both_orientations() {
+        let mut s = state(Page::Apps, 1);
+        s.search("");
+        s.catalog[8].name = "A very long title with accents — Aplicación".repeat(4);
+        for (w, h) in SCREENS {
+            for pad in [Pad::Ready, Pad::Missing] {
+                s.pad = pad;
+                for at in [8, 9, s.items() - 1] {
+                    s.nav.select(at);
+                    let f = frame(&s, w, h);
+                    check(&f, &format!("grid {w}x{h} {pad:?} {at}"));
+                    assert!(f.focus.is_some());
+                    assert!(s.nav.grid());
+                    assert_eq!(s.nav.start(), at / 9 * 9);
+                    let shown = (s.items() - s.nav.start()).min(9);
+                    for i in 0..shown {
+                        let index = s.app_at(s.nav.start() + i).unwrap();
+                        assert_eq!(f.target(CARD + i).unwrap().name, s.catalog[index].name);
+                    }
+                    assert!(f.target(CARD + shown).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn promoting_an_alias_preserves_the_specific_selection() {
+        let mut s = state(Page::Apps, 1);
+        let mut alias = s.catalog[2].clone();
+        alias.name.push_str(" (alternate)");
+        let index = s.catalog.len();
+        s.catalog.push(alias);
+        s.search("");
+        s.organize(Page::Visibility);
+        let at = s.filtered.iter().position(|&i| i == index).unwrap();
+        assert!(s.promote(at));
+        assert_eq!(s.app_at(s.nav.selected()), Some(index));
+        assert!(s.commit_library(|_| true));
+        assert_eq!(s.app_at(s.nav.selected()), Some(index));
+    }
+
+    #[test]
+    fn library_drafts_are_recoverable_even_when_every_item_is_hidden() {
+        let mut s = state(Page::Apps, 1);
+        let favorites = s.favorites.clone();
+        s.search("");
+        s.nav.select(10);
+        let focus = s.app_at(10);
+        s.organize(Page::Visibility);
+        assert!(s.nav.editing());
+        assert!(s.promote(10));
+        assert_eq!(s.app_at(0), focus);
+        s.finish_organization();
+        assert_eq!(s.nav.selected(), 10);
+        assert!(s.draft.is_none());
+        s.organize(Page::Visibility);
+        let draft = s.draft.as_mut().unwrap();
+        for app in &s.catalog {
+            if draft.visible(app) {
+                draft.toggle(app);
+            }
+        }
+        assert!(!s.commit_library(|_| false));
+        assert_eq!(s.nav.page(), Page::Visibility);
+        assert!(!s.library.has_hidden());
+        let f = frame(&s, 1280, 800);
+        assert!(f.target(CARD).unwrap().name.starts_with("Mostrar "));
+        assert!(s.commit_library(|_| true));
+        assert_eq!(s.items(), 0);
+        let empty = frame(&s, 1280, 800);
+        check(&empty, "hidden");
+        assert_eq!(empty.target(EXTRA).unwrap().name, "Personalizar biblioteca");
+        assert!(empty.target(CARD).is_none());
+        s.nav.push(Page::LibraryOptions);
+        let menu = frame(&s, 1280, 800);
+        assert_eq!(s.items(), 5);
+        assert_eq!(
+            menu.target(CARD + 4).unwrap().name,
+            "Mostrar todas las apps"
+        );
+        s.nav.back();
+        s.organize(Page::Visibility);
+        s.draft.as_mut().unwrap().show_all();
+        assert!(s.commit_library(|_| true));
+        assert_eq!(s.items(), s.catalog.len());
+        assert_eq!(s.favorites, favorites);
+        assert_eq!(s.nav.back(), crate::panel::Effect::Stay);
+        assert_eq!(s.nav.page(), Page::Apps);
+    }
+
+    #[test]
+    fn search_editor_and_reordering_follow_the_same_app_across_views() {
+        let mut s = state(Page::Apps, 1);
+        s.search("");
+        s.nav.select(11);
+        let app = s.app_at(11).unwrap();
+        s.library.list = true;
+        s.library.order = crate::library::Order::Name;
+        s.search("");
+        assert_eq!(s.nav.per_page(), 7);
+        assert_eq!(s.app_at(s.nav.selected()), Some(app));
+        s.organize(Page::Edit);
+        assert_eq!(s.app_at(s.nav.selected()), Some(app));
+        s.finish_organization();
+        s.library.list = false;
+        s.search("ste");
+        assert!(!s.nav.grid());
+        let top = s.app_at(0).unwrap();
+        s.search("");
+        assert_eq!(s.nav.per_page(), 9);
+        assert_eq!(s.app_at(s.nav.selected()), Some(top));
+        s.write(true);
+        assert!(!s.nav.grid());
+        s.write(false);
+        assert!(s.nav.grid());
+    }
+
+    #[test]
     fn the_chosen_application_is_still_chosen_when_others_come_and_go() {
         let all = launch::sample();
         let some: Vec<_> = all.iter().filter(|a| a.known()).cloned().collect();
@@ -4101,7 +4458,7 @@ pub(crate) mod tests {
             f.target(id).map_or(String::new(), |t| t.name.clone())
         };
         for (query, typing, back, extra, find) in [
-            ("", false, "Volver", "Editar favoritos", "Buscar"),
+            ("", false, "Volver", "Personalizar biblioteca", "Buscar"),
             ("", true, "Cerrar", "Cerrar el teclado", ""),
             ("a", true, "Cerrar", "Borrar la búsqueda", ""),
             ("a", false, "Borrar", "Borrar la búsqueda", "Buscar"),

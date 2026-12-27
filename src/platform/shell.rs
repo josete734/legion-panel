@@ -137,7 +137,7 @@ pub(super) struct Shell {
     leaving: bool,
     icons: Icons,
     /// In the order of the catalog.
-    sources: Vec<Option<Source>>,
+    sources: Vec<[Option<Source>; 2]>,
     /// The catalog that is being read.
     apps: Option<Receiver<Vec<App>>>,
     news: bool,
@@ -173,6 +173,8 @@ impl Shell {
     pub fn new(hwnd: HWND, hotkey: bool) -> Self {
         // The rest is read once open.
         let catalog = launch::catalog(vec![]);
+        let library = legion_panel::library::Library::load();
+        let favorites = launch::load_favorites(&catalog);
         Self {
             hwnd,
             view: View::new(hwnd),
@@ -186,8 +188,9 @@ impl Shell {
             sources: sources(&catalog),
             apps: None,
             s: State {
-                favorites: launch::load_favorites(&catalog),
-                filtered: launch::filtered(&catalog, ""),
+                filtered: library.items(&catalog, &favorites, "", false),
+                favorites,
+                library,
                 catalog,
                 prefs: load_preferences(),
                 ..State::default()
@@ -353,8 +356,55 @@ impl Shell {
         true
     }
 
+    /// The shell worker runs in request order. Keep the queue short even when
+    /// Start has hundreds of entries, and try the exe only after a failed lookup.
+    fn request_apps(&mut self) {
+        let s = &self.s;
+        let mut request = |i: usize| {
+            let Some(sources) = self.sources.get(i) else {
+                return;
+            };
+            for source in sources.iter().flatten() {
+                match self.icons.get(source) {
+                    Some(found) if found.icon.is_none() => continue,
+                    Some(_) => break,
+                    None => {
+                        self.icons.ask(source);
+                        break;
+                    }
+                }
+            }
+        };
+        if self.visible {
+            let start = s.nav.start();
+            match s.nav.page() {
+                Page::Library | Page::Edit | Page::Replace | Page::Visibility => {
+                    for i in start..s.items().min(start + s.nav.per_page()) {
+                        if let Some(app) = s.app_at(i) {
+                            request(app);
+                        }
+                    }
+                }
+                Page::TrayIcons => {
+                    if let area::Listing::Ready(entries) = &s.area {
+                        for entry in entries.iter().skip(start).take(s.nav.per_page()) {
+                            if let Some(app) = entry.catalog_icon(&s.catalog) {
+                                request(app);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for &app in &s.favorites {
+            request(app);
+        }
+    }
+
     /// Names and icons as far as they are known. The missing ones are asked for.
     fn dress(&mut self) {
+        self.request_apps();
         fn look(icons: &mut Icons, source: &Source) -> Look {
             icons.ask(source);
             icons.get(source).map_or_else(Look::default, |found| Look {
@@ -368,17 +418,12 @@ impl Shell {
             look(icons, &Source::Window { hwnd, pid })
         };
         s.looks = s.windows.iter().map(window).collect();
-        // Reading them all takes time and memory, so only when they are to be seen.
-        let all =
-            self.visible && matches!(s.nav.page(), Page::Library | Page::Edit | Page::Replace);
-        for (i, source) in self.sources.iter().enumerate() {
-            if let Some(source) = source
-                && (all || s.favorites.contains(&i))
-            {
-                icons.ask(source);
-            }
-        }
-        let app = |source: &Option<Source>| icons.get(source.as_ref()?)?.icon.clone();
+        let app = |sources: &[Option<Source>; 2]| {
+            sources
+                .iter()
+                .flatten()
+                .find_map(|source| icons.get(source)?.icon.clone())
+        };
         s.icons = self.sources.iter().map(app).collect();
         let Some(playing) = s.song.take().map(|song| song.playing) else {
             return;
@@ -736,6 +781,9 @@ impl Shell {
             self.s.nav.select(0);
             if page == Page::Files {
                 self.files();
+            } else if page == Page::Library {
+                self.s.nav.select(self.s.favorites.len());
+                self.s.search("");
             } else if page == Page::Tray {
                 self.s.nav.push(Page::Tray);
             }
@@ -862,6 +910,8 @@ impl Shell {
         self.guard = Guard::default();
         let s = &mut self.s;
         s.game = None;
+        s.draft = None;
+        s.file_icons.clear();
         s.editor = FavoriteEditor::default();
         s.volume = None;
         s.brightness = None;
@@ -869,7 +919,7 @@ impl Shell {
         s.looks.clear();
         s.matches.clear();
         s.query.clear();
-        s.filtered = launch::filtered(&s.catalog, "");
+        s.filtered = s.library.items(&s.catalog, &s.favorites, "", false);
         s.notice.clear();
         self.reset_pad();
         self.wheel_delta = 0;
@@ -1319,12 +1369,50 @@ impl Shell {
         }
     }
 
-    fn begin_edit(&mut self) {
-        let index = self.s.nav.selected();
-        self.s.editor = FavoriteEditor::begin(&self.s.favorites);
-        self.s.nav.push(Page::Edit);
-        self.s.nav.select(index);
+    fn personalize(&mut self, i: usize) {
+        use legion_panel::library::Order;
         self.s.notice.clear();
+        let choosing = self.s.nav.page() == Page::LibraryOrder;
+        let mut next = self.s.library.clone();
+        if choosing {
+            next.order = Order::ALL[i];
+        } else if i == 0 {
+            next.list = !next.list;
+        } else if i == 1 {
+            self.s.nav.push(Page::LibraryOrder);
+            self.s.nav.select(self.s.library.order as usize);
+            return;
+        } else {
+            self.s.nav.back();
+            self.s
+                .organize(if i == 3 { Page::Edit } else { Page::Visibility });
+            if i == 4
+                && let Some(draft) = &mut self.s.draft
+            {
+                draft.show_all();
+                self.tell("Todas visibles. Guarda para aplicar el cambio.");
+            }
+            return;
+        }
+        if !self.may_write() || !next.save() {
+            return self.tell("No se pudo guardar la preferencia.");
+        }
+        self.s.library = next;
+        if choosing {
+            self.s.nav.back();
+        }
+        self.s.nav.back();
+        self.library();
+    }
+    fn end_organization(&mut self, save: bool) {
+        if !save {
+            self.s.finish_organization();
+            self.tell("Cambios descartados.");
+        } else if self.may_write() && self.s.commit_library(legion_panel::library::Library::save) {
+            self.tell("Biblioteca guardada.");
+        } else {
+            self.tell("No se pudo guardar. Prueba otra vez o descarta los cambios.");
+        }
     }
     fn end_edit(&mut self, save: bool) {
         if save {
@@ -1335,10 +1423,7 @@ impl Shell {
                 return self.tell("No se pudo guardar. Prueba otra vez o descarta los cambios.");
             }
         }
-        let index = self.s.nav.selected();
-        self.s.nav.back();
-        self.s.nav.select(index);
-        self.s.editor = FavoriteEditor::default();
+        self.s.finish_organization();
         self.tell(if save {
             "Favoritos guardados."
         } else {
@@ -1351,13 +1436,17 @@ impl Shell {
         self.s.notice.clear();
     }
     fn edit_hint(&mut self) {
-        self.tell(if self.s.nav.page() == Page::Replace {
-            "Elige cuál sustituir o cancela."
-        } else if self.s.touch() {
-            "Guarda con el botón de arriba o descarta los cambios."
-        } else {
-            "X guarda los favoritos y B descarta los cambios."
-        });
+        self.tell(
+            if matches!(self.s.nav.page(), Page::LibraryOptions | Page::LibraryOrder) {
+                "Elige una opción o vuelve a la biblioteca."
+            } else if self.s.nav.page() == Page::Replace {
+                "Elige cuál sustituir o cancela."
+            } else if self.s.touch() {
+                "Guarda con el botón de arriba o descarta los cambios."
+            } else {
+                "X guarda y B descarta los cambios."
+            },
+        );
     }
     fn promote(&mut self, row: usize) {
         if self.s.promote(row) {
@@ -1712,6 +1801,15 @@ impl Shell {
                 Some(app) => self.run_app(app, false),
                 None => self.library(),
             },
+            Page::LibraryOptions | Page::LibraryOrder => self.personalize(i),
+            Page::Visibility => {
+                if let Some(index) = self.s.app_at(i)
+                    && let Some(draft) = &mut self.s.draft
+                {
+                    draft.toggle(&self.s.catalog[index]);
+                    self.s.notice.clear();
+                }
+            }
             Page::Edit => {
                 if let Some(app) = self.s.app_at(i) {
                     self.s.editor.toggle(app);
@@ -1798,7 +1896,8 @@ impl Shell {
             }
             Page::Library if !self.s.query.is_empty() => self.library(),
             Page::Library if self.s.typing => self.typing(false),
-            Page::Library if !self.s.filtered.is_empty() => self.begin_edit(),
+            Page::Library => self.s.nav.push(Page::LibraryOptions),
+            Page::Visibility => self.end_organization(true),
             Page::Apps => self.library(),
             Page::Files if self.s.files.home() => {
                 if self.s.files.drives() {
@@ -1833,7 +1932,9 @@ impl Shell {
                 self.leave_actions()
             }
             Action::Help if matches!(page, Page::Confirm | Page::Actions) => return,
-            Action::Help if page == Page::Edit => self.promote(self.s.nav.selected()),
+            Action::Help if matches!(page, Page::Edit | Page::Visibility) => {
+                self.promote(self.s.nav.selected())
+            }
             Action::PrevTab | Action::NextTab | Action::Help if self.editing() => self.edit_hint(),
             Action::Back if page == Page::Files && self.s.typing => self.typing(false),
             Action::Back if page == Page::Files && !self.s.files.query.is_empty() => {
@@ -1841,6 +1942,7 @@ impl Shell {
             }
             Action::Back if page == Page::Files => self.parent_folder(),
             Action::Back if page == Page::Edit => self.end_edit(false),
+            Action::Back if page == Page::Visibility => self.end_organization(false),
             Action::Back if page == Page::Replace => self.cancel_replacement(),
             Action::Back if page == Page::Library && self.s.typing => self.typing(false),
             Action::Back if page == Page::Library && !self.s.query.is_empty() => self.library(),
@@ -1936,7 +2038,7 @@ impl Shell {
     }
     pub fn page_by_touch(&mut self, a: Action) {
         let start = self.s.nav.start();
-        let size = self.s.nav.page().per_page();
+        let size = self.s.nav.per_page();
         if (a == Action::PrevPage && start > 0)
             || (a == Action::NextPage && start + size < self.s.items())
         {
@@ -1984,7 +2086,7 @@ impl Shell {
         };
         let (count, start) = (self.s.items(), self.s.nav.start());
         let repeats = match id {
-            MORE.. if self.s.nav.page() == Page::Edit => false,
+            MORE.. if matches!(self.s.nav.page(), Page::Edit | Page::Visibility) => false,
             PREV | NEXT | PREV_PAGE | NEXT_PAGE | LESS.. => true,
             // Skipping songs and changing the volume, but not pausing or muting.
             CARD..LESS => {
@@ -2041,7 +2143,9 @@ impl Shell {
             FIND => self.typing(true),
             FILES => self.files(),
             CARD..LESS => self.choose(start + id - CARD),
-            MORE.. if self.s.nav.page() == Page::Edit => self.promote(start + id - MORE),
+            MORE.. if matches!(self.s.nav.page(), Page::Edit | Page::Visibility) => {
+                self.promote(start + id - MORE)
+            }
             MORE.. if self.s.nav.page() == Page::Files => self.file_menu(Some(start + id - MORE)),
             MORE.. if self.s.nav.page() == Page::Windows => self.window_menu(start + id - MORE),
             LESS..MORE => self.adjust(start + id - LESS, -1),
@@ -2183,6 +2287,20 @@ impl Shell {
         if !self.visible || self.exit {
             return;
         }
+        self.request_apps();
+        if self.s.nav.page() == Page::Files && !self.s.files.home() && !self.s.files.is_drive_list()
+        {
+            let start = self.s.nav.start();
+            for index in start..self.s.items().min(start + self.s.nav.per_page()) {
+                if let Some(kind) = self.s.files.at(index).and_then(|entry| entry.icon_type()) {
+                    let source = Source::FileType(kind);
+                    self.icons.ask(&source);
+                    if let Some(icon) = self.icons.get(&source).and_then(|f| f.icon.clone()) {
+                        self.s.file_icons.insert(kind, icon);
+                    }
+                }
+            }
+        }
         if self.s.nav.page() != Page::TrayIcons {
             self.area = None;
             self.icon_action = None;
@@ -2222,8 +2340,8 @@ impl Shell {
     }
 }
 
-fn sources(catalog: &[App]) -> Vec<Option<Source>> {
-    let source = |app: &App| app.source().map(Source::Item);
+fn sources(catalog: &[App]) -> Vec<[Option<Source>; 2]> {
+    let source = |app: &App| app.icon_sources().map(|key| key.map(Source::Item));
     catalog.iter().map(source).collect()
 }
 

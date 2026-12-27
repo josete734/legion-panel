@@ -30,8 +30,8 @@ pub struct App {
 enum Target {
     /// With its entry in Start, if there is one, which may carry options.
     Program(PathBuf, Option<String>),
-    /// An entry in Start.
-    Start(String),
+    /// An entry in Start, with an optional local exe for artwork only.
+    Start(String, Option<String>),
     Folder(Folder),
     Xbox,
     Settings(&'static str),
@@ -65,10 +65,19 @@ impl App {
     pub fn source(&self) -> Option<String> {
         match &self.target {
             Target::Program(path, _) => path.to_str().map(String::from),
-            Target::Start(id) => Some(format!("{APPS}{id}")),
+            Target::Start(id, _) => Some(format!("{APPS}{id}")),
             Target::Folder(id) => os::folder(*id)?.to_str().map(String::from),
             Target::Xbox => Some(format!("{APPS}{XBOX_APP_ID}")),
             Target::Settings(_) => None,
+        }
+    }
+    /// Prefer the same Start entry that launches the app. A merged desktop
+    /// program still has an independent executable icon if Start is unavailable.
+    pub fn icon_sources(&self) -> [Option<String>; 2] {
+        match &self.target {
+            Target::Program(_, Some(id)) => [Some(format!("{APPS}{id}")), self.source()],
+            Target::Start(_, path) => [self.source(), path.clone()],
+            _ => [self.source(), None],
         }
     }
     /// Compiled in: its name and its program were chosen by hand.
@@ -150,6 +159,17 @@ fn command(id: &str) -> String {
     }
 }
 
+/// Shell links can also point at servers and game protocols. Only ask for a
+/// second image from a drive-qualified executable, never a URL or UNC path.
+fn local_icon_path(path: &str) -> bool {
+    matches!(
+        path.as_bytes(),
+        [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\', ..]
+    ) && !path[2..].contains([':', '/', '"'])
+        && !path.contains(char::is_control)
+        && path.to_ascii_lowercase().ends_with(".exe")
+}
+
 /// The known ones come first. If one is also in Start, it is opened from there.
 fn merge(apps: &mut Vec<App>, mut installed: Vec<Installed>) {
     installed.retain(Installed::useful);
@@ -191,7 +211,7 @@ fn merge(apps: &mut Vec<App>, mut installed: Vec<Installed>) {
             game,
             id: Cow::Owned(new.id.clone()),
             keywords: "",
-            target: Target::Start(new.id),
+            target: Target::Start(new.id, local_icon_path(&path).then_some(path)),
         });
     }
 }
@@ -550,7 +570,7 @@ pub fn launch(app: &App, permit: impl Fn() -> bool) -> bool {
             entry.as_ref().is_some_and(start)
                 || available(path) && dispatch(path.as_os_str(), &permit, os::open)
         }
-        Target::Start(id) => dispatch(command(id).as_ref(), permit, os::open),
+        Target::Start(id, _) => dispatch(command(id).as_ref(), permit, os::open),
         Target::Folder(id) => os::folder(*id)
             .is_some_and(|path| path.is_dir() && dispatch(path.as_os_str(), permit, os::open)),
         Target::Settings(section) => open_settings(section, permit),
@@ -611,6 +631,21 @@ fn distance(name: &str, query: &str) -> usize {
 
 /// The closest names go first. The settings of Windows go after the applications.
 pub fn filtered(catalog: &[App], query: &str) -> Vec<usize> {
+    // Opening the library or moving a tile needs the default order, not
+    // normalized search strings for every program in Start.
+    if query.trim().is_empty() {
+        let mut items = Vec::with_capacity(catalog.len());
+        let mut settings = Vec::new();
+        for (index, app) in catalog.iter().enumerate() {
+            if matches!(app.target, Target::Settings(_)) {
+                settings.push(index);
+            } else {
+                items.push(index);
+            }
+        }
+        items.extend(settings);
+        return items;
+    }
     let query = normalize(query);
     let mut found: Vec<_> = catalog
         .iter()
@@ -701,7 +736,7 @@ impl FavoriteEditor {
     }
 }
 
-fn favorites_path() -> Option<PathBuf> {
+pub(crate) fn favorites_path() -> Option<PathBuf> {
     Some(
         os::folder(Folder::Local)?
             .join("LegionPanel")
@@ -717,7 +752,7 @@ pub fn load_favorites(catalog: &[App]) -> Vec<usize> {
 
 /// Room for the chosen ones and as many that are missing, with long identifiers.
 const FILE_LIMIT: u64 = 8192;
-const ID_LIMIT: usize = 512;
+pub(crate) const ID_LIMIT: usize = 512;
 
 fn read_ids(path: &Path) -> Option<Vec<String>> {
     let mut text = String::new();
@@ -988,6 +1023,27 @@ mod tests {
     }
 
     #[test]
+    fn start_artwork_falls_back_only_to_a_local_executable() {
+        let path = r"C:\WindowsApps\Example\App.EXE";
+        let mut apps = Vec::new();
+        merge(&mut apps, vec![entry("Example", "Example!App", Some(path))]);
+        assert_eq!(
+            apps[0].icon_sources(),
+            [Some(format!("{APPS}Example!App")), Some(path.to_owned())]
+        );
+        for invalid in [
+            r"\\example\test.exe",
+            "game.exe",
+            "steam://game",
+            "https://example/app.exe",
+            r"D:\test.exe:other.exe",
+            r"C:\game.lnk",
+        ] {
+            assert!(!local_icon_path(invalid));
+        }
+    }
+
+    #[test]
     fn a_known_program_opens_as_start_does() {
         let (mut apps, before) = (known(), known());
         let path = before[0].source().unwrap().to_uppercase();
@@ -999,7 +1055,14 @@ mod tests {
         merge(&mut apps, found);
         assert!(matches!(&apps[0].target,
             Target::Program(_, Some(id)) if id == "com.t3tools.t3code"));
-        // Everything else is as it was, its icon included.
+        assert_eq!(
+            apps[0].icon_sources(),
+            [
+                Some(format!("{APPS}com.t3tools.t3code")),
+                before[0].source()
+            ]
+        );
+        // The fallback executable and identity are unchanged.
         assert_eq!(apps[0].source(), before[0].source());
         assert_eq!((&apps[0].id, &apps[0].exe), (&before[0].id, &before[0].exe));
         assert_eq!(apps[1..before.len()], before[1..]);

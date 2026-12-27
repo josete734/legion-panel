@@ -1,6 +1,6 @@
 //! Renders the panel on the Mac with the code the console runs.
 //! cargo run --release --example preview -- <material> <output> [film | part of a name]
-//! cargo run --release --example preview -- --demo <output>  (no material required)
+//! cargo run --release --example preview -- --demo <output> [icon directory]  (no material required)
 #[cfg(windows)]
 fn main() {}
 
@@ -8,12 +8,14 @@ fn main() {}
 fn main() {
     let mut args = std::env::args_os().skip(1).map(std::path::PathBuf::from);
     let (Some(from), Some(to)) = (args.next(), args.next()) else {
-        eprintln!("preview <material> <output> [film | part of a name]\npreview --demo <output>");
+        eprintln!(
+            "preview <material> <output> [film | part of a name]\npreview --demo <output> [icon directory]"
+        );
         std::process::exit(2);
     };
     std::fs::create_dir_all(&to).unwrap();
     if from == std::path::Path::new("--demo") {
-        return mac::demo(&to);
+        return mac::demo(&to, args.next().as_deref());
     }
     let set = mac::Set::load(&from);
     let only = args.next().map(|s| s.to_string_lossy().into_owned());
@@ -89,7 +91,7 @@ mod mac {
     const SIZE: (i32, i32) = (1920, 1200);
     const FPS: u32 = 60;
 
-    fn demo_state() -> State {
+    fn demo_state(from: Option<&Path>) -> State {
         use legion_panel::icons;
         let apps = [
             ("Notas", icons::PENCIL, 0xffffce7b),
@@ -99,12 +101,36 @@ mod mac {
             ("Carpetas", icons::FOLDER, 0xffffa176),
             ("Reloj", icons::CLOCK, 0xffd5aafa),
         ];
+        // Optional local fixtures only. Do not load desktops, cover art,
+        // personal names, preferences or launch commands from this directory.
+        let fixtures = [
+            ("Bloc de notas", "notepad"),
+            ("Visual Studio Code", "vscode"),
+            ("Terminal", "terminal"),
+            ("Microsoft Edge", "edge"),
+            ("Archivos", "files"),
+            ("T3 Code", "t3"),
+            ("Spotify", "spotify"),
+            ("Telegram", "telegram"),
+            ("Steam", "steam"),
+            ("Discord", "discord"),
+            ("Xbox", "xbox"),
+            ("Playnite", "playnite"),
+            ("Documentos", "documents"),
+            ("Descargas", "downloads"),
+        ];
+        let names: Vec<_> = if from.is_some() {
+            fixtures.iter().map(|(name, _)| *name).collect()
+        } else {
+            apps.iter().map(|(name, _, _)| *name).collect()
+        };
         let mut catalog = launch::catalog(
-            apps.iter()
+            names
+                .iter()
                 .enumerate()
-                .map(|(i, &(name, _, _))| launch::Installed {
+                .map(|(i, &name)| launch::Installed {
                     name: name.into(),
-                    id: format!("demo!{i}"),
+                    id: format!("demo!{i:02}"),
                     path: Some(format!("demo{i}.exe")),
                     options: None,
                 })
@@ -112,18 +138,40 @@ mod mac {
         );
         catalog.retain(|app| app.id.starts_with("demo!"));
         catalog.sort_by(|a, b| a.id.cmp(&b.id));
-        assert_eq!(catalog.len(), apps.len());
-        let icons: Vec<_> = apps
-            .iter()
-            .map(|&(_, glyph, color)| {
-                let mut img = Image::new(160, 160, 0);
-                let mut c = img.canvas();
-                c.fill(Shape::new(0., 0., 160., 160., 42.), color);
-                c.icon(glyph, 96., 80., 80., 0xff111c35);
-                Some(Rc::new(img))
-            })
-            .collect();
-        let windows = ["Lista de viaje", "Paisajes", "Proyecto", "Ruta de montaña"]
+        assert_eq!(catalog.len(), names.len());
+        let mut area = legion_panel::area::demo();
+        let icons: Vec<_> = if let Some(dir) = from {
+            if let legion_panel::area::Listing::Ready(entries) = &mut area {
+                entries[1].label = "Telegram".into();
+                entries[2].label = "Discord".into();
+            }
+            fixtures
+                .iter()
+                .map(|(_, key)| {
+                    Some(Rc::new(read(
+                        &dir.join(format!("icon-{key}.bgra")),
+                        256,
+                        256,
+                    )))
+                })
+                .collect()
+        } else {
+            apps.iter()
+                .map(|&(_, glyph, color)| {
+                    let mut img = Image::new(160, 160, 0);
+                    let mut c = img.canvas();
+                    c.fill(Shape::new(0., 0., 160., 160., 42.), color);
+                    c.icon(glyph, 96., 80., 80., 0xff111c35);
+                    Some(Rc::new(img))
+                })
+                .collect()
+        };
+        let titles = if from.is_some() {
+            ["Lista de viaje", "Proyecto", "Consola", "Ruta de montaña"]
+        } else {
+            ["Lista de viaje", "Paisajes", "Proyecto", "Ruta de montaña"]
+        };
+        let windows = titles
             .into_iter()
             .enumerate()
             .map(|(i, title)| Window {
@@ -159,7 +207,7 @@ mod mac {
                     remaining: Some(11100),
                 },
             },
-            area: legion_panel::area::demo(),
+            area,
             online: true,
             pad: Pad::Ready,
             clock: Clock {
@@ -206,7 +254,7 @@ mod mac {
                 }
             })
             .collect::<Vec<_>>();
-        // Moving Gallery to the first slot also removes its duplicate from
+        // Moving a running app to the first slot also removes its duplicate from
         // the running section. The remaining windows keep their order.
         assert_eq!(running.len(), if fold { 2 } else { 3 });
         let status = Status {
@@ -290,7 +338,7 @@ mod mac {
         }
     }
 
-    pub fn demo(to: &Path) {
+    pub fn demo(to: &Path, from: Option<&Path>) {
         use legion_panel::{
             files::Listing,
             icons,
@@ -320,7 +368,10 @@ mod mac {
                 "+faststart",
             ],
         );
-        let mut s = demo_state();
+        let mut s = demo_state(from);
+        if from.is_some() {
+            s.file_icons.insert("folder", s.icons[4].clone().unwrap());
+        }
         s.home_open = home::usage(&s, &s.windows);
         let high = Palette::system(0xff00_0000, 0xffff_ffff, 0xffff_e434, 0xff00_0000);
         for (name, (w, h), hour, palette, focus) in [
@@ -382,6 +433,18 @@ mod mac {
                 stage.draw(&mut screen.canvas(), &Ground::Desktop(&desk), time(tick));
                 if i + 8 == frames {
                     let still = match s.nav.page() {
+                        Page::Library
+                            if s.nav.grid() && s.notice.is_empty() && s.nav.selected() == 0 =>
+                        {
+                            Some("library")
+                        }
+                        Page::Library if !s.nav.grid() && s.notice.is_empty() => {
+                            Some("library-list")
+                        }
+                        Page::Library if s.nav.start() == 9 => Some("library-page"),
+                        Page::LibraryOptions if s.nav.selected() == 2 => Some("customize"),
+                        Page::LibraryOrder => Some("order"),
+                        Page::Visibility if s.nav.selected() == 3 => Some("visibility"),
                         Page::Tray if s.nav.selected() == 0 => Some("tray"),
                         Page::TrayIcons if s.nav.selected() == 0 => Some("icons"),
                         Page::Files if s.files.home() => Some("locations"),
@@ -453,19 +516,54 @@ mod mac {
         hold(&s, 60, None);
         s.nav.select(s.favorites.len());
         hold(&s, 31, Some(ui::CARD + s.nav.selected()));
-        s.nav.push(Page::Library);
-        hold(&s, 44, Some(ui::EXTRA));
-        s.editor = FavoriteEditor::begin(&s.favorites);
-        s.nav.push(Page::Edit);
+        s.search("");
+        if s.items() > s.nav.per_page() {
+            hold(&s, 98, Some(ui::NEXT_PAGE));
+            s.nav.act(legion_panel::input::Action::NextPage, s.items());
+            hold(&s, 62, Some(ui::PREV_PAGE));
+            s.nav.act(legion_panel::input::Action::PrevPage, s.items());
+        }
+        hold(&s, 81, Some(ui::EXTRA));
+        s.nav.push(Page::LibraryOptions);
+        s.nav.select(1);
+        hold(&s, 44, Some(ui::CARD + 1));
+        s.nav.push(Page::LibraryOrder);
+        hold(&s, 73, Some(ui::HEADER_BACK));
+        s.nav.back();
+        s.nav.select(2);
+        hold(&s, 69, Some(ui::CARD + 2));
+        s.nav.back();
+        s.organize(Page::Visibility);
+        s.nav.select(3);
+        hold(&s, 46, Some(ui::CARD + 3));
+        s.draft.as_mut().unwrap().toggle(&s.catalog[s.filtered[3]]);
+        hold(&s, 65, Some(ui::MORE + 2));
+        assert!(s.promote(2));
+        hold(&s, 58, Some(ui::EXTRA));
+        assert!(s.commit_library(|_| true));
+        s.notice = "Biblioteca guardada.".into();
+        hold(&s, 65, Some(ui::EXTRA));
+        s.notice.clear();
+        s.nav.push(Page::LibraryOptions);
+        hold(&s, 46, Some(ui::CARD));
+        s.library.list = true;
+        s.nav.back();
+        s.search("");
+        hold(&s, 80, Some(ui::EXTRA));
+        s.nav.push(Page::LibraryOptions);
+        s.nav.select(3);
+        hold(&s, 52, Some(ui::CARD + 3));
+        s.nav.back();
+        s.organize(Page::Edit);
         let row = s.filtered.iter().position(|&i| i == 1).unwrap();
         s.nav.select(row);
-        hold(&s, 68, Some(ui::MORE + row));
+        hold(&s, 68, Some(ui::MORE + row - s.nav.start()));
         assert!(s.promote(row));
         s.notice = "En primer lugar. Guarda para aplicar el cambio.".into();
         hold(&s, 77, Some(ui::EXTRA));
         assert!(s.editor.commit(&mut s.favorites, |_| true));
         s.home_open = home::usage(&s, &s.windows);
-        s.nav.back();
+        s.finish_organization();
         s.notice = "Favoritos guardados.".into();
         hold(&s, 43, Some(ui::HEADER_BACK));
         s.nav.back();

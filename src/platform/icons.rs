@@ -152,15 +152,22 @@ mod os {
             BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
             GetObjectW, HBITMAP, ReleaseDC,
         },
-        Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
+        Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, GetFileVersionInfoSizeW,
+            GetFileVersionInfoW, VerQueryValueW,
+        },
         System::Threading::{
             OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
             QueryFullProcessImageNameW,
         },
+        UI::Shell::{
+            SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
+        },
         UI::WindowsAndMessaging::{
-            DispatchMessageW, GCLP_HICON, GetClassLongPtrW, GetIconInfo, GetWindowThreadProcessId,
-            HICON, ICON_BIG, ICON_SMALL2, ICONINFO, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
-            SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_GETICON,
+            DestroyIcon, DispatchMessageW, GCLP_HICON, GetClassLongPtrW, GetIconInfo,
+            GetWindowThreadProcessId, HICON, ICON_BIG, ICON_SMALL2, ICONINFO, MSG, PM_REMOVE,
+            PeekMessageW, PostMessageW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW,
+            WM_GETICON,
         },
     };
 
@@ -176,6 +183,7 @@ mod os {
         },
         /// Absolute exe or folder path, or `shell:AppsFolder\<AUMID>`.
         Item(String),
+        FileType(&'static str),
         Window {
             hwnd: isize,
             pid: u32,
@@ -244,6 +252,7 @@ mod os {
                 .filter_map(|(source, f)| match source {
                     Source::Item(key) => Some((key.clone(), (f.name.clone(), f.icon.is_some()))),
                     Source::Window { .. }
+                    | Source::FileType(_)
                     | Source::Running
                     | Source::Signals
                     | Source::Task { .. } => None,
@@ -344,8 +353,9 @@ mod os {
             self.signals = Default::default();
             self.worker = None;
             self.pending.clear();
+            // A missing shell image may become available on the next open.
             self.found
-                .retain(|source, _| matches!(source, Source::Item(_)));
+                .retain(|source, found| matches!(source, Source::Item(_)) && found.icon.is_some());
         }
     }
 
@@ -387,6 +397,9 @@ mod os {
                         None
                     };
                     send(Reply::New(source.clone(), None, icon))
+                }
+                Source::FileType(kind) => {
+                    send(Reply::New(source.clone(), None, file_type_icon(kind)))
                 }
                 Source::Item(key) => {
                     lookup(key, &mut known, &send) && send(Reply::Same(source.clone(), key.clone()))
@@ -552,15 +565,19 @@ mod os {
             take(unsafe { item.GetDisplayName(SIGDN_NORMALDISPLAY) }.ok()?)
         });
         let icon = item.cast::<IShellItemImageFactory>().ok().and_then(|f| {
-            let size = SIZE { cx: 256, cy: 256 };
-            // SAFETY: plain value arguments; the bitmap is ours to delete.
-            let bitmap = unsafe { f.GetImage(size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK) }.ok()?;
-            let pixels = read(bitmap.0);
-            // SAFETY: the bitmap is not selected anywhere and not used again.
-            unsafe { DeleteObject(bitmap.0) };
-            let mut image = pixels?;
-            premultiply(&mut image.px, None);
-            fit(image)
+            // Some shell providers supply only small icon sizes.
+            [256, 64, 32].into_iter().find_map(|side| {
+                let size = SIZE { cx: side, cy: side };
+                // SAFETY: plain value arguments; the bitmap is ours to delete.
+                let bitmap =
+                    unsafe { f.GetImage(size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK) }.ok()?;
+                let pixels = read(bitmap.0);
+                // SAFETY: the bitmap is not selected anywhere and not used again.
+                unsafe { DeleteObject(bitmap.0) };
+                let mut image = pixels?;
+                premultiply(&mut image.px, None);
+                fit(image)
+            })
         });
         (name, icon)
     }
@@ -609,7 +626,37 @@ mod os {
         (lines == h as i32).then_some(Image { w, h, px })
     }
 
-    /// The icon is borrowed from its window and is never destroyed here.
+    fn file_type_icon(kind: &str) -> Option<Image> {
+        let (name, attrs) = if kind == "folder" {
+            (wide("Folder"), FILE_ATTRIBUTE_DIRECTORY)
+        } else {
+            (wide(&format!("File.{kind}")), FILE_ATTRIBUTE_NORMAL)
+        };
+        let mut info = SHFILEINFOW::default();
+        // SAFETY: name is terminated and info is an owned output buffer.
+        // USEFILEATTRIBUTES asks for an association, without opening a file.
+        let result = unsafe {
+            SHGetFileInfoW(
+                name.as_ptr(),
+                attrs,
+                &mut info,
+                size_of::<SHFILEINFOW>() as u32,
+                SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES,
+            )
+        };
+        let handle = info.hIcon;
+        if handle.is_null() {
+            return None;
+        }
+        let image = (result != 0).then(|| convert(handle)).flatten();
+        // SAFETY: SHGFI_ICON returned an owned copy, and convert only borrows it.
+        unsafe {
+            DestroyIcon(handle);
+        }
+        image
+    }
+
+    /// The caller retains ownership of the icon.
     fn convert(icon: HICON) -> Option<Image> {
         let mut info = ICONINFO::default();
         // SAFETY: info is a valid output; an invalid handle only fails.

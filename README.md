@@ -1,6 +1,13 @@
 # Legion Panel
 
-Panel portátil en español para la Lenovo Legion Go original (8APU1) con Windows 11 x64. La [guía de uso](LEEME.txt) explica los controles y la retirada. La 0.11.0 se ha preparado en el Mac. La última versión probada en la Legion es la 0.6.1, por SSH con la consola bloqueada. Falta la validación interactiva.
+Panel portátil en español para la Lenovo Legion Go original (8APU1) con Windows 11 x64. La [guía de uso](LEEME.txt) explica los controles y la retirada. La 0.12.0 se ha preparado en el Mac. La última versión probada en la Legion es la 0.6.1, por SSH con la consola bloqueada. Falta la validación interactiva.
+
+## Novedades de la 0.12.0
+
+- **[Biblioteca](src/library.rs)**. Se abre desde Inicio o con X en Favoritos. El botón junto a la lupa, X o F2 abre Personalizar. La cuadrícula tiene nueve posiciones y la lista siete. Se puede ordenar por nombre, poner los favoritos primero o conservar un orden manual. Al buscar se mantiene la relevancia de los resultados.
+- **Organización**. En «Mostrar y ordenar apps», A alterna la visibilidad y la flecha o Y coloca la aplicación al principio. X guarda y B descarta. Ocultar afecta a la biblioteca y su búsqueda. Se puede mostrar todo desde el menú incluso si la lista quedó vacía. Los seis favoritos son independientes. Los cambios explícitos persisten también en el ensayo. El archivo `%LOCALAPPDATA%\LegionPanel\library.txt` contiene opciones e identificadores del catálogo y se reemplaza después de completar la escritura. No aporta destinos de ejecución.
+- **[Iconos](src/platform/icons.rs)**. El panel solicita los favoritos y la página visible. Prueba la entrada de Inicio a 256, 64 y 32 píxeles y puede recurrir al ejecutable del catálogo. En la bandeja, solo se asigna una imagen del catálogo si coincide el nombre completo sin ambigüedad. La imagen es orientativa y no reproduce contadores. El destino de cada acción se comprueba por separado.
+- **[Archivos](src/files.rs)**. Se piden a Windows iconos de carpeta y de tipos de archivo conocidos mediante [SHGetFileInfoW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shgetfileinfow) y `SHGFI_USEFILEATTRIBUTES`. Se usa un nombre ficticio con una extensión de la lista admitida. No se piden miniaturas. Las unidades y los formatos restantes mantienen sus símbolos.
 
 ## Novedades de la 0.11.0
 
@@ -139,14 +146,14 @@ Un código 0 solo cubre la respuesta de las ventanas comprobadas. Ningún caso s
 El ZIP contiene tres programas nativos. El panel y la práctica comparten la lectura de XInput, el dibujo, la distribución de los controles y un bloqueo de instancia que impide usarlos a la vez. Ninguno necesita instalación.
 
 1. **Practicar.exe** permite observar los dos sticks, los gatillos y los botones. En Tacto se marcan las seis tarjetas y los cuatro botones laterales, con el dedo o con el ratón. Y abre la ayuda y mantener B durante 1,2 segundos cierra la práctica. También se cierra al perder el foco. Su bucle de eventos solo trabaja con el estado de prueba en memoria y los controles de su ventana. Las asignaciones externas de Steam, Windows y Legion Space siguen activas.
-2. **legion-panel.exe** gestiona ventanas, accesos, reproducción, brillo y volumen. LB y RB cambian de sección y LT y RT de página. En el catálogo X inicia la edición de favoritos. A o un toque modifica la lista provisional. Si está llena puedes elegir qué entrada sustituir. X guarda y B descarta. El panel conserva los favoritos anteriores si falla la escritura.
+2. **legion-panel.exe** gestiona ventanas, accesos, reproducción, brillo y volumen. LB y RB cambian de sección y LT y RT de página. En la biblioteca X abre Personalizar. Desde ahí se puede editar la lista de favoritos. A o un toque modifica la lista provisional. Si está llena puedes elegir qué entrada sustituir. X guarda y B descarta. El panel conserva los favoritos anteriores si falla la escritura.
 3. **Escritorio.exe** supervisa el ensayo y el regreso al escritorio. Cierra la práctica y el panel normal antes de iniciarlo directamente.
 
 ## Apertura del panel
 
 Con Cometa cerrada, comprueba el SHA-256 del ZIP, extrae el paquete completo en una carpeta nueva y verifica su contenido antes de abrir `legion-panel.exe`. Toca el reloj para consultar cómo encender y conectar los mandos. El atajo de la aplicación en ejecución es **Ctrl + Mayús + F10**. Asignar esa combinación a Y1 exige configurar un perfil aparte en Legion Space. También se puede volver a abrir el ejecutable. «Salir del panel» cierra la instancia y libera el atajo.
 
-En Windows se mantiene Explorer. La aplicación no instala servicios, no sustituye el escritorio y no se inicia sola. Consume eventos de XInput en primer plano y conserva en memoria, solo mientras está abierta, los títulos de las ventanas y la copia de la pantalla que usa como fondo. Guarda en disco las preferencias y los favoritos. La búsqueda funciona sobre los accesos conocidos y las aplicaciones del menú Inicio, que se lee de nuevo cada vez que se abre el panel. La lupa y el botón Y piden a Windows el teclado táctil. La tarjeta sube para que no la tape y enseña los tres mejores resultados. Mientras el teclado está fuera el mando es suyo y el panel solo atiende a B, que lo cierra. Al ocultarse, y fuera de la búsqueda, el panel lo quita, porque taparía las islas. Se dejan fuera las herramientas internas de Windows, los documentos, los enlaces, los desinstaladores y Cometa.
+En Windows se mantiene Explorer. La aplicación no instala servicios, no sustituye el escritorio y no se inicia sola. Consume eventos de XInput en primer plano y conserva en memoria, solo mientras está abierta, los títulos de las ventanas y la copia de la pantalla que usa como fondo. Guarda en disco las preferencias, la organización de la biblioteca y los favoritos. La búsqueda funciona sobre los accesos conocidos y las aplicaciones del menú Inicio, que se lee de nuevo cada vez que se abre el panel. La lupa y el botón Y piden a Windows el teclado táctil. La tarjeta sube para que no la tape y enseña los tres mejores resultados. Mientras el teclado está fuera el mando es suyo y el panel solo atiende a B, que lo cierra. Al ocultarse, y fuera de la búsqueda, el panel lo quita, porque taparía las islas. Se dejan fuera las herramientas internas de Windows, los documentos, los enlaces, los desinstaladores y Cometa.
 
 ## Construcción
 
@@ -182,6 +189,15 @@ La lógica portátil y todo el dibujo admiten `cargo test --locked --all-targets
 [Práctica](src/practice.rs) recibe las mismas muestras de XInput que el panel. El [bucle de práctica](src/platform/practice.rs) no crea el controlador del escritorio. Los [recorridos simulados](tests/flows.rs) cubren la desconexión, las páginas incompletas, la edición de favoritos, la ayuda y las salidas accidentales.
 
 Las tipografías [Inter](https://rsms.me/inter/) y los iconos de [Lucide](https://lucide.dev) y [Phosphor](https://phosphoricons.com) van dentro de los ejecutables, reducidos a los caracteres que se usan. Sus licencias están en `assets`.
+
+## Verificación de la 0.12.0
+
+- Pasaron las 279 ejecuciones en macOS con `cargo test --locked --offline --all-targets -- --include-ignored`, incluidas las dos que se omiten en la ejecución rápida. Se desglosan en 225 de biblioteca, 22 de Bandeja, 7 del supervisor, 6 de laboratorio, 4 del panel y 15 de integración.
+- La revisión de [pantallas](src/ui.rs) cubre 17 tamaños, con y sin mando. Se incluyeron las últimas filas incompletas, cierre del teclado, movimiento reducido, accesos con un mismo identificador, guardado fallido, biblioteca vacía y restauración. Se comprobó que la bandeja descarta nombres ambiguos, multilínea y recortados al asignar iconos.
+- Pasaron el formato y Clippy estricto en Mac y para Windows x64. Se compilaron ocho binarios de prueba de Windows sin ejecutarlos. Se validaron los dos ZIP, sus sumas SHA-256 y los 14 archivos de sus manifiestos.
+- La [demo](examples/preview.rs) se genera con `cargo run --release --example preview --locked --offline -- --demo target/demo`. Acepta como último argumento un directorio con los 14 iconos de muestra en BGRA de 256 × 256 definidos en el ejemplo. Sin ese argumento se usan seis símbolos de prueba. Ambas variantes utilizan datos simulados y guardan cambios solo en memoria. Las imágenes de muestra no se incluyen en el paquete de Windows.
+- El vídeo con iconos tiene 3.618 fotogramas a 1920 × 1200 y 60 fps (60,30 s). El receptor de Bandeja tiene una demo separada de 480 fotogramas a 552 × 612 y 60 fps (8 s). Los dos se decodificaron completos.
+- **Pendiente en la Legion**. Verificar los iconos que entrega Windows, la persistencia tras reiniciar el panel, el giro, el tacto y el mando. Ensayar después el receptor independiente y la recuperación antes de plantear la sustitución de Explorer en la cuenta.
 
 ## Verificación de la 0.11.0
 
@@ -226,6 +242,8 @@ Las tipografías [Inter](https://rsms.me/inter/) y los iconos de [Lucide](https:
 
 | Recorrido | Resultado que se debe comprobar |
 |---|---|
+| Biblioteca | Probar apertura desde Inicio, última página incompleta, cambio de vista y orden, ocultar todo y restaurar, guardar y descartar. Volver a abrir y comprobar que el foco, los favoritos y la búsqueda siguen siendo coherentes. |
+| Iconos de aplicaciones y documentos | Contrastar varias aplicaciones de la Tienda y de escritorio con Inicio. Comprobar el icono del ejecutable si falla Inicio, los de PDF y carpetas, los tipos desconocidos y el caso de nombres de bandeja ambiguos. |
 | Inicio personalizado | Cambiar el cuarto favorito al primer puesto, descartar, repetir y guardar. Comprobar orden, foco, nombres en Narrador, giro, punto de ventana en uso, iconos tardíos y juego con confirmación. Probar X, Y, Fin y la salida independiente. |
 | Bandeja del panel | Comprobar volumen, silencio, cambio de salida de audio, carga, batería y red con y sin base. Girar entre lecturas. Comprobar la vuelta desde cada tarjeta con mando, tacto y teclado. |
 | Iconos de Windows | En el escritorio habitual, comparar los botones visibles y el desplegable con la lista. Probar una acción inocua y después cerrar su aplicación antes de confirmar. Comprobar el rechazo de la selección antigua. |
@@ -240,7 +258,7 @@ Las tipografías [Inter](https://rsms.me/inter/) y los iconos de [Lucide](https:
 | Mandos acoplados, separados, uno retirado y reconexión con A pulsado | Sin pulsaciones heredadas, ayuda accesible y salida táctil en todos los casos |
 | Alternar T3 y dos ventanas de Edge, cerrar un destino y minimizar otro | Se conserva el borrador y no hay acciones sobre otra ventana. Las miniaturas aparecen en su hueco |
 | Búsqueda con la lupa, con Y y con Legion L + B, con espacios, Tab y Narrador | El teclado táctil sale y los resultados quedan a la vista. Con el mando se escribe sin mover el panel, LB y RB cambian de resultado, Menú lo abre y B cierra el teclado. Al ocultar el panel el teclado se va con él, y si ya estaba fuera al abrirlo, se quita. Revisar lectura, foco y legibilidad |
-| Abrir T3, una aplicación de la Tienda, una de escritorio y un juego de Steam desde «Todas las aplicaciones» | La lista coincide con Inicio. T3 conserva sus opciones táctiles. El juego pide confirmación y cierra el panel |
+| Abrir T3, una aplicación de la Tienda, una de escritorio y un juego de Steam desde «Biblioteca» | La lista coincide con Inicio. T3 conserva sus opciones táctiles. El juego pide confirmación y cierra el panel |
 | Música en Spotify y en Edge, con y sin portada | Título, portada, tiempo y órdenes corresponden al reproductor que suena |
 | Volumen con auriculares, brillo interno, ahorro de energía y dock | Se refleja el nivel efectivo o se ofrece el ajuste de Windows |
 | Bloquear, suspender y reanudar diez veces | No reaparecen órdenes antiguas. Se puede volver a abrir |

@@ -12,6 +12,9 @@ pub enum Page {
     TrayIcons,
     Help,
     Library,
+    LibraryOptions,
+    LibraryOrder,
+    Visibility,
     Edit,
     Replace,
     Matches,
@@ -21,6 +24,10 @@ pub enum Page {
     Actions,
     Name,
     Confirm,
+}
+
+fn rows_of(n: usize, count: usize) -> Vec<usize> {
+    (0..count).step_by(n).map(|i| n.min(count - i)).collect()
 }
 
 impl Page {
@@ -33,7 +40,10 @@ impl Page {
             Self::Tray => "Bandeja del sistema",
             Self::TrayIcons => "Iconos de Windows",
             Self::Help => "Mandos y ayuda",
-            Self::Library => "Aplicaciones",
+            Self::Library => "Biblioteca",
+            Self::LibraryOptions => "Personalizar",
+            Self::LibraryOrder => "Ordenar por",
+            Self::Visibility => "Organizar",
             Self::Edit => "Editar favoritos",
             Self::Replace => "¿Cuál sustituyes?",
             Self::Matches => "Elige la ventana",
@@ -55,6 +65,9 @@ impl Page {
             | Self::Name
             | Self::Confirm
             | Self::Library
+            | Self::LibraryOptions
+            | Self::LibraryOrder
+            | Self::Visibility
             | Self::Edit
             | Self::Replace
             | Self::Matches
@@ -69,7 +82,7 @@ impl Page {
     pub fn per_page(self) -> usize {
         match self {
             Self::Windows | Self::Matches | Self::Replace | Self::Files => 6,
-            Self::Library | Self::Edit => 7,
+            Self::Library | Self::Edit | Self::Visibility => 7,
             Self::Actions | Self::TrayIcons => 6,
             Self::Help => 4,
             // The rest always fit whole.
@@ -79,20 +92,18 @@ impl Page {
 
     /// How many items sit side by side in each row, top to bottom.
     pub fn rows(self, count: usize) -> Vec<usize> {
-        let by = |n: usize, count: usize| {
-            (0..count)
-                .step_by(n)
-                .map(|i| n.min(count - i))
-                .collect::<Vec<_>>()
-        };
         match self {
-            Self::Windows | Self::Matches | Self::Game | Self::Confirm => by(2, count),
-            Self::Replace => by(3, count),
+            Self::Windows | Self::Matches | Self::Game | Self::Confirm => rows_of(2, count),
+            Self::Replace => rows_of(3, count),
             // Two full-width actions follow the favorites.
-            Self::Apps => [by(3, count.saturating_sub(2)), by(1, count.min(2))].concat(),
+            Self::Apps => [
+                rows_of(3, count.saturating_sub(2)),
+                rows_of(1, count.min(2)),
+            ]
+            .concat(),
             // Play, both skips and the volume row, which is all there is in silence.
             Self::Music if count == MUSIC => vec![1, 2, 4],
-            Self::Music => by(4, count),
+            Self::Music => rows_of(4, count),
             Self::Controls if count == CONTROLS => vec![1, 1, 5, 1, 1, 1],
             Self::Controls if count == CONTROLS - 1 => vec![1, 1, 5, 1, 1],
             Self::Tray if count == TRAY => vec![2, 2, 1, 1, 1, 1],
@@ -127,6 +138,7 @@ pub const TABS: [Page; 5] = [
 
 #[derive(Default, Debug)]
 pub struct Nav {
+    grid: bool,
     page: Page,
     selected: usize,
     last: [usize; 5],
@@ -149,9 +161,18 @@ impl Nav {
     pub fn selected(&self) -> usize {
         self.selected
     }
+    pub fn grid(&self) -> bool {
+        self.page == Page::Library && self.grid
+    }
+    pub fn set_grid(&mut self, grid: bool) {
+        self.grid = grid;
+    }
+    pub fn per_page(&self) -> usize {
+        if self.grid() { 9 } else { self.page.per_page() }
+    }
     /// First item of the screen that holds the selection.
     pub fn start(&self) -> usize {
-        self.selected - self.selected % self.page.per_page()
+        self.selected - self.selected % self.per_page()
     }
     pub fn clamp(&mut self, count: usize) {
         self.selected = self.selected.min(count.saturating_sub(1))
@@ -160,7 +181,14 @@ impl Nav {
         self.selected = index;
     }
     pub fn editing(&self) -> bool {
-        matches!(self.page, Page::Edit | Page::Replace)
+        matches!(
+            self.page,
+            Page::Edit
+                | Page::Replace
+                | Page::Visibility
+                | Page::LibraryOptions
+                | Page::LibraryOrder
+        )
     }
     pub fn nested(&self) -> bool {
         !self.parents.is_empty()
@@ -248,7 +276,11 @@ impl Nav {
     }
     fn walk(&mut self, action: Action, count: usize) {
         use Action::*;
-        let rows = self.page.rows(count);
+        let rows = if self.grid() {
+            rows_of(3, count)
+        } else {
+            self.page.rows(count)
+        };
         let (mut row, mut first) = (0, 0);
         while first + rows[row] <= self.selected {
             first += rows[row];
@@ -257,9 +289,9 @@ impl Nav {
         match action {
             // Alone in its row, sideways can only mean the next screen.
             PrevPage | NextPage | Left | Right
-                if matches!(action, PrevPage | NextPage) || rows[row] == 1 =>
+                if matches!(action, PrevPage | NextPage) || (!self.grid() && rows[row] == 1) =>
             {
-                let per_page = self.page.per_page();
+                let per_page = self.per_page();
                 let pages = count.div_ceil(per_page);
                 if pages > 1 {
                     let forward = matches!(action, NextPage | Right);
@@ -394,6 +426,37 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn library_grid_keeps_partial_pages_and_single_last_tiles_reachable() {
+        for count in 1..=64 {
+            let mut n = at(Page::Library, 0);
+            n.set_grid(true);
+            for i in 0..count {
+                assert_eq!((n.selected(), n.start()), (i, i / 9 * 9));
+                n.act(Right, count);
+            }
+            assert_eq!(n.selected(), 0);
+            n.act(Left, count);
+            assert_eq!(n.selected(), count - 1);
+        }
+        let mut n = at(Page::Library, 1);
+        n.set_grid(true);
+        for (action, at) in [
+            (NextPage, 10),
+            (Down, 13),
+            (Down, 15),
+            (Up, 12),
+            (PrevPage, 3),
+        ] {
+            n.act(action, 16);
+            assert_eq!(n.selected(), at);
+        }
+        n.push(Page::Visibility);
+        assert_eq!(n.per_page(), 7);
+        n.back();
+        assert_eq!(n.per_page(), 9);
+    }
+
     #[test]
     fn partial_rows_and_wide_rows_are_reachable() {
         let mut n = at(Page::Apps, 2);

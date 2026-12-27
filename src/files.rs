@@ -76,6 +76,24 @@ impl Entry {
             bytes: 0,
         }
     }
+    /// Only a fixed type token ever reaches the icon worker. No filename,
+    /// location, shortcut, thumbnail or arbitrary extension goes to the shell.
+    pub fn icon_type(&self) -> Option<&'static str> {
+        if self.directory {
+            return Some("folder");
+        }
+        let ext = Path::new(&self.name).extension()?.to_str()?;
+        const TYPES: &[&str] = &[
+            "pdf", "txt", "md", "rtf", "doc", "docx", "xls", "xlsx", "csv", "ppt", "pptx", "odt",
+            "ods", "odp", "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "svg", "mp4", "mkv",
+            "mov", "avi", "webm", "wav", "flac", "mp3", "ogg", "m4a", "zip", "7z", "rar", "epub",
+        ];
+        TYPES
+            .iter()
+            .copied()
+            .find(|ty| ext.eq_ignore_ascii_case(ty))
+    }
+
     pub fn label(&self) -> String {
         self.name
             .to_string_lossy()
@@ -951,6 +969,24 @@ mod tests {
             partial: false,
         }
     }
+    #[test]
+    fn file_icons_only_expose_a_fixed_type_token() {
+        assert_eq!(entry("Private 2026.PdF", false).icon_type(), Some("pdf"));
+        assert_eq!(entry("Album.zip", true).icon_type(), Some("folder"));
+        for name in [
+            ".pdf",
+            "A.pdf.exe",
+            "x.lnk",
+            "file.unknown",
+            "name",
+            "x.pdf:url",
+            "other.url",
+            "x.ico",
+        ] {
+            assert_eq!(entry(name, false).icon_type(), None);
+        }
+    }
+
     #[test]
     fn accept_only_local_disk_mappings_and_types() {
         assert!(disk_mapping(r"\Device\HarddiskVolume12"));

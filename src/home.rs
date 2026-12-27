@@ -55,7 +55,7 @@ impl Action {
         };
         old.get(slot)
             .and_then(|pin| new.iter().position(|p| p.same_target(pin)))
-            .map_or(Self::Open(Page::Apps), Self::Favorite)
+            .map_or(Self::Open(Page::Library), Self::Favorite)
     }
 }
 
@@ -181,7 +181,7 @@ pub fn destination(key: Key, focus: Option<usize>, targets: &[(Rect, Action)]) -
 }
 
 const LINKS: [(Page, char); 4] = [
-    (Page::Apps, icons::LAYOUT_GRID),
+    (Page::Library, icons::LAYOUT_GRID),
     (Page::Windows, icons::APP_WINDOW),
     (Page::Files, icons::FOLDER),
     (Page::Controls, icons::SLIDERS_HORIZONTAL),
@@ -718,7 +718,7 @@ mod tests {
         assert_eq!(Action::Favorite(0).moved(&old, &next), Action::Favorite(3));
         assert_eq!(
             Action::Favorite(0).moved(&old, &[]),
-            Action::Open(Page::Apps)
+            Action::Open(Page::Library)
         );
         assert_eq!(
             Action::Open(Page::Files).moved(&old, &next),
@@ -726,7 +726,7 @@ mod tests {
         );
         assert_eq!(
             Action::Favorite(99).moved(&old, &next),
-            Action::Open(Page::Apps)
+            Action::Open(Page::Library)
         );
     }
 

@@ -28,7 +28,23 @@ struct Identity {
 pub struct Entry {
     pub label: String,
     pub kind: Kind,
+    complete: bool,
     identity: Option<Identity>,
+}
+
+impl Entry {
+    /// Artwork hint only. Invocation always uses the independently checked UIA identity.
+    pub fn catalog_icon(&self, apps: &[crate::launch::App]) -> Option<usize> {
+        if self.kind != Kind::App || !self.complete {
+            return None;
+        }
+        let mut matches = apps
+            .iter()
+            .enumerate()
+            .filter(|(_, app)| app.name.eq_ignore_ascii_case(&self.label));
+        let (index, _) = matches.next()?;
+        matches.next().is_none().then_some(index)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -63,6 +79,7 @@ pub fn demo() -> Listing {
         .map(|(kind, name)| Entry {
             label: label(kind, name),
             kind,
+            complete: true,
             identity: None,
         })
         .collect(),
@@ -156,6 +173,7 @@ mod buttons {
         Some(Entry {
             label: label(kind, short),
             kind,
+            complete: name.trim() == short,
             identity: Some(Identity {
                 explorer,
                 runtime,
@@ -535,6 +553,24 @@ mod tests {
             "SystemTray.NotifyIconView",
             name,
         )
+    }
+
+    #[test]
+    fn only_unambiguous_complete_app_names_can_borrow_artwork() {
+        let mut apps = crate::launch::sample();
+        apps[0].name = "Example".into();
+        let tile = app(1, "EXAMPLE").unwrap();
+        assert_eq!(tile.catalog_icon(&apps), Some(0));
+        for label in ["Example\nConnected", "Example 2", "Exam", "Example - 1"] {
+            assert_eq!(app(1, label).unwrap().catalog_icon(&apps), None);
+        }
+        apps[1].name = apps[0].name.clone();
+        assert_eq!(tile.catalog_icon(&apps), None);
+        apps[0].name = "a".repeat(48);
+        assert_eq!(app(1, &"a".repeat(49)).unwrap().catalog_icon(&apps), None);
+        let mut system = tile;
+        system.kind = Kind::Overflow;
+        assert_eq!(system.catalog_icon(&apps), None);
     }
 
     #[test]
