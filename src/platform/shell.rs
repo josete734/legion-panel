@@ -888,7 +888,16 @@ impl Shell {
             .items(&self.s.catalog, &self.s.favorites, "", false);
         self.sources = sources(&self.s.catalog);
         self.s.prefs.dock = true;
-        self.s.prefs.reserved = unsafe { !GetShellWindow().is_null() };
+        // Only Explorer hands out places for bars.
+        self.s.prefs.reserved &= explorer();
+        // In front of the bar and of the Windows taskbar, covered or not.
+        // Without the mark Explorer takes the panel for a full screen
+        // application, and raises its taskbar each time that it closes.
+        unsafe {
+            SetPropW(self.hwnd, w!("NonRudeHWND"), 1 as HANDLE);
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        }
         // The desktop is the first page. Populate the dock without opening
         // an overlay, taking a screenshot or stealing its input focus.
         self.dress();
@@ -1931,8 +1940,8 @@ impl Shell {
         }
         if let Some(window) = existing {
             self.transfer(window);
-            if game && !self.visible {
-                self.exit = true
+            if game {
+                self.leave_for_game();
             }
             return;
         }
@@ -1944,10 +1953,17 @@ impl Shell {
         if launch::launch(&self.s.catalog[index], || self.may_write()) {
             self.launched = now();
             self.hide();
-            self.exit = game;
+            if game {
+                self.leave_for_game();
+            }
         } else if self.permitted() && self.active() {
             self.tell("No se pudo abrir la aplicación.");
         }
+    }
+    /// The panel frees everything for a game. The desktop has nowhere to go:
+    /// it only waits behind, with its bar hidden and the controller released.
+    fn leave_for_game(&mut self) {
+        self.exit |= !self.visible && !self.s.rehearsal;
     }
     fn choose_window(&mut self, w: Window) {
         if self.game_window(&w) {
@@ -2242,11 +2258,16 @@ impl Shell {
         }
     }
     fn save(&mut self) {
+        let mut prefs = self.s.prefs.clone();
         if self.s.rehearsal {
-            self.tell("Preferencias temporales durante el ensayo.");
-            return;
+            // The desktop always has its bar. It is no choice for the panel.
+            let saved = load_preferences();
+            prefs.dock = saved.dock;
+            if !explorer() {
+                prefs.reserved = saved.reserved;
+            }
         }
-        if !save_preferences(&self.s.prefs) {
+        if !save_preferences(&prefs) {
             self.tell("Cambio activo solo durante esta sesión.")
         }
     }
@@ -2270,10 +2291,7 @@ impl Shell {
                 }
             }
             2 => prefs.previews = !prefs.previews,
-            3 if self.s.rehearsal => {
-                self.tell("Para quitar la barra, usa «Salir del ensayo» en Ajustes.");
-                return;
-            }
+            3 if self.s.rehearsal => prefs.taskbar = !prefs.taskbar,
             3 => prefs.dock = !prefs.dock,
             4 => return self.s.nav.push(Page::Dock),
             _ => return self.slider_hint(),
@@ -2414,9 +2432,7 @@ impl Shell {
                     Some(Game::App(index)) => self.run_app(index, true),
                     Some(Game::Window(w)) => {
                         self.transfer(w);
-                        if !self.visible {
-                            self.exit = true
-                        }
+                        self.leave_for_game();
                     }
                     None => {}
                 }
@@ -3112,6 +3128,11 @@ fn player_name(app: &str) -> &str {
     if legible(name) { name } else { "Reproductor" }
 }
 
+/// Whether Windows has its own desktop up, and with it a taskbar.
+fn explorer() -> bool {
+    unsafe { !GetShellWindow().is_null() }
+}
+
 fn preferences_path() -> Option<PathBuf> {
     let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
     dir.is_absolute()
@@ -3155,12 +3176,12 @@ fn parse_preferences(text: &str) -> Preferences {
         .and_then(|v| v.parse().ok())
         .and_then(legion_panel::dock::Modules::from_code)
         .unwrap_or_default();
+    p.taskbar = words.next() == Some("1");
     p
 }
-fn save_preferences(p: &Preferences) -> bool {
-    use std::io::Write;
-    let text = format!(
-        "v1 {} {} {} {} {} {} {} {} {}\n",
+fn format_preferences(p: &Preferences) -> String {
+    format!(
+        "v1 {} {} {} {} {} {} {} {} {} {}\n",
         p.solid as u8,
         p.previews as u8,
         p.no_pad as u8,
@@ -3169,8 +3190,13 @@ fn save_preferences(p: &Preferences) -> bool {
         p.dock as u8,
         p.reserved as u8,
         p.theme as u8,
-        p.modules.code()
-    );
+        p.modules.code(),
+        p.taskbar as u8
+    )
+}
+fn save_preferences(p: &Preferences) -> bool {
+    use std::io::Write;
+    let text = format_preferences(p);
     let Some(path) = preferences_path() else {
         return false;
     };
@@ -3226,6 +3252,21 @@ mod tests {
     }
 
     #[test]
+    fn a_game_closes_the_panel_but_leaves_the_desktop_waiting() {
+        let mut shell = Shell::new(std::ptr::null_mut(), false);
+        shell.visible = true;
+        shell.leave_for_game();
+        assert!(!shell.exit);
+        shell.visible = false;
+        shell.s.rehearsal = true;
+        shell.leave_for_game();
+        assert!(!shell.exit);
+        shell.s.rehearsal = false;
+        shell.leave_for_game();
+        assert!(shell.exit);
+    }
+
+    #[test]
     fn a_follow_up_job_is_polled_with_its_own_clock() {
         let (sender, receiver) = mpsc::channel();
         let job = Job {
@@ -3267,6 +3308,12 @@ mod tests {
         );
         assert_eq!(parse_preferences("v1 1 0 1 -1 2 1 0 3").theme, Theme::Ember);
         assert_eq!(parse_preferences("v1 1 0 1 -1 2 1 0 99").theme, Theme::Auto);
+        assert!(!parse_preferences("v1 1 0 1 -1 2 1 0 3 6").taskbar);
+        let mut all = parse_preferences("v1 1 0 1 -1 2 1 0 3 6 1");
+        assert!(all.taskbar);
+        assert_eq!(parse_preferences(&format_preferences(&all)), all);
+        all.taskbar = false;
+        assert_eq!(parse_preferences(&format_preferences(&all)), all);
         assert!(!parse_preferences("v1 0 1 0 0 0 0 0").reserved);
         assert!(!parse_preferences("").dock);
         assert!(!parse_preferences("v2 1 0 1 -1 2 1").dock);

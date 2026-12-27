@@ -56,6 +56,10 @@ pub fn rect(r: Rect) -> RECT {
     }
 }
 
+pub fn from_rect(r: RECT) -> Rect {
+    Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top)
+}
+
 pub fn read_pad(selected_pad: Option<usize>) -> [Option<Sample>; 4] {
     let mut pads = [None; 4];
     for (i, p) in pads.iter_mut().enumerate() {
@@ -286,6 +290,33 @@ impl Bitmap {
         unsafe {
             GdiFlush();
             std::slice::from_raw_parts_mut(self.px, (self.w * self.h) as usize)
+        }
+    }
+    /// Gives a layered window these pixels and this place, without a paint
+    /// message or a request for the focus.
+    pub fn present(&self, hwnd: HWND, x: i32, y: i32, alpha: u8) -> bool {
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: alpha,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        // SAFETY: the bitmap, its size and the origin outlive the copy.
+        unsafe {
+            UpdateLayeredWindow(
+                hwnd,
+                null_mut(),
+                &POINT { x, y },
+                &SIZE {
+                    cx: self.w,
+                    cy: self.h,
+                },
+                self.dc,
+                &POINT::default(),
+                0,
+                &blend,
+                ULW_ALPHA,
+            ) != 0
         }
     }
 }

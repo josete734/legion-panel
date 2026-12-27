@@ -12,7 +12,7 @@ use crate::{
     panel::Page,
     ui::{Clock, DARK, Palette, State},
 };
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, ops::Range, rc::Rc};
 
 pub use crate::home_cards::Lift;
 
@@ -338,10 +338,12 @@ pub fn clear_cache() {
     LANDSCAPE.take();
 }
 
-fn background(w: i32, h: i32, palette: Palette, light: Light) -> Image {
+/// Some rows of the landscape of a whole screen. Home and the cover over the
+/// taskbar each paint their own, and the fold goes on from one to the other.
+fn background(w: i32, h: i32, rows: Range<i32>, palette: Palette, light: Light) -> Image {
     if palette.high || w < 32 || h < 32 {
         clear_cache();
-        return Image::new(w, h, palette.island);
+        return Image::new(w, rows.end - rows.start, palette.island);
     }
     LANDSCAPE.with_borrow_mut(|cached| {
         if cached
@@ -350,10 +352,13 @@ fn background(w: i32, h: i32, palette: Palette, light: Light) -> Image {
         {
             *cached = None;
         }
-        cached
-            .get_or_insert_with(|| (light, fabric(w, h, light)))
-            .1
-            .clone()
+        let (_, all) = cached.get_or_insert_with(|| (light, fabric(w, h, light)));
+        let rows = rows.start as usize..rows.end as usize;
+        Image {
+            w: all.w,
+            h: rows.len(),
+            px: all.px[rows.start * all.w..rows.end * all.w].to_vec(),
+        }
     })
 }
 
@@ -478,18 +483,26 @@ pub fn draw(
     focus: Option<usize>,
     pins: &[Pin],
 ) -> Home {
-    themed(w, h, clock, palette, focus, pins, Theme::Auto)
+    themed(w, h, h, clock, palette, focus, pins, Theme::Auto)
 }
 
 /// When a sheet opens over Home, keep its wallpaper without the clock,
 /// shortcuts or app names. No desktop capture is needed.
 pub fn wallpaper(w: i32, h: i32, clock: Clock, theme: Theme) -> Image {
-    background(w, h, DARK, theme.light(clock.hour))
+    background(w, h, 0..h, DARK, theme.light(clock.hour))
 }
 
+/// The rows of the same landscape that Home leaves below its own window.
+pub fn foot(w: i32, h: i32, top: i32, hour: u16, theme: Theme, palette: Palette) -> Image {
+    background(w, h, top..h, palette, theme.light(hour))
+}
+
+/// The landscape can go on below the window, as far as the `floor`.
+#[allow(clippy::too_many_arguments)]
 pub fn themed(
     w: i32,
     h: i32,
+    floor: i32,
     clock: Clock,
     palette: Option<Palette>,
     focus: Option<usize>,
@@ -497,7 +510,7 @@ pub fn themed(
     theme: Theme,
 ) -> Home {
     let palette = palette.unwrap_or_else(|| theme.palette(clock.hour));
-    let mut image = background(w, h, palette, theme.light(clock.hour));
+    let mut image = background(w, floor, 0..h, palette, theme.light(clock.hour));
     let mut targets = Vec::with_capacity(9);
     let mut lift = None;
     if w < 32 || h < 32 {
@@ -901,14 +914,14 @@ mod tests {
         ] {
             assert_eq!(Light::at(hour), light);
             assert_eq!(Light::at(end), light);
-            let render = |hour| background(480, 320, DARK, Light::at(hour));
+            let render = |hour| background(480, 320, 0..320, DARK, Light::at(hour));
             let first = render(hour);
             assert!(first == render(end));
             assert!(!skies.contains(&first.px[0]));
             skies.push(first.px[0]);
             assert!(first.px.iter().all(|p| p >> 24 == 255));
             assert!(
-                background(480, 320, high(), light)
+                background(480, 320, 0..320, high(), light)
                     .px
                     .iter()
                     .all(|&p| p == high().island)
@@ -983,12 +996,25 @@ mod tests {
             );
             assert!(!backgrounds.contains(&wall.px[144]));
             backgrounds.push(wall.px[144]);
-            let home = themed(800, 500, c, None, None, &[], theme);
+            let home = themed(800, 500, 500, c, None, None, &[], theme);
             assert_ne!(wall.px, home.image.px);
             assert_eq!(wall.px[144], home.image.px[144]);
         }
         assert_eq!(theme.next(), Theme::Auto);
         assert_eq!(Theme::from_code(255), Theme::Auto);
+    }
+
+    #[test]
+    fn the_landscape_goes_on_below_the_window() {
+        let (c, theme) = (clock(), Theme::Ember);
+        let wall = wallpaper(640, 480, c, theme);
+        let home = themed(640, 400, 480, c, None, None, &[], theme);
+        let foot = |palette| foot(640, 480, 400, c.hour, theme, palette);
+        assert_eq!((home.image.h, foot(DARK).h), (400, 80));
+        // The last rows of Home have nothing of their own: no seam shows.
+        assert_eq!(home.image.px[390 * 640..], wall.px[390 * 640..400 * 640]);
+        assert_eq!(foot(DARK).px, wall.px[400 * 640..]);
+        assert!(foot(high()).px.iter().all(|&p| p == high().island));
     }
 
     #[test]

@@ -84,6 +84,8 @@ pub struct Preferences {
     pub no_pad: bool,
     pub dock: bool,
     pub reserved: bool,
+    /// The desktop leaves the Windows taskbar in sight.
+    pub taskbar: bool,
     pub modules: crate::dock::Modules,
     pub left: i32,
     pub right: i32,
@@ -97,6 +99,7 @@ impl Default for Preferences {
             no_pad: false,
             dock: false,
             reserved: true,
+            taskbar: false,
             modules: crate::dock::Modules::default(),
             left: 0,
             right: 0,
@@ -2677,7 +2680,17 @@ impl<'a> Pen<'a> {
         let max = self.w - x - self.px(0.44);
         self.text(Display, 0.52, x, self.px(0.72), max, self.p.text, name);
         let mut line = self.px(1.24);
-        let text = "El panel se cerrará. Recupera antes el perfil de juego en Legion Space.";
+        let (text, open) = if s.rehearsal {
+            (
+                "El escritorio espera detrás. Recupera antes el perfil de juego en Legion Space.",
+                "Abrir",
+            )
+        } else {
+            (
+                "El panel se cerrará. Recupera antes el perfil de juego en Legion Space.",
+                "Salir y abrir",
+            )
+        };
         for s in wrap(Medium, 0.25 * self.u, text, max, 2) {
             self.text(Medium, 0.25, x, line, max, self.p.dim, &s);
             line += self.px(0.36);
@@ -2694,7 +2707,7 @@ impl<'a> Pen<'a> {
         };
         for (pos, (s, fill, color, label)) in [
             (back, self.p.button, self.p.text, "Volver"),
-            (go, self.p.go, ink, "Salir y abrir"),
+            (go, self.p.go, ink, open),
         ]
         .into_iter()
         .enumerate()
@@ -3430,7 +3443,12 @@ impl<'a> Pen<'a> {
                 "Miniaturas de las ventanas",
                 p.previews,
             ),
-            switch(icons::PANEL_BOTTOM, "Barra de escritorio", p.dock),
+            // The desktop always has its own.
+            if s.rehearsal {
+                switch(icons::PANEL_BOTTOM, "Ver la barra de Windows", p.taskbar)
+            } else {
+                switch(icons::PANEL_BOTTOM, "Barra de escritorio", p.dock)
+            },
             Row {
                 mark: Lead::Glyph(icons::LAYERS, text),
                 title: "Personalizar la barra".into(),

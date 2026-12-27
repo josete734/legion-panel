@@ -335,29 +335,8 @@ impl Floating {
             (0, 255)
         };
         let bounds = kb::bounds(self.work, w, h, self.top);
-        let pos = POINT {
-            x: bounds.x,
-            y: bounds.y + dy,
-        };
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: alpha,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
-        unsafe {
-            UpdateLayeredWindow(
-                self.hwnd,
-                null_mut(),
-                &pos,
-                &SIZE { cx: w, cy: h },
-                self.bitmap.dc,
-                &POINT::default(),
-                0,
-                &blend,
-                ULW_ALPHA,
-            ) != 0
-        }
+        self.bitmap
+            .present(self.hwnd, bounds.x, bounds.y + dy, alpha)
     }
 
     fn arrange(&mut self) {

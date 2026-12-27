@@ -1,3 +1,4 @@
+mod cover;
 mod dock;
 mod floating;
 mod home;
@@ -464,7 +465,10 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
             floating = None;
         }
         if floating.is_some()
-            || (shell.visible() && shell.dock_enabled() && shell.dock_reserved() && current.0)
+            || (shell.visible()
+                && shell.dock_enabled()
+                && (shell.dock_reserved() || home.is_some())
+                && current.0)
         {
             dock.conceal();
         } else if shell.visible() || !shell.dock_enabled() || shell.exit || !available_session() {
@@ -751,6 +755,7 @@ pub fn run<const PRACTICE: bool>(guardian: Option<&Guardian>) -> bool {
             if home_key {
                 UnregisterHotKey(hwnd, HOME_KEY);
             }
+            RemovePropW(hwnd, w!("NonRudeHWND"));
             DestroyWindow(hwnd);
         }
         CoUninitialize();

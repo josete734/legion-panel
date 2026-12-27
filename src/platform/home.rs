@@ -110,7 +110,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isiz
     }
 }
 
-fn work_area() -> Option<Rect> {
+/// The place for Home and how tall its landscape is: the whole screen, unless
+/// something takes a part of it other than the foot.
+fn work_area() -> Option<(Rect, i32)> {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -121,7 +123,10 @@ fn work_area() -> Option<Rect> {
             return None;
         }
     }
-    clipped_area(info.rcMonitor, info.rcWork)
+    let screen = from_rect(info.rcMonitor);
+    let area = clipped_area(info.rcMonitor, info.rcWork)?;
+    let foot = (area.x, area.y, area.w) == (screen.x, screen.y, screen.w);
+    Some((area, if foot { screen.h } else { area.h }))
 }
 
 fn clipped_area(screen: RECT, work: RECT) -> Option<Rect> {
@@ -134,6 +139,7 @@ fn clipped_area(screen: RECT, work: RECT) -> Option<Rect> {
 #[derive(PartialEq, Eq)]
 struct Frame {
     area: Rect,
+    floor: i32,
     clock: Clock,
     palette: Option<Palette>,
     focus: Option<usize>,
@@ -355,6 +361,7 @@ impl Home {
         let output = home::themed(
             w,
             h,
+            frame.floor,
             frame.clock,
             frame.palette,
             frame.focus,
@@ -444,9 +451,10 @@ impl Home {
         home::clear_cache();
     }
 
-    fn update(&mut self, area: Rect) -> Option<()> {
+    fn update(&mut self, (area, floor): (Rect, i32)) -> Option<()> {
         let frame = Frame {
             area,
+            floor,
             clock: clock(),
             palette: system_palette(),
             focus: if self.active() { self.focus() } else { None },
@@ -803,6 +811,7 @@ mod tests {
         for (w, h) in [(1280, 720), (720, 1280)] {
             home.render(Frame {
                 area: Rect::new(0, 0, w, h),
+                floor: h,
                 clock: Clock::default(),
                 palette: None,
                 focus: None,
@@ -835,6 +844,7 @@ mod tests {
         let render = |home: &mut Home| {
             home.render(Frame {
                 area: Rect::new(0, 0, 1280, 720),
+                floor: 720,
                 clock: Clock::default(),
                 palette: None,
                 focus: Some(4),

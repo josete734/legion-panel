@@ -1,6 +1,11 @@
 //! A non-activating layered strip, floating or with a shell-managed reservation.
 //! Neither mode edits taskbar visibility or persists changes to the work area.
-use super::{keyboard, win::*};
+//! The desktop only covers the taskbar with a window of its own.
+use super::{
+    cover::{self, Cover, Look},
+    keyboard,
+    win::*,
+};
 use legion_panel::{
     canvas::Image,
     desktop,
@@ -149,12 +154,9 @@ pub(super) fn named_button(parent: HWND, id: usize, label: &str, r: Rect) -> Opt
     }
 }
 
-fn from_rect(r: RECT) -> Rect {
-    Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top)
-}
-
-fn request(screen: Rect, query: Rect) -> Option<Rect> {
-    let h = reserved_height(screen.w, screen.h);
+/// Over a covered taskbar only what is left of the strip needs a place.
+fn request(screen: Rect, query: Rect, covered: i32) -> Option<Rect> {
+    let h = (reserved_height(screen.w, screen.h) - covered).max(1);
     let slot = Rect::new(query.x, query.bottom() - h, query.w, h);
     (slot.w >= 320 && slot.y >= screen.y + 180 && screen.intersect(slot) == slot).then_some(slot)
 }
@@ -166,6 +168,7 @@ struct AppBar {
 
 struct Allocation {
     screen: Rect,
+    covered: i32,
     proposed: Rect,
     approved: Rect,
 }
@@ -186,11 +189,11 @@ impl AppBar {
         true
     }
 
-    fn place(&mut self, hwnd: HWND, screen: Rect) -> Option<Rect> {
+    fn place(&mut self, hwnd: HWND, screen: Rect, covered: i32) -> Option<Rect> {
         if !self.register(hwnd) {
             return None;
         }
-        self.negotiate(screen, RECHECK.replace(false), |op, rc| {
+        self.negotiate(screen, covered, RECHECK.replace(false), |op, rc| {
             message(hwnd, op, rc)
         })
     }
@@ -198,20 +201,22 @@ impl AppBar {
     fn negotiate(
         &mut self,
         screen: Rect,
+        covered: i32,
         dirty: bool,
         mut send: impl FnMut(u32, &mut RECT) -> bool,
     ) -> Option<Rect> {
-        let last = self.last.as_ref().filter(|a| a.screen == screen);
+        let last = self.last.as_ref();
+        let last = last.filter(|a| a.screen == screen && a.covered == covered);
         if !dirty && let Some(a) = last {
             return Some(a.approved);
         }
         // Start from rcMonitor, not rcWork, which already excludes our last
         // allocation. The Windows taskbar and other AppBars get first choice.
-        let mut proposed = rect(request(screen, screen)?);
+        let mut proposed = rect(request(screen, screen, covered)?);
         if !send(ABM_QUERYPOS, &mut proposed) {
             return None;
         }
-        let desired = request(screen, from_rect(proposed))?;
+        let desired = request(screen, from_rect(proposed), covered)?;
         if let Some(a) = last
             && a.proposed == desired
         {
@@ -225,8 +230,14 @@ impl AppBar {
         if slot.w < 320 || slot.h < desired.h || slot.intersect(screen) != slot {
             return None;
         }
+        // Another bar can be between this place and the taskbar.
+        if covered > 0 && slot.bottom() != screen.bottom() - covered {
+            return None;
+        }
+        let slot = Rect::new(slot.x, slot.y, slot.w, slot.h + covered);
         self.last = Some(Allocation {
             screen,
+            covered,
             proposed: desired,
             approved: slot,
         });
@@ -265,9 +276,46 @@ impl Press {
     }
 }
 
+/// Both the strip and what is behind it. Neither takes the focus.
+pub(super) fn surface(title: *const u16) -> HWND {
+    unsafe {
+        let instance = GetModuleHandleW(null());
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(proc),
+            hInstance: instance,
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            lpszClassName: CLASS,
+            ..Default::default()
+        };
+        if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+            return null_mut();
+        }
+        let hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            CLASS,
+            title,
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        if !hwnd.is_null() {
+            no_gestures(hwnd);
+        }
+        hwnd
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Dock {
     hwnd: HWND,
+    cover: Cover,
+    covers: bool,
     shown: Option<(Status, Rect, Strip)>,
     pressed: Option<Press>,
     reserved: bool,
@@ -293,38 +341,8 @@ pub(super) struct Dock {
 
 impl Dock {
     fn create(&mut self) -> bool {
-        if !self.hwnd.is_null() {
-            return true;
-        }
-        unsafe {
-            let instance = GetModuleHandleW(null());
-            let class = WNDCLASSW {
-                lpfnWndProc: Some(proc),
-                hInstance: instance,
-                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-                lpszClassName: CLASS,
-                ..Default::default()
-            };
-            if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
-                return false;
-            }
-            self.hwnd = CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                CLASS,
-                w!("Legion Panel · Barra"),
-                WS_POPUP,
-                0,
-                0,
-                1,
-                1,
-                null_mut(),
-                null_mut(),
-                instance,
-                null(),
-            );
-            if !self.hwnd.is_null() {
-                no_gestures(self.hwnd);
-            }
+        if self.hwnd.is_null() {
+            self.hwnd = surface(w!("Legion Panel · Barra"));
         }
         !self.hwnd.is_null()
     }
@@ -366,6 +384,7 @@ impl Dock {
     }
     pub fn pause(&mut self) {
         self.conceal();
+        self.cover.hide();
         self.appbar.release(self.hwnd);
         self.reserved = false;
         self.floating_fallback = false;
@@ -384,6 +403,7 @@ impl Dock {
     pub fn enable(&mut self, shell: &super::Shell, at_home: bool) -> bool {
         self.theme = shell.home_state().prefs.theme;
         self.modules = shell.home_state().prefs.modules;
+        self.covers = shell.rehearsing() && !shell.home_state().prefs.taskbar;
         if self.reserved != shell.dock_reserved() {
             self.pause();
             self.reserved = shell.dock_reserved();
@@ -472,29 +492,61 @@ impl Dock {
         {
             return;
         }
+        // Nobody has the focus for an instant between two windows.
+        if unsafe { GetForegroundWindow() }.is_null() {
+            return;
+        }
         self.release_if_folded();
         let Some((screen, work)) = available(self.reserving()) else {
+            self.cover.hide();
             return self.hide();
         };
+        let tray = self.covers.then(|| cover::taskbar(screen)).flatten();
+        let covered = tray.map_or(0, |(_, h)| h);
+        let current = clock();
+        let palette = system_palette().unwrap_or_else(|| self.theme.palette(current.hour));
+        let floor = match tray {
+            Some(_) => Rect::new(work.x, work.y, work.w, screen.bottom() - work.y),
+            None => work,
+        };
         let slot = if self.reserving() {
-            if let Some(r) = self.appbar.place(self.hwnd, screen)
+            if let Some(r) = self.appbar.place(self.hwnd, screen, covered)
                 && self.confirm_space(r, work, now())
             {
                 r
             } else {
                 self.appbar.release(self.hwnd);
                 self.floating_fallback = true;
-                work
+                floor
             }
         } else {
-            work
+            floor
         };
-        let current = clock();
+        if let Some((tray, h)) = tray {
+            let top = if self.reserving() {
+                slot.y
+            } else {
+                screen.bottom() - h
+            };
+            let look = Look {
+                area: Rect::new(screen.x, top, screen.w, screen.bottom() - top),
+                screen,
+                hour: current.hour,
+                theme: self.theme,
+                palette,
+            };
+            self.cover.show(self.hwnd, tray, look);
+        } else {
+            self.cover.hide();
+        }
+        if keyboard::shown() {
+            return self.hide();
+        }
         let status = Status {
             clock: current,
             battery: battery(),
             signals: self.signals,
-            palette: system_palette().unwrap_or_else(|| self.theme.palette(current.hour)),
+            palette,
             folded: self.folded,
             width: slot.w,
             height: if self.reserved && !self.floating_fallback {
@@ -615,31 +667,8 @@ impl Dock {
         {
             row[x..x + image.w].copy_from_slice(src);
         }
-        let pos = POINT {
-            x: surface_rect.x,
-            y: surface_rect.y,
-        };
-        let alpha = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
-        // SAFETY: bitmap, dimensions, origin and alpha all outlive the copy.
         // Neither the paint nor the initial reveal asks Windows for focus.
-        unsafe {
-            UpdateLayeredWindow(
-                self.hwnd,
-                null_mut(),
-                &pos,
-                &SIZE { cx: w, cy: h },
-                surface.dc,
-                &POINT::default(),
-                0,
-                &alpha,
-                ULW_ALPHA,
-            ) != 0
-        }
+        surface.present(self.hwnd, surface_rect.x, surface_rect.y, 255)
     }
     fn clear_buttons(&mut self) {
         for hwnd in self.buttons.drain(..) {
@@ -894,9 +923,6 @@ impl Drop for Dock {
 fn available(reserved: bool) -> Option<(Rect, Rect)> {
     unsafe {
         let front = GetForegroundWindow();
-        if front.is_null() {
-            return None;
-        }
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -944,9 +970,6 @@ fn available(reserved: bool) -> Option<(Rect, Rect)> {
             {
                 return None;
             }
-        }
-        if keyboard::shown() {
-            return None;
         }
         Some((from_rect(area), from_rect(work)))
     }
@@ -1024,7 +1047,7 @@ mod tests {
         }
         let screen = Rect::new(0, 0, 2560, 1600);
         dock.reserved = true;
-        dock.appbar.negotiate(screen, true, |_, _| true).unwrap();
+        dock.appbar.negotiate(screen, 0, true, |_, _| true).unwrap();
         dock.conceal();
         dock.conceal();
         assert!(dock.buttons.is_empty());
@@ -1045,7 +1068,7 @@ mod tests {
         dock.reserved = true;
         assert!(dock.reserving());
         let allocate = |bar: &mut AppBar| {
-            bar.negotiate(screen, true, |op, rc| {
+            bar.negotiate(screen, 0, true, |op, rc| {
                 if op == ABM_QUERYPOS {
                     rc.bottom = work.bottom();
                 }
@@ -1088,16 +1111,16 @@ mod tests {
     #[test]
     fn appbar_uses_the_adjusted_edge_even_on_a_negative_origin_monitor() {
         let screen = Rect::new(-2560, -1600, 2560, 1600);
-        let ours = request(screen, screen).unwrap();
+        let ours = request(screen, screen, 0).unwrap();
         assert_eq!(ours.bottom(), 0);
         let available = Rect::new(-2510, ours.y, 2510, ours.h - 96);
-        let slot = request(screen, available).unwrap();
+        let slot = request(screen, available, 0).unwrap();
         assert_eq!(slot.bottom(), -96);
         assert_eq!(slot.h, ours.h);
         assert_eq!(slot.x, -2510);
-        assert_eq!(request(screen, slot), Some(slot));
-        assert_eq!(request(screen, Rect::new(0, 0, 1920, 1080)), None);
-        assert_eq!(request(screen, Rect::new(-2560, -1600, 2560, 100)), None);
+        assert_eq!(request(screen, slot, 0), Some(slot));
+        assert_eq!(request(screen, Rect::new(0, 0, 1920, 1080), 0), None);
+        assert_eq!(request(screen, Rect::new(-2560, -1600, 2560, 100), 0), None);
     }
 
     #[test]
@@ -1118,13 +1141,13 @@ mod tests {
             }
             true
         };
-        let first = bar.negotiate(screen, true, &mut shell).unwrap();
+        let first = bar.negotiate(screen, 0, true, &mut shell).unwrap();
         assert_eq!(first.bottom(), 1500);
-        assert_eq!(bar.negotiate(screen, false, &mut shell), Some(first));
-        assert_eq!(bar.negotiate(screen, true, &mut shell), Some(first));
+        assert_eq!(bar.negotiate(screen, 0, false, &mut shell), Some(first));
+        assert_eq!(bar.negotiate(screen, 0, true, &mut shell), Some(first));
         assert_eq!(events, vec![ABM_QUERYPOS, ABM_SETPOS, ABM_QUERYPOS]);
         let moved = bar
-            .negotiate(screen, true, |op, rc| {
+            .negotiate(screen, 0, true, |op, rc| {
                 if op == ABM_QUERYPOS {
                     rc.bottom -= 80;
                 }
@@ -1134,6 +1157,36 @@ mod tests {
         assert_eq!(moved.bottom(), 1520);
         bar.release(null_mut());
         assert!(bar.last.is_none());
+    }
+
+    #[test]
+    fn a_covered_taskbar_lends_its_place_to_the_strip() {
+        let screen = Rect::new(0, 0, 2560, 1600);
+        let full = reserved_height(screen.w, screen.h);
+        let mut bar = AppBar::default();
+        let mut asked = Vec::new();
+        // Explorer puts every other bar on top of its own.
+        let mut shell = |_, rc: &mut RECT| {
+            rc.bottom = rc.bottom.min(1492);
+            asked.push(rc.bottom - rc.top);
+            true
+        };
+        let slot = bar.negotiate(screen, 108, true, &mut shell).unwrap();
+        assert_eq!((slot.bottom(), slot.h), (1600, full));
+        assert_eq!(bar.negotiate(screen, 108, false, &mut shell), Some(slot));
+        // Back in sight it takes a whole place again, without a notification.
+        let apart = bar.negotiate(screen, 0, false, &mut shell).unwrap();
+        assert_eq!((apart.bottom(), apart.h), (1492, full));
+        assert_eq!(asked.last(), Some(&full));
+        // Taller than the strip: a single row keeps the reservation.
+        let tall = request(screen, Rect::new(0, 0, 2560, 1400), 200).unwrap();
+        assert_eq!((tall.y, tall.h), (1399, 1));
+        // A bar of another program in between is not ours to hide.
+        let other = |_, rc: &mut RECT| {
+            rc.bottom = rc.bottom.min(1440);
+            true
+        };
+        assert_eq!(bar.negotiate(screen, 108, true, other), None);
     }
 
     #[test]

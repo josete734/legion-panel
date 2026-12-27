@@ -213,7 +213,7 @@ impl Request {
         match self {
             Self::Rehearse => (
                 "Probar escritorio",
-                "La barra de Windows seguirá disponible".into(),
+                "Tapa la barra de Windows mientras lo usas".into(),
                 "Sal con Ctrl + Mayús + F11 o desde Ajustes. El inicio de sesión no cambia.".into(),
                 "Probar",
             ),
