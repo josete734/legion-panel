@@ -50,9 +50,11 @@ El panel funciona sin instalador, servicio ni inicio automático. Para retirarlo
 | Elige **Copiar a…** o **Mover a…**. Cambia de pestaña con las flechas, toca **Pegar aquí** y revisa el destino. Cada pestaña conserva su orden, filtro y selección. | Pulsa **Espacio** o elige **Vista previa** en Acciones. Consulta fotos PNG y JPEG o las primeras líneas de TXT y Markdown. Usa las flechas de la vista previa o **LT / RT** para recorrer las fotos o los textos de la carpeta. |
 
 - **Duplicar** crea una copia junto al original. Conserva la extensión y propone un nombre libre antes de pedir confirmación.
-- **Ctrl + Z** permite deshacer el último traslado o cambio de nombre en la carpeta de destino mientras sigues en Archivos. Si el nombre está ocupado, el panel deja los dos elementos como están.
+- **Abrir** y **Abrir con…** encabezan las acciones de un archivo, para los tipos que el panel admite. Antes de abrir nada pide confirmación.
+- **Enviar a la Papelera**, en Acciones o con **Supr**, pide confirmación. Lo que no cabe en la Papelera no se borra. El panel nunca la vacía ni borra para siempre.
+- **Ctrl + Z** permite deshacer el último borrado, traslado o cambio de nombre desde la carpeta afectada, mientras no salgas de Archivos ni ocultes el panel. Si el nombre está ocupado, el panel deja los dos elementos como están.
 - **Ctrl + N** crea un archivo de texto vacío y **Ctrl + Mayús + N** una carpeta. La operación siempre pide confirmación.
-- **Cancelar copia** solicita la interrupción. Si queda una carpeta de trabajo, verás «Copia incompleta» en el nombre. Comprueba el destino antes de reintentar.
+- **Copiar y Duplicar siguen en segundo plano**, aunque ocultes el panel o cambies de aplicación. **Volver** no cancela; para eso está **Cancelar copia**. Mientras se copia, el destino muestra «Copia incompleta» y el nombre definitivo solo aparece al acabar.
 
 ## Escribir y dictar
 
@@ -80,7 +82,7 @@ El panel funciona sin instalador, servicio ni inicio automático. Para retirarlo
 | Biblioteca | Archivos |
 |:---|:---|
 | [![Biblioteca de aplicaciones con cuadrícula de tres columnas](assets/library.webp)](assets/library.webp) | [![Carpeta Documentos con tamaños y acciones por archivo](assets/files.webp)](assets/files.webp) |
-| Alterna lista y cuadrícula, oculta aplicaciones y ordena hasta seis favoritos. Inicio muestra los cuatro primeros. La barra ofrece los tres primeros cuando hay espacio y Windows entrega sus iconos. | Accede a las seis carpetas de inicio y a unidades locales. Ordena por nombre, fecha o tamaño. En la vista de unidades puedes leer y copiar hacia las carpetas de inicio. |
+| Alterna lista y cuadrícula, oculta aplicaciones y ordena hasta seis favoritos. Inicio muestra los cuatro primeros. La barra ofrece los tres primeros cuando hay espacio y Windows entrega sus iconos. | Accede a las seis carpetas de inicio y a unidades locales, con su espacio libre. Ordena por nombre, fecha o tamaño. En la vista de unidades puedes leer y copiar hacia las carpetas de inicio. |
 | **Barra** | **Mezclador** |
 | [![Ajustes con vista previa de la barra de escritorio](assets/bar-settings.webp)](assets/bar-settings.webp) | [![Volumen y silencio independientes de cuatro sesiones de audio](assets/mixer.webp)](assets/mixer.webp) |
 | Decide si quieres ver Buscar, Teclado, Favoritos, Archivos, Música y Reloj. Al plegar la barra, las ventanas recuperan el espacio reservado. | Toca la batería y entra en Mezclador. Ajusta cada sesión en pasos de cinco puntos o toca su nombre para silenciarla. Si cambias de salida, pulsa Actualizar. |
@@ -106,6 +108,7 @@ Las imágenes y la [demo completa](https://github.com/josete734/legion-panel/rel
 | Abrir Archivos con el panel oculto durante el ensayo | Ctrl + Mayús + F7 |
 | Cambiar de carpeta con la lista activa | Ctrl + Tab o ← / → |
 | Preparar una copia, un traslado o el pegado interno | Ctrl + C, Ctrl + X o Ctrl + V |
+| Enviar un elemento a la Papelera | Supr |
 | Duplicar en la misma carpeta | Ctrl + Mayús + D |
 | Renombrar un elemento editable | F2 |
 | Abrir la vista previa y consultar los datos del archivo | Espacio o Ctrl + I |
@@ -121,14 +124,16 @@ Los atajos globales dependen de que estén libres. Si no se puede reservar el de
 
 En **Ajustes → Probar escritorio** aparecen Inicio, favoritos, ventanas abiertas, barra, teclado, bandeja y Archivos. El acceso a «Explorador» y las carpetas de la biblioteca se resuelven dentro del panel. Desde **Ventanas → Acciones** elige la mitad izquierda o derecha, incluso en una ventana maximizada con marco. En vertical aparecen las mitades superior e inferior. Las aplicaciones y los archivos son reales.
 
+Una ventana del panel tapa la barra de tareas de Windows y la barra del panel ocupa su sitio. Explorer sigue activo debajo. Si quieres verla, activa **Ajustes → Preferencias → Ver la barra de Windows**. Al abrir un juego, el panel se oculta y el escritorio sigue ahí al salir.
+
 | Estado del escritorio | Copia en curso |
 |:---|:---|
-| [![El ensayo comprueba el inicio de sesión, Explorer, la bandeja y el supervisor](assets/desktop-status.webp)](assets/desktop-status.webp) | [![Copia al 64 por ciento con destino Imágenes y opción Cancelar copia](assets/copying.webp)](assets/copying.webp) |
-| En **Ajustes → Estado del escritorio**, pulsa **F5** para ver una nueva lectura con su hora. Explorer sigue a cargo de la sesión. Puedes salir con **Ctrl + Mayús + F11**. | El porcentaje se calcula con los bytes de los archivos. Antes de dar por terminada una carpeta, el panel vuelve a comprobar el origen y el destino. |
+| [![El ensayo comprueba el inicio de sesión, Explorer, la bandeja y el supervisor](assets/desktop-status.webp)](assets/desktop-status.webp) | [![Copia al 64 por ciento en la versión 0.14.1, con destino Imágenes y opción Cancelar copia](assets/copying.webp)](assets/copying.webp) |
+| En **Ajustes → Estado del escritorio**, pulsa **F5** para ver una nueva lectura con su hora. Explorer sigue a cargo de la sesión. Puedes salir con **Ctrl + Mayús + F11**. | La captura es de la 0.14.1. Ahora la pantalla ofrece **Volver**, seleccionado, y **Cancelar copia**. El porcentaje se calcula con los bytes de los archivos. Antes de dar por terminada una carpeta, el panel vuelve a comprobar el origen y el destino. |
 
 **La bandeja tiene dos modos.** Con Explorer activo puedes consultar los botones visibles compatibles de Windows. El receptor alternativo solo se inicia bajo una configuración de escritorio específica y sin las dos ventanas del shell de Windows. Se ha probado la recepción de iconos entre dos procesos en un escritorio aislado. La prueba visual [Bandeja sin Explorer](BANDEJA.md) se [descarga aparte](https://github.com/josete734/legion-panel/releases/download/v0.14.1/Legion-Bandeja-0.14.1-win-x64.zip).
 
-**Aún necesitas Explorer.** Queda pendiente comprobar un inicio de sesión real sin él y la recuperación tras fallos. El receptor permite volver a ventanas existentes. Faltan menús de terceros, aplicaciones que solo tienen icono y avisos emergentes. Archivos no borra elementos ni gestiona rutas de red. Consulta los [límites de Archivos](LEEME.txt) y el [protocolo de recuperación](LABORATORIO.md).
+**Aún necesitas Explorer.** Queda pendiente comprobar un inicio de sesión real sin él y la recuperación tras fallos. El receptor permite volver a ventanas existentes. Faltan menús de terceros, aplicaciones que solo tienen icono y avisos emergentes. Archivos no borra para siempre ni gestiona rutas de red. Consulta los [límites de Archivos](LEEME.txt) y el [protocolo de recuperación](LABORATORIO.md).
 
 **No configures el panel como único escritorio de la cuenta.** El paquete no cambia el inicio de sesión ni crea servicios.
 

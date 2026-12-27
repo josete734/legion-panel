@@ -48,9 +48,17 @@ PROBAR EL ESCRITORIO
 En Ajustes toca «Probar escritorio». Lee el aviso y elige «Probar».
 También puedes abrir Escritorio.exe con el panel cerrado. Aparecen el
 reloj, Biblioteca, Ventanas, Archivos, Ajustes y «Salir del ensayo».
-Las aplicaciones y los archivos son reales. Solo las preferencias de
-aspecto y mando son temporales. Los cambios en archivos, favoritos y
-biblioteca se conservan. Explorer y el inicio de sesión siguen como estaban.
+Las aplicaciones y los archivos son reales. Las preferencias y los
+cambios en archivos, favoritos y biblioteca se conservan. Explorer y el
+inicio de sesión siguen como estaban.
+
+• Una ventana del panel tapa la barra de tareas de Windows y la barra
+  del panel ocupa su sitio. Explorer sigue activo debajo. Para verla,
+  activa «Ver la barra de Windows» en Ajustes → Preferencias. Si la de
+  Windows está oculta o en otro borde, el panel no la toca.
+• Inicio aparece en Alt + Tab como una ventana más.
+• Abrir un juego no cierra el escritorio. El panel se oculta y, al salir
+  del juego, el escritorio sigue ahí.
 
 • Inicio muestra tus cuatro primeros favoritos. En horizontal están
   en una fila y en vertical se reparten en dos columnas. Para cambiar
@@ -66,8 +74,7 @@ biblioteca se conservan. Explorer y el inicio de sesión siguen como estaban.
   Cada pulsación cambia el tema de Inicio y el color de los controles.
   Puedes elegir Automático, Cobalto, Jade, Ámbar o Grafito. Automático
   cambia a las 6, 10, 18 y 21 h locales. Se respeta el alto contraste.
-  Para conservar el tema al salir, elígelo desde el panel normal.
-  Los cambios hechos durante el ensayo son temporales.
+  El tema elegido se guarda, también durante el ensayo.
 • Con Inicio delante, la barra ofrece Buscar, Música, Bandeja, Ayuda y plegado.
   Los demás accesos están en el escritorio. Al abrir un panel desde
   Inicio, se usa el fondo del tema sin el reloj ni los accesos.
@@ -118,8 +125,9 @@ biblioteca se conservan. Explorer y el inicio de sesión siguen como estaban.
 BARRA DE ESCRITORIO
 
 En Ajustes → Preferencias activa «Barra de escritorio». Oculta el panel
-con B o toca fuera. La barra aparece junto a la de Windows. En el modo
-normal empieza apagada si no la habías activado.
+con B o toca fuera. En el modo normal la barra aparece junto a la de
+Windows y empieza apagada si no la habías activado. Durante el ensayo
+ocupa el sitio de la barra de Windows.
 
 • En «Personalizar la barra» elige si quieres ver Buscar, Teclado,
   Favoritos, Archivos, Música y Reloj. La vista previa muestra el cambio.
@@ -132,6 +140,8 @@ normal empieza apagada si no la habías activado.
   El espacio se libera al desactivar la barra o salir. La preferencia
   flotante de la 0.4.0 se conserva.
 
+• Mientras hay una copia, el acceso de Archivos muestra su avance
+  con un arco.
 • La lupa abre la búsqueda de aplicaciones. El teclado permite escribir
   en otra aplicación sin cambiar de ventana.
 • Toca Ventanas, Favoritos, Archivos, Música, la batería o el reloj.
@@ -218,9 +228,10 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   Salir de Archivos u ocultar el panel cierra las pestañas.
 • En esa misma pantalla toca «Unidades y tarjetas SD» o pulsa X o F2.
   El panel consulta las unidades locales cuando lo pides. Desde esa
-  vista puedes navegar, abrir documentos y copiar archivos o carpetas a
-  una de las seis carpetas anteriores. El panel no permite pegar, mover,
-  crear ni renombrar dentro de esa vista. Otra aplicación que abra un
+  vista cada unidad dice su espacio libre, por ejemplo «320,0 GB libres
+  de 511,0 GB». Puedes navegar, abrir archivos y copiar archivos o
+  carpetas a una de las seis carpetas anteriores. El panel no permite
+  pegar, mover, crear ni renombrar dentro de esa vista. Otra aplicación que abra un
   documento sí podría modificarlo. X o F2 actualiza la lista de unidades.
 • A entra en una carpeta o muestra las acciones de un archivo. X o los
   tres puntos abren las acciones del elemento. El botón de ajustes de la
@@ -230,9 +241,24 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   En Recientes se muestra la fecha de modificación en UTC si se conoce.
   En Tamaño los archivos mayores van primero. Se conserva la selección
   al ordenar, también durante una búsqueda con el teclado cerrado.
-• «Abrir» pide confirmación y usa la aplicación predeterminada. Se
-  admiten TXT, PDF, imágenes y algunos formatos de audio y vídeo.
+• Las acciones de un archivo empiezan por «Abrir» y «Abrir con…». Las dos
+  piden confirmación, con Cancelar seleccionado. «Abrir» usa la aplicación
+  predeterminada. «Abrir con…» deja que Windows pregunte cuál.
   «Localizar en el Explorador» solo aparece en el panel normal.
+• «Abrir» admite:
+  - Documentos: txt, md, csv, log, json, xml, ini, rtf, pdf, doc, docx,
+    odt, xls, xlsx, ods, ppt, pptx, odp, epub, html y htm.
+  - Imágenes: png, jpg, jpeg, heic, webp, gif, bmp, svg, tif, tiff y avif.
+  - Audio: mp3, wav, flac, m4a, ogg, opus, aac y wma.
+  - Vídeo: mp4, mkv, mov, webm, avi, m4v y wmv.
+  - Comprimidos: zip, 7z, rar, tar y gz.
+• En un exe o un msi la opción es «Abrir programa», con el botón
+  «Ejecutar». Ábrelo solo si sabes de dónde viene. Windows mantiene
+  SmartScreen y el control de cuentas.
+• En un lnk o un url la opción es «Abrir acceso directo». Antes de abrir
+  enseña entero a dónde lleva. Si no cabe entero o lleva a algo que el
+  panel no abre, se niega y tendrás que abrirlo desde el Explorador.
+• Los guiones (cmd, ps1, vbs, js y similares) no se abren desde el panel.
 • Para consultar un elemento sin abrirlo usa Espacio o Ctrl + I fuera
   del teclado de búsqueda, o elige Vista previa o Información en Acciones.
   Los TXT y MD muestran hasta diez líneas de los primeros 4 KiB en UTF-8.
@@ -242,6 +268,9 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   salir de la vista previa. Se respeta el orden y el filtro de la carpeta.
   Al volver queda seleccionado el último archivo que has visto.
   Los otros elementos muestran la información disponible en la lista.
+  La Información de una carpeta dice cuánto ocupa y cuántos archivos
+  tiene, ocultos incluidos y sin seguir enlaces. Si tarda más de 3
+  segundos en contar, dice «Más de …».
   Los datos pueden haber cambiado. Vuelve a la lista y pulsa F5.
 • Ctrl + N crea un documento .txt vacío. Ctrl + Mayús + N crea una carpeta.
   Ambas opciones están también en Acciones. Confirma el nombre en pantalla.
@@ -257,23 +286,44 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   Ctrl + C o Ctrl + X. Cambia a la otra pestaña o navega al destino.
   Pulsa «Pegar aquí» o Ctrl + V en una carpeta completa y sin filtro. Si está vacía,
   puedes tocar «Pegar aquí» directamente o pulsar A. Comprueba las líneas
-  «Origen» y «Destino» antes de confirmar. Espera al aviso de finalización.
-  No se usa el portapapeles de Windows. No se sobrescribe
-  ningún elemento. Solo se puede mover dentro de la misma unidad.
-  Mantén el panel abierto hasta que termine. Las copias tienen un límite
-  de dos minutos. El porcentaje indica bytes copiados. «Cancelar copia»,
-  Esc o B solicitan la interrupción. Espera al resultado y revisa el destino.
-• Para deshacer el último traslado o cambio de nombre usa Ctrl + Z o
-  «Deshacer último cambio» en la carpeta de destino. Confirma la operación.
+  «Origen» y «Destino» antes de confirmar. No se usa el portapapeles de
+  Windows. No se sobrescribe ningún elemento. Solo se puede mover dentro
+  de la misma unidad.
+• Copiar y Duplicar siguen en segundo plano y no tienen límite de tiempo.
+  Puedes cambiar de aplicación, ocultar el panel, bloquear la consola o
+  apagar la pantalla. Mientras copia, el panel pide a Windows que no se
+  suspenda. La pantalla sí puede apagarse.
+• En la pantalla de progreso está seleccionado «Volver», que no cancela.
+  Para interrumpir la copia elige «Cancelar copia». El porcentaje indica
+  bytes copiados. La cabecera de Archivos dice, por ejemplo, «Copiando ·
+  64 %». Para volver al progreso elige Acciones → «Copia en curso». Si
+  termina con el panel oculto, verás el aviso al abrirlo.
+• Con una copia en marcha puedes navegar, buscar y abrir archivos, pero
+  no confirmar otro cambio. «Salir del panel», «Salir del ensayo», probar
+  el escritorio y «Salir y abrir» un juego avisan: «Hay una copia en
+  curso. Espera o cancélala antes.»
+• La copia se corta si la cancelas, si abres Cometa o si el panel se
+  cierra. Alt + F4 y Ctrl + Mayús + F11 lo cierran sin preguntar.
+• Mientras se copia, el destino muestra «Copia incompleta - …». El nombre
+  definitivo solo aparece al acabar. Tras apagar la consola a medias puede
+  quedar esa «Copia incompleta». Puedes borrarla.
+• «Enviar a la Papelera», en Acciones o con la tecla Supr, pide
+  confirmación. Una carpeta va con todo su contenido. Lo que no cabe en
+  la Papelera no se borra: se queda donde está y el panel lo dice. El
+  panel nunca vacía la Papelera ni borra para siempre.
+• Para deshacer el último borrado, traslado o cambio de nombre usa
+  Ctrl + Z o «Deshacer último cambio» en la carpeta afectada: la del
+  elemento borrado o renombrado, o el destino del traslado. Confirma.
   No se sustituye ningún archivo si el nombre original está ocupado.
-  El recibo solo dura mientras permanezcas en Archivos y no realices otro
-  cambio. Crear o copiar archivos no tiene deshacer. En el teclado de
-  búsqueda, Ctrl + Z se refiere al texto que se acaba de borrar.
+  Solo se puede deshacer mientras no salgas de Archivos, no ocultes el
+  panel y no hagas otro cambio. Crear o copiar archivos no tiene
+  deshacer. En el teclado de búsqueda, Ctrl + Z se refiere al texto que
+  se acaba de borrar.
 • «Copiar a…» admite carpetas vacías y árboles de hasta 2.048 elementos
   en total y 24 niveles contando el destino. Si hay elementos ocultos,
   del sistema, enlaces o nombres no admitidos, se rechaza la copia.
   Si se interrumpe puede quedar una carpeta «Copia incompleta» en el
-  destino. Revisa su contenido antes de retirarla desde el Explorador.
+  destino. Revisa su contenido antes de borrarla.
 • En una carpeta con contenido, pulsa Y o toca la lupa para filtrar por
   nombre. También puedes escribir con teclado físico. Se buscan las
   palabras en cualquier orden dentro de la carpeta actual.
@@ -285,7 +335,7 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
 • Solo carpetas locales. Se omiten entradas ocultas, del sistema y puntos
   de reanálisis, incluidos algunos elementos de la nube. El panel examina
   hasta 2.048 entradas por carpeta y 24 niveles. Para superar esos límites
-  o borrar, usa el Explorador. No hay un índice en disco.
+  usa el Explorador. No hay un índice en disco.
 
 MANDOS
 
@@ -312,9 +362,11 @@ TRABAJO
   restaurar y pedir el cierre. La aplicación puede pedirte guardar.
   En juegos hay menos acciones. Usa la flecha circular para actualizar.
 • Favoritos. X abre «Biblioteca». Salen los accesos habituales
-  y las aplicaciones del menú Inicio, que se abren igual que desde allí. No
-  salen las herramientas internas de Windows, los documentos, los enlaces ni
-  los desinstaladores. Cometa no sale a propósito: se abre con el panel cerrado.
+  y las aplicaciones del menú Inicio, que se abren igual que desde allí.
+  De las herramientas de Windows salen el Administrador de tareas, el
+  Panel de control, el Símbolo del sistema e Información del sistema. No
+  salen las demás, ni los documentos, los enlaces ni los desinstaladores.
+  Cometa no sale a propósito: se abre con el panel cerrado.
 • Biblioteca. Desde Inicio toca Biblioteca. En el panel abre Favoritos
   y pulsa X. LT y RT cambian de página. Para personalizarla toca el
   botón de ajustes junto a la lupa o pulsa X o F2 sin búsqueda activa.
@@ -339,8 +391,9 @@ TRABAJO
   B cierra el teclado, otra B borra el filtro y la siguiente vuelve.
   También puedes escribir con un teclado físico.
 • Juegos. Los juegos y sus tiendas (Steam, Playnite, Xbox, Battle.net) piden
-  confirmación y cierran el panel del todo. Para volver, abre otra vez
-  legion-panel.exe.
+  confirmación. En el modo normal cierran el panel del todo. Para volver,
+  abre otra vez legion-panel.exe. En el ensayo de escritorio el panel solo
+  se oculta y el escritorio sigue ahí.
 • Música. Muestra lo que suena en Spotify, el navegador u otro
   reproductor que lo comunique a Windows, con su portada y su color.
   Puedes pausar, cambiar de canción y ajustar el volumen. Si el
@@ -350,7 +403,9 @@ TRABAJO
   único monitor compatible. Si falla, usa Pantalla. Wi-Fi, Bluetooth,
   Pantalla y Sonido abren los ajustes de Windows.
 • Preferencias. Leer el mando, ver el escritorio detrás, las miniaturas
-  de las ventanas y la altura de los botones de los lados.
+  de las ventanas, la barra de escritorio y la altura de los botones de
+  los lados. Durante el ensayo, «Ver la barra de Windows» ocupa el sitio
+  de «Barra de escritorio».
 • Legion L + B abre el teclado de Windows. En T3 y Edge puedes probar
   Ctrl + Tab y Ctrl + Mayús + Tab para cambiar de hilo o pestaña.
   El dictado propio de cada aplicación sigue disponible.
@@ -358,7 +413,7 @@ TRABAJO
   Re Pág y Av Pág para cambiar de sección, F1 para la ayuda y F2 para la
   acción X. F5 actualiza Ventanas o la carpeta abierta. Mayús + Re Pág
   o Av Pág cambia de página. Tab recorre los
-  botones. Alt + F4 cierra la aplicación.
+  botones. Alt + F4 cierra la aplicación y corta la copia en curso.
 
 TECLADO Y DICTADO
 
@@ -418,6 +473,7 @@ fondo liso, desactiva «Ver el escritorio detrás» en Preferencias.
 
 ANTES DE ABRIR COMETA
 
+Abrir Cometa corta cualquier copia en curso: espera a que termine.
 Comprueba que ni legion-panel.exe ni Practicar.exe siguen abiertos
 en el Administrador de tareas. Recupera el perfil original de Legion Space
 y comprueba que Steam Input y el cursor de Game Bar no intervienen.

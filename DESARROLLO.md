@@ -39,6 +39,12 @@ cargo test --locked --all-targets -- --include-ignored
 cargo test --release --locked --lib -- --ignored --nocapture time_to_draw
 ```
 
+Si la configuración global de Cargo comparte el `build-dir`, los árboles de trabajo del mismo repositorio mezclan sus artefactos. Antes de cualquier orden de Cargo, desde la raíz de cada árbol, dale uno propio.
+
+```sh
+export CARGO_BUILD_BUILD_DIR="$PWD/target/iso-build"
+```
+
 En Windows x64, la ruta de desarrollo con Visual Studio, el SDK de Windows y `rc.exe` en el PATH queda pendiente de validación. En un equipo de prueba, sin elevar permisos y con Cometa cerrada, usa `cargo test --locked --all-targets` y `cargo build --locked --release`. No actives las pruebas ignoradas en bloque en Windows. Algunas consultan dispositivos reales.
 
 ## Imágenes y vídeo
@@ -75,6 +81,12 @@ El [estado del teclado](src/keyboard.rs) y las [teclas visibles](src/keyboard_ui
 - El [dictado](src/platform/voice.rs) solicita un reconocedor privado SAPI solo al pulsar el micrófono. Da preferencia al español de España, utiliza la [entrada de audio](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ee413281%28v%3Dvs.85%29) predeterminada y activa [una gramática de dictado](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ee413306%28v%3Dvs.85%29). Un intento dispone de 15 segundos, incluida la preparación. El motor y el acceso al micrófono dependen de la instalación de Windows.
 - El resultado requiere una confirmación aparte. Se descartan los controles, caracteres invisibles incompatibles y glifos que no se pueden mostrar en la revisión. El límite es de 32 caracteres en búsquedas y 120 en nombres y aplicaciones externas. Las frases tardías o canceladas no se insertan.
 - El teclado no lee ni escribe en el portapapeles. La aplicación no guarda el audio ni un historial del dictado. La aplicación de destino sí recibe el texto que confirmes. Las preferencias se guardan en `%LOCALAPPDATA%\LegionPanel`, en `appearance.txt`, `favorites.txt` y `library.txt`.
+
+## Barra de Windows y copias
+
+**La barra de tareas se tapa, no se oculta.** En el ensayo, [una ventana propia](src/platform/cover.rs) se coloca sobre la barra de Explorer y la barra del panel ocupa su sitio. No se cambia ningún ajuste de Windows: la ventana desaparece con su proceso, también si falla, y la barra sigue ahí.
+
+**La copia no depende del panel.** Copiar y Duplicar corren en un `Job::background` de [shell.rs](src/platform/shell.rs), sin ventana, sesión ni plazo: ocultar el panel o bloquear no las detiene. Las cortan la cancelación, Cometa y la salida del proceso. El hilo pide `SetThreadExecutionState` para que Windows no suspenda el equipo; la pantalla puede apagarse. Se escribe en «Copia incompleta - …» y se renombra al acabar, para que un apagado no deje un archivo a medias con el nombre definitivo.
 
 ## Pruebas en la Legion Go
 
@@ -148,7 +160,7 @@ Usa una sesión local desbloqueada, con Explorer y las protecciones de Windows a
 
 ## Recuperación
 
-El [supervisor](src/recovery.rs) registra Ctrl + Mayús + F11 antes de iniciar el ensayo. Exige que respondan tanto el panel como Inicio. Si el cierre solicitado no progresa, intenta minimizar sus ventanas. Para un escritorio alternativo, una [señal independiente](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw) puede retirar el receptor propio aunque la interfaz se quede bloqueada. El [diagnóstico](src/rescue.rs) comprueba la identidad y la respuesta del escritorio y la barra. Si ambos faltan, el modo de rescate puede solicitar un único inicio de Explorer. El programa no configura el inicio de sesión.
+El [supervisor](src/recovery.rs) registra Ctrl + Mayús + F11 antes de iniciar el ensayo. Exige que respondan tanto el panel como Inicio. Si el cierre solicitado no progresa, intenta minimizar sus ventanas. Para un escritorio alternativo, una [señal independiente](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw) puede retirar el receptor propio aunque la interfaz se quede bloqueada. El [diagnóstico](src/rescue.rs) comprueba la identidad y la respuesta del escritorio y la barra. Si ambos faltan, el modo de rescate puede solicitar un único inicio de Explorer. En un escritorio alternativo, el supervisor espera a que termine un vuelo con Cometa antes de devolver Explorer. El programa no configura el inicio de sesión.
 
 Esta comprobación es de solo lectura y devuelve un código de salida.
 
