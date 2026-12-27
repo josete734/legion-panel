@@ -127,6 +127,8 @@ const PATIENCE: u64 = 900;
 const UNCHECKED: &str = "Comprueba el destino antes de volver a intentarlo.";
 const CHOOSE_DESTINATION: &str = "Elige el destino en la otra pestaña y pulsa «Pegar aquí».";
 const NO_LIGHT: &str = "El brillo no se puede cambiar desde aquí. Prueba en «Pantalla».";
+/// Readings of the brightness before giving it up on a page.
+const LIGHT_TRIES: u8 = 3;
 
 /// Asks Windows not to suspend while this thread works. The screen may go off.
 struct Awake;
@@ -325,7 +327,10 @@ pub(super) struct Shell {
     light: Option<Job<Option<u8>>>,
     /// Asked for while another change was in progress.
     dimming: i32,
-    light_read: bool,
+    /// What is in progress is a change, and not just a reading.
+    changing: bool,
+    light_tries: u8,
+    next_light: u64,
     folder: Option<Job<(Option<Listing>, Option<Changes>)>>,
     /// What tells that the folder on show has changed, and when it did: the
     /// first time since it was read, and the last one.
@@ -417,7 +422,9 @@ impl Shell {
             command: None,
             light: None,
             dimming: 0,
-            light_read: false,
+            changing: false,
+            light_tries: 0,
+            next_light: 0,
             folder: None,
             preview: None,
             copy: None,
@@ -1118,7 +1125,8 @@ impl Shell {
     fn cancel_jobs(&mut self) {
         self.clear_tray();
         (self.light, self.player, self.command) = (None, None, None);
-        self.dimming = 0;
+        (self.dimming, self.changing) = (0, false);
+        (self.light_tries, self.next_light) = (0, 0);
         let (began, typing) = (now(), self.s.typing && self.s.board.is_none());
         self.typing(false);
         let mut msg = MSG::default();
@@ -1176,8 +1184,7 @@ impl Shell {
         }
         self.view.clear();
         self.forget_tasks();
-        self.leaving = false;
-        (self.light_read, self.out) = (false, false);
+        (self.leaving, self.out) = (false, false);
         self.origin = None;
         self.from_home = false;
         self.guard = Guard::default();
@@ -1187,7 +1194,6 @@ impl Shell {
         s.file_icons.clear();
         s.editor = FavoriteEditor::default();
         s.volume = None;
-        s.brightness = None;
         s.windows.clear();
         s.looks.clear();
         s.matches.clear();
@@ -1282,15 +1288,29 @@ impl Shell {
             let goal = (level + by).clamp(0, 100);
             self.dimming += goal - level;
             self.s.brightness = Some(goal as u8);
-        } else if self.light.is_none() {
-            self.tell(NO_LIGHT);
+        } else {
+            // Not known yet. It counts from the level that comes.
+            self.dimming = (self.dimming + by).clamp(-100, 100);
         }
         self.send_light();
+    }
+    /// The pages with the level read it once in front. Windows can take its time
+    /// to answer, or still be busy with the reading of a moment ago.
+    fn watch_light(&mut self, time: u64) {
+        if !matches!(self.s.nav.page(), Page::Controls | Page::Tray) {
+            (self.light_tries, self.next_light) = (0, 0);
+        } else if self.light.is_none() && self.light_tries < LIGHT_TRIES && time >= self.next_light
+        {
+            self.light_tries += 1;
+            self.next_light = time + 1000;
+            self.send_light();
+        }
     }
     /// Without a change it only reads the level.
     fn send_light(&mut self) {
         if self.light.is_none() {
             let by = std::mem::take(&mut self.dimming) as i8;
+            self.changing = by != 0;
             self.light = Job::start(self.hwnd, self.session, move |permitted| {
                 brightness::change(by, permitted)
             });
@@ -1487,7 +1507,9 @@ impl Shell {
         }
         if let Some(result) = light {
             self.light = None;
+            let asked = std::mem::take(&mut self.changing) || self.dimming != 0;
             if let Some(level) = result.flatten() {
+                self.light_tries = LIGHT_TRIES;
                 let goal = i32::from(level) + self.dimming;
                 self.s.brightness = Some(goal.clamp(0, 100) as u8);
                 if self.dimming != 0 {
@@ -1495,9 +1517,12 @@ impl Shell {
                 }
             } else {
                 self.dimming = 0;
-                // The first reading fails in silence: nobody asked for it.
-                if self.s.brightness.take().is_some() {
+                // A reading fails in silence: nobody asked for it.
+                if asked {
                     self.tell(NO_LIGHT)
+                }
+                if asked || self.light_tries >= LIGHT_TRIES {
+                    self.s.brightness = None;
                 }
             }
         }
@@ -3419,6 +3444,7 @@ impl Shell {
             self.next_check = t + 450;
         }
         let mut repaint = self.update_tray(t);
+        self.watch_light(t);
         repaint |= voice::poll(&mut self.dictation, self.s.board.as_mut());
         if !self.visible {
             return;
@@ -3567,11 +3593,6 @@ impl Shell {
         if self.s.nav.page() == Page::Files {
             self.file_at = self.s.nav.selected();
         }
-        let controls = matches!(self.s.nav.page(), Page::Controls | Page::Tray);
-        if controls && !self.light_read {
-            self.send_light();
-        }
-        self.light_read = controls;
         self.s.now = media::filetime_now();
         let frame = frame(&self.s, self.w, self.h);
         self.view.show(frame, self.s.prefs.solid);
@@ -3750,6 +3771,61 @@ mod tests {
         assert_eq!(job.poll(), Some(Some(42)));
         drop(sender);
         assert_eq!(job.poll(), Some(None));
+    }
+
+    #[test]
+    fn an_unknown_brightness_is_read_again_and_only_told_to_who_changes_it() {
+        let mut shell = Shell::new(std::ptr::null_mut(), false);
+        // Long gone: no job started here can reach the screen of anyone.
+        shell.session = SESSION.id().wrapping_sub(1);
+        let answer = |shell: &mut Shell, level: Option<u8>| {
+            let (sender, receiver) = mpsc::channel();
+            sender.send(level).unwrap();
+            shell.light = Some(Job {
+                receiver,
+                deadline: Deadline {
+                    session: shell.session,
+                    started: 0,
+                },
+                cancel: Arc::default(),
+                limit: None,
+                beat: None,
+            });
+            shell.finish_jobs();
+        };
+        shell.s.brightness = Some(40);
+        shell.s.nav.tab(3);
+        shell.watch_light(5000);
+        assert!(shell.light.is_some() && !shell.changing);
+        answer(&mut shell, None);
+        assert_eq!(shell.s.brightness, Some(40));
+        shell.watch_light(5999);
+        assert!(shell.light.is_none());
+        for time in [6000, 7000] {
+            shell.watch_light(time);
+            assert!(shell.light.is_some());
+            answer(&mut shell, None);
+        }
+        // Three times is enough, and nobody asked.
+        assert_eq!(shell.s.brightness, None);
+        assert!(shell.s.notice.is_empty());
+        shell.watch_light(9000);
+        assert!(shell.light.is_none());
+        // Touched before it is known: it counts from the level that comes.
+        shell.send_light();
+        shell.dim(5);
+        shell.dim(5);
+        assert_eq!(shell.dimming, 10);
+        answer(&mut shell, Some(40));
+        assert_eq!(shell.s.brightness, Some(50));
+        assert!(shell.light.is_some() && shell.changing);
+        answer(&mut shell, None);
+        assert_eq!(shell.s.brightness, None);
+        assert_eq!(shell.s.notice, NO_LIGHT);
+        // Another page, or another visit, starts over.
+        shell.s.nav.tab(0);
+        shell.watch_light(9100);
+        assert_eq!((shell.light_tries, shell.next_light), (0, 0));
     }
 
     /// A known folder stands for any item: nothing here touches it.
