@@ -504,6 +504,17 @@ fn short(name: &str) -> String {
     head.iter().chain(&['…']).chain(tail).collect()
 }
 
+/// «y», or «e» before the sound of an «i»: «Costa e Itinerario».
+fn and(next: &str) -> &'static str {
+    let next = next.to_lowercase();
+    let next = next.strip_prefix('h').unwrap_or(&next);
+    if next.starts_with(['i', 'í']) && !next.starts_with("ie") {
+        "e"
+    } else {
+        "y"
+    }
+}
+
 /// The first names and how many more.
 pub(crate) fn summary(names: &[String]) -> String {
     // Lines break between names, not inside one.
@@ -511,8 +522,8 @@ pub(crate) fn summary(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),
-        [a, b] => format!("{} y {}", short(a), short(b)),
-        [a, b, c] => format!("{}, {} y {}", short(a), short(b), short(c)),
+        [a, b] => format!("{} {} {}", short(a), and(b), short(b)),
+        [a, b, c] => format!("{}, {} {} {}", short(a), short(b), and(c), short(c)),
         [a, b, rest @ ..] => format!("{}, {} y {} más", short(a), short(b), rest.len()),
     }
 }
@@ -2831,6 +2842,21 @@ mod tests {
         );
         assert_eq!(item.locked(false).err(), Some(STALE));
         assert_eq!(item.locked(true).err(), Some(READ_ONLY));
+    }
+
+    #[test]
+    fn several_names_are_told_in_good_spanish() {
+        let told = |names: &[&str]| {
+            let names: Vec<_> = names.iter().map(ToString::to_string).collect();
+            summary(&names)
+        };
+        assert_eq!(told(&["Mapa", "Notas"]), "Mapa y Notas");
+        for next in ["Isla", "índice", "hilos", "IA"] {
+            assert_eq!(told(&["Mapa", next]), format!("Mapa e {next}"));
+        }
+        assert_eq!(told(&["Mapa", "hierro"]), "Mapa y hierro");
+        assert_eq!(told(&["a", "b", "Isla"]), "a, b e Isla");
+        assert_eq!(told(&["a", "b", "Isla", "c"]), "a, b y 2 más");
     }
 
     #[test]
