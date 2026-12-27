@@ -598,7 +598,7 @@ impl Browser {
         let entry = self.at(at).filter(|_| self.is_search())?;
         let row = (entry.label(), 0);
         if let Some(folder) = entry.above().cloned() {
-            return self.go(folder, at).then_some(row);
+            return self.go(folder, self.index(at)?).then_some(row);
         }
         self.location.stack.pop();
         self.pending();
@@ -675,6 +675,11 @@ impl Browser {
             return "1 elemento".into();
         }
         format!("{n} elementos")
+    }
+    /// What a filter leaves, of a list that may not be whole.
+    pub fn filtered(&self) -> String {
+        let rest = if self.list.partial { " · parcial" } else { "" };
+        found(self.count()) + rest
     }
     pub fn searchable(&self) -> bool {
         !self.home() && !self.is_drive_list() && !self.loading && !self.list.entries.is_empty()
@@ -885,7 +890,7 @@ impl Browser {
     }
 }
 
-pub(crate) fn found(n: usize) -> String {
+fn found(n: usize) -> String {
     match n {
         1 => "1 resultado".into(),
         n => format!("{n} resultados"),
@@ -1497,8 +1502,14 @@ fn search(
                 let path = path.join(&entry.name);
                 pending.push_back((path, Some(Arc::new(entry.clone())), depth + 1));
             }
-            // Of what cannot be shown, only what was looked for is missed.
-            list.partial |= wanted && !shown || below && depth >= room;
+            // Of what cannot be shown, what was looked for is missed, and what
+            // a folder has. Those with a dot are left out on purpose.
+            let dotted = entry.name.as_encoded_bytes().starts_with(b".");
+            list.partial |= if shown {
+                below && depth >= room
+            } else {
+                wanted || entry.directory && !dotted
+            };
             if wanted && shown {
                 list.entries.push(entry);
             }
@@ -2103,8 +2114,10 @@ mod tests {
         b.finish(Some(files), None);
         b.filter("ruta", 0);
         assert!(!b.deeper());
+        assert_eq!(b.filtered(), "1 resultado");
         b.list.partial = true;
         assert!(b.deeper());
+        assert_eq!(b.filtered(), "1 resultado · parcial");
     }
 
     #[test]
@@ -2150,6 +2163,12 @@ mod tests {
             }
             walked.location
         }));
+        let row = b.up();
+        assert_eq!(b.finish(Some(Listing::sample_found()), row), 3);
+        // Also when a filter had left it on another row.
+        let name = b.at(3).unwrap().label();
+        b.filter("mapa", 0);
+        assert_eq!(b.locate(0), Some((name, 0)));
         let row = b.up();
         assert_eq!(b.finish(Some(Listing::sample_found()), row), 3);
         // And that of what was in the folder searched, which is the way back.

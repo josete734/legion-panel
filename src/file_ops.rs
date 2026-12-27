@@ -2610,7 +2610,13 @@ mod tests {
         // Something with that text that the panel cannot show.
         fs::write(f.0.join("a/.nota"), "x").unwrap();
         assert_eq!(find("nota", 3, minute, &|| true), Some((1, true)));
+        // Or a folder that it does not enter and that is not hidden.
+        fs::create_dir(f.0.join(".oculta")).unwrap();
         assert_eq!(find("txt", 3, minute, &|| true), Some((1, false)));
+        let odd = f.0.join(" antes");
+        fs::create_dir(&odd).unwrap();
+        assert_eq!(find("txt", 3, minute, &|| true), Some((1, true)));
+        fs::remove_dir(&odd).unwrap();
         let gone = f.0.join("no está");
         let list = super::super::search(&gone, "nota", 3, minute, &|| true);
         assert!(list.is_none());

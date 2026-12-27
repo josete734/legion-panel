@@ -1858,7 +1858,7 @@ impl<'a> Pen<'a> {
             self.header(
                 s,
                 &format!("«{}»", files.query),
-                &crate::files::found(files.count()),
+                &files.filtered(),
                 &extras[..2 - usize::from(s.typing)],
             )
         } else if s.typing {
@@ -1909,7 +1909,9 @@ impl<'a> Pen<'a> {
             let y = if row && s.typing {
                 y
             } else {
-                let text = if row {
+                let text = if row && files.list.partial {
+                    "La lista está incompleta. Puede estar aquí o en una subcarpeta."
+                } else if row {
                     "Puede estar en una de sus subcarpetas."
                 } else if files.list.partial {
                     "La búsqueda solo incluye los elementos visibles."
@@ -1980,7 +1982,7 @@ impl<'a> Pen<'a> {
             } else if files.is_search() && files.list.partial {
                 (
                     "Sin coincidencias",
-                    "No ha dado tiempo a mirar en todas. Prueba en una más concreta.",
+                    "Han quedado carpetas sin mirar. Prueba en una más concreta.",
                 )
             } else if files.is_search() {
                 (
@@ -4933,7 +4935,7 @@ pub const HELP: [Topic; 20] = [
     topic(
         icons::SEARCH,
         "Buscar aplicaciones y archivos",
-        "Toca la lupa o pulsa Y. En una carpeta, X sigue por las subcarpetas.",
+        "Toca la lupa o pulsa Y. En Archivos puedes seguir por las subcarpetas.",
     ),
     topic(
         icons::LOG_OUT,

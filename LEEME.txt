@@ -350,11 +350,14 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   nombre. También puedes escribir con teclado físico. Se buscan las
   palabras en cualquier orden dentro de la carpeta actual.
 • «Buscar en las subcarpetas» sigue con el mismo texto en todo lo que hay
-  por debajo. Es la última fila mientras escribes y, con el teclado
-  cerrado, X o el texto azul bajo la lista. Cada resultado dice en qué
-  carpeta está. Puedes abrirlo, consultarlo, copiarlo o elegir «Ir a su
-  carpeta». Para moverlo, renombrarlo o borrarlo ve antes a su carpeta.
-  B vuelve a los resultados y después a la carpeta de partida.
+  por debajo. Es la última fila mientras escribes o si no hay ninguna
+  coincidencia. En otro caso es el texto azul bajo la lista. Con el
+  teclado cerrado también vale X.
+  Con el orden Nombre, cada resultado dice en qué carpeta está. Puedes
+  abrirlo, consultarlo, copiarlo o elegir «Ir a su carpeta». Para
+  moverlo, renombrarlo o borrarlo ve antes a su carpeta. Desde ella, B
+  vuelve a los resultados y después a la carpeta de partida. Si es la
+  propia carpeta de partida, B sube al nivel anterior.
   La búsqueda dura hasta 8 segundos y llega a 2.048 resultados. Si no
   mira en todas las carpetas dice «parcial»: prueba en una más concreta.
   Solo se comparan los nombres. No entra en carpetas ocultas ni en

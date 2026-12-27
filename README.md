@@ -50,7 +50,7 @@ El panel funciona sin instalador, servicio ni inicio automático. Para retirarlo
 | Elige **Copiar a…** o **Mover a…**. Cambia de pestaña con las flechas, toca **Pegar aquí** y revisa el destino. Cada pestaña conserva su orden, su filtro y lo que hayas marcado, y Archivos se abre donde lo dejaste. | Pulsa **Espacio** o elige **Vista previa** en Acciones. Consulta fotos PNG y JPEG o las primeras líneas de TXT y Markdown. Usa las flechas de la vista previa o **LT / RT** para recorrer las fotos o los textos de la carpeta. |
 
 - **Seleccionar varios**, en Acciones o con **Ctrl + Espacio**, permite copiar, mover o enviar a la Papelera todo lo marcado de una vez. Si algo falla, el panel se detiene ahí y dice cuántos llevaba.
-- **Buscar en las subcarpetas** sigue con lo que hayas escrito en el filtro de una carpeta. Con el mando es **X**. Cada resultado dice dónde está, e **Ir a su carpeta** te lleva hasta él. Se comparan los nombres durante ocho segundos como mucho.
+- **Buscar en las subcarpetas** sigue con lo que hayas escrito en el filtro de una carpeta. Con el mando, cierra el teclado y pulsa **X**. Con el orden Nombre, cada resultado dice en qué carpeta está, e **Ir a su carpeta** te lleva hasta él. Se comparan los nombres durante ocho segundos como mucho.
 - **Duplicar** crea una copia junto al original. Conserva la extensión y propone un nombre libre antes de pedir confirmación.
 - **Abrir** y **Abrir con…** encabezan las acciones de un archivo, para los tipos que el panel admite. Antes de abrir nada pide confirmación.
 - **Enviar a la Papelera**, en Acciones o con **Supr**, pide confirmación. Lo que no cabe en la Papelera no se borra. El panel nunca la vacía ni borra para siempre.
@@ -65,7 +65,7 @@ El panel funciona sin instalador, servicio ni inicio automático. Para retirarlo
   <img src="assets/keyboard.webp" width="100%" alt="La lupa abre el teclado en español. Al escribir «ter», la Biblioteca filtra la lista y muestra Terminal.">
 </picture>
 
-**En el panel**, pulsa **Y** en Biblioteca o dentro de una carpeta. La búsqueda va mostrando hasta tres coincidencias mientras escribes. El teclado incluye ñ, tildes, números, signos, flechas y deshacer tras borrar el campo. Toca el texto para seleccionarlo entero y vuelve a tocar para situarte al final.
+**En el panel**, pulsa **Y** en Biblioteca o dentro de una carpeta. La búsqueda va mostrando las primeras coincidencias mientras escribes. El teclado incluye ñ, tildes, números, signos, flechas y deshacer tras borrar el campo. Toca el texto para seleccionarlo entero y vuelve a tocar para situarte al final.
 
 **En otra aplicación**, coloca el cursor donde quieras escribir y toca el teclado de la barra o pulsa **Ctrl + Mayús + F8**. Usa el tacto o el ratón. Si Windows indica dónde está el cursor, el teclado intenta dejarlo a la vista. Puedes moverlo arriba o abajo con la flecha vertical.
 
@@ -101,7 +101,7 @@ El panel funciona sin instalador, servicio ni inicio automático. Para retirarlo
 | Empieza con **Seleccionar varios**, en Acciones. Marca cada uno con un toque o con **A**. **X** abre lo que puedes hacer con ellos y **B** termina. | Elige **Copiar a…**, cambia de pestaña y pega. El panel comprueba todos los elementos antes de empezar. |
 | **Buscar más abajo** | **Saber dónde está** |
 | [![Filtro «costa» en Documentos, con un resultado y el botón Buscar en las subcarpetas](assets/deeper.webp)](assets/deeper.webp) | [![Seis resultados de «costa», cada uno con el nombre de su carpeta](assets/found.webp)](assets/found.webp) |
-| Escribe parte del nombre con **Y**. Si no está en la carpeta, sigue con **X** o toca **Buscar en las subcarpetas**. | Abre o copia un resultado desde la lista. Para cambiarlo, elige **Ir a su carpeta** en Acciones. |
+| Escribe parte del nombre con **Y**. Si no está en la carpeta, cierra el teclado con **B** y pulsa **X**, o toca **Buscar en las subcarpetas**. | Abre o copia un resultado desde la lista. Para cambiarlo, elige **Ir a su carpeta** en Acciones. |
 
 </details>
 
