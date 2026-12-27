@@ -263,10 +263,39 @@ struct Focus {
     query: String,
 }
 
+impl Bookmark {
+    fn leave(current: &mut Browser, index: usize) -> Self {
+        let mut left = std::mem::take(current);
+        // Left while it was being read, it still has a row to go back to.
+        let focus = match left.restore.take() {
+            Some(focus) => focus,
+            None => left.focus(index),
+        };
+        Self {
+            location: left.location,
+            sort: left.sort,
+            focus,
+        }
+    }
+    /// The caller starts a read if it is in a folder.
+    fn arrive(self, current: &mut Browser) -> usize {
+        current.sort = self.sort;
+        current.location = self.location;
+        if current.home() {
+            return self.focus.index.min(current.count().saturating_sub(1));
+        }
+        current.pending();
+        current.restore = Some(self.focus);
+        0
+    }
+}
+
 #[derive(Default, Debug)]
 pub struct Tabs {
     other: Option<Bookmark>,
     second: bool,
+    /// The tab on show, while Files is not open.
+    parked: Option<Bookmark>,
 }
 
 impl Tabs {
@@ -297,29 +326,20 @@ impl Tabs {
         if current.loading {
             return None;
         }
-        let name = current.at(index).map(|entry| entry.name.clone());
-        let leaving = Bookmark {
-            location: std::mem::take(&mut current.location),
-            sort: current.sort,
-            focus: Focus {
-                name,
-                index,
-                query: std::mem::take(&mut current.query),
-            },
-        };
+        let next = self.other.replace(Bookmark::leave(current, index));
         self.second = !self.second;
-        *current = Browser::default();
-        let Some(next) = self.other.replace(leaving) else {
-            return Some(0);
-        };
-        current.sort = next.sort;
-        current.location = next.location;
-        if current.home() {
-            return Some(next.focus.index.min(current.count().saturating_sub(1)));
+        Some(next.map_or(0, |next| next.arrive(current)))
+    }
+
+    /// Files closes. Closing it again changes nothing.
+    pub fn park(&mut self, current: &mut Browser, index: usize) {
+        if self.parked.is_none() {
+            self.parked = Some(Bookmark::leave(current, index));
         }
-        current.pending();
-        current.restore = Some(next.focus);
-        Some(0)
+    }
+    /// Files opens where it was left. The caller starts the read, as above.
+    pub fn resume(&mut self, current: &mut Browser) -> usize {
+        self.parked.take().map_or(0, |next| next.arrive(current))
     }
 }
 
@@ -640,6 +660,18 @@ impl Browser {
             self.pending()
         }
         Some((entry.label(), i))
+    }
+    fn focus(&self, index: usize) -> Focus {
+        Focus {
+            name: self.at(index).map(|entry| entry.name.clone()),
+            index,
+            query: self.query.clone(),
+        }
+    }
+    /// The same folder, read again without leaving it.
+    pub fn refresh(&mut self, listing: Listing, index: usize) -> usize {
+        self.restore = Some(self.focus(index));
+        self.finish(Some(listing), None)
     }
     pub fn finish(&mut self, listing: Option<Listing>, cursor: Option<(String, usize)>) -> usize {
         self.results.clear();
@@ -1066,6 +1098,14 @@ impl Location {
         }
         Some(path)
     }
+    /// The folder and what tells that it has changed, since before it is read.
+    /// Nothing is held in a card, that has to be free to leave.
+    #[cfg(windows)]
+    pub fn follow(&self, permitted: &dyn Fn() -> bool) -> (Option<Listing>, Option<Changes>) {
+        let folder = (permitted() && !self.read_only()).then(|| self.resolve());
+        let changes = folder.flatten().and_then(|path| Changes::watch(&path));
+        (self.read(permitted), changes)
+    }
     pub fn read(&self, permitted: &dyn Fn() -> bool) -> Option<Listing> {
         if !permitted() {
             return None;
@@ -1081,6 +1121,52 @@ impl Location {
         // Discard a partial or stale scan if the card changed mid-read.
         self.mounted(media::probe)?;
         permitted().then_some(listing)
+    }
+}
+
+/// Tells whether a folder has changed since the last time it was asked.
+#[cfg(windows)]
+pub struct Changes(isize);
+
+#[cfg(windows)]
+impl Changes {
+    fn watch(folder: &Path) -> Option<Self> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::*;
+        let wide: Vec<_> = folder.as_os_str().encode_wide().chain([0]).collect();
+        let kinds = FILE_NOTIFY_CHANGE_FILE_NAME
+            | FILE_NOTIFY_CHANGE_DIR_NAME
+            | FILE_NOTIFY_CHANGE_SIZE
+            | FILE_NOTIFY_CHANGE_LAST_WRITE;
+        // SAFETY: the path is NUL-terminated and only read during the call.
+        let handle = unsafe { FindFirstChangeNotificationW(wide.as_ptr(), 0, kinds) };
+        (handle != INVALID_HANDLE_VALUE).then_some(Self(handle as isize))
+    }
+    pub fn any(&self) -> bool {
+        use windows_sys::Win32::{
+            Foundation::WAIT_OBJECT_0, Storage::FileSystem::FindNextChangeNotification,
+            System::Threading::WaitForSingleObject,
+        };
+        let handle = self.0 as _;
+        // SAFETY: ours until it is dropped. Once the folder is gone it always
+        // says that there are changes, and the next reading finds out.
+        unsafe {
+            WaitForSingleObject(handle, 0) == WAIT_OBJECT_0 && {
+                FindNextChangeNotification(handle);
+                true
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Changes {
+    fn drop(&mut self) {
+        // SAFETY: opened by `watch` and closed once.
+        unsafe {
+            windows_sys::Win32::Storage::FileSystem::FindCloseChangeNotification(self.0 as _)
+        };
     }
 }
 
@@ -1378,6 +1464,88 @@ mod tests {
         tabs.switch(&mut b, 0).unwrap();
         b.up().unwrap();
         assert!(b.home() && b.query.is_empty() && !b.loading);
+    }
+
+    #[test]
+    fn files_opens_as_it_was_left() {
+        let (mut b, mut tabs) = (Browser::default(), Tabs::default());
+        assert!(b.enter(1));
+        b.finish(Some(Listing::sample_documents()), None);
+        b.cycle_sort(0);
+        tabs.switch(&mut b, 0).unwrap();
+        assert!(b.enter(0));
+        b.finish(Some(Listing::sample_documents()), None);
+        b.filter("notas", 0);
+        tabs.park(&mut b, 0);
+        // The listing does not stay, and closing again does not forget.
+        assert!(b.home() && b.query.is_empty() && !b.loading);
+        tabs.park(&mut b, 3);
+        assert_eq!(tabs.resume(&mut b), 0);
+        assert!(b.loading && b.count() == 0 && tabs.second());
+        assert_eq!(b.title(), "Descargas");
+        // Closed before the reading ends, it still knows where it was.
+        tabs.park(&mut b, 0);
+        tabs.resume(&mut b);
+        b.finish(Some(Listing::sample_documents()), None);
+        assert_eq!(b.query, "notas");
+        assert_eq!(b.at(0).unwrap().label(), "Notas.txt");
+        assert_eq!(tabs.other_title().as_deref(), Some("Documentos"));
+        b.up().unwrap();
+        tabs.park(&mut b, 4);
+        assert_eq!(tabs.resume(&mut b), 4);
+        assert!(b.home() && !b.loading);
+        // The first time there is nothing to go back to.
+        assert_eq!(Tabs::default().resume(&mut Browser::default()), 0);
+    }
+
+    #[test]
+    fn a_folder_read_again_on_its_own_keeps_the_row_the_filter_and_the_order() {
+        let mut b = Browser::default();
+        assert!(b.enter(1));
+        b.finish(Some(Listing::sample_documents()), None);
+        b.cycle_sort(0);
+        let row = |b: &Browser, name| (0..b.count()).find(|&i| b.at(i).unwrap().label() == name);
+        let at = row(&b, "Notas.txt").unwrap();
+        let mut more = Listing::sample_documents();
+        more.entries.push(Entry {
+            modified: Some(UNIX_EPOCH + Duration::from_secs(1_900_000_000)),
+            ..entry("Nuevo.txt", false)
+        });
+        assert_eq!(b.refresh(more, at), at + 1);
+        assert_eq!(b.at(at + 1).unwrap().label(), "Notas.txt");
+        assert_eq!(b.sort_label(), "Recientes");
+        b.filter("n", 0);
+        let at = row(&b, "Nuevo.txt").unwrap();
+        // The row goes, and the next one takes its place.
+        let next = b.at(at + 1).unwrap().label();
+        assert_eq!(b.refresh(Listing::sample_documents(), at), at);
+        assert_eq!((b.query.as_str(), b.at(at).unwrap().label()), ("n", next));
+        assert_eq!(b.refresh(Listing::default(), at), 0);
+        assert!(!b.loading && !b.failed && b.query.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_tells_when_the_folder_changes_and_lets_it_go() {
+        let folder = std::env::temp_dir().join(format!("legion-panel-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let changes = Changes::watch(&folder).unwrap();
+        let soon = || {
+            (0..200).any(|_| {
+                std::thread::sleep(Duration::from_millis(10));
+                changes.any()
+            })
+        };
+        assert!(!changes.any());
+        fs::write(folder.join("uno.txt"), "uno").unwrap();
+        assert!(soon());
+        while soon() {}
+        fs::rename(folder.join("uno.txt"), folder.join("dos.txt")).unwrap();
+        assert!(soon());
+        fs::remove_file(folder.join("dos.txt")).unwrap();
+        fs::remove_dir(&folder).unwrap();
+        assert!(soon() && !folder.exists());
+        assert!(Changes::watch(&folder).is_none());
     }
 
     #[test]

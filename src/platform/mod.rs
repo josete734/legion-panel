@@ -408,9 +408,13 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
                     && msg.message == WM_HOTKEY
                     && msg.wParam == FILES_KEY as usize =>
             {
-                if home.is_some() && available_session() && !shell.visible() {
-                    dock.before_capture();
-                    shell.open_at(Some(legion_panel::panel::Page::Files));
+                if home.is_some() && available_session() {
+                    if shell.visible() {
+                        shell.turn_to_files();
+                    } else {
+                        dock.before_capture();
+                        shell.open_at(Some(legion_panel::panel::Page::Files));
+                    }
                 }
             }
             Some(true)

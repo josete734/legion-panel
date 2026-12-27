@@ -12,7 +12,8 @@ use legion_panel::{
     canvas::legible,
     desktop::{self, Window},
     files::{
-        Browser, Change, CopyProgress, CopyStage, Item, Listing, Location, Operation, Preview,
+        Browser, Change, Changes, CopyProgress, CopyStage, Item, Listing, Location, Operation,
+        Preview,
     },
     input::{Action, Input},
     keyboard::{self as kb, Cap},
@@ -20,7 +21,7 @@ use legion_panel::{
     media::{self, Command, Watch},
     mixer,
     panel::{Deadline, Effect, Guard, MUSIC, PAD_SETTING, Page, is_game_client, move_origin_last},
-    tasks::{Command as Task, Copying, Menu, Request, Target as Subject, Tasks},
+    tasks::{Command as Task, Copying, Menu, Request, Target as Subject},
     tray,
     ui::*,
 };
@@ -325,7 +326,13 @@ pub(super) struct Shell {
     /// Asked for while another change was in progress.
     dimming: i32,
     light_read: bool,
-    folder: Option<Job<Option<Listing>>>,
+    folder: Option<Job<(Option<Listing>, Option<Changes>)>>,
+    /// What tells that the folder on show has changed, and when it did: the
+    /// first time since it was read, and the last one.
+    changes: Option<Changes>,
+    changed: Option<(u64, u64)>,
+    /// The row of Files, for when it is no longer on show.
+    file_at: usize,
     preview: Option<Job<Preview>>,
     copy: Option<Transfer>,
     finished: Option<Finished>,
@@ -418,6 +425,9 @@ impl Shell {
             reread: None,
             change: None,
             stopped: None,
+            changes: None,
+            changed: None,
+            file_at: 0,
             confirm_after: 0,
             cursor: None,
             opened: 0,
@@ -1019,7 +1029,7 @@ impl Shell {
             self.s.nav.tab(page.tab());
             self.s.nav.select(0);
             if page == Page::Files {
-                self.files();
+                self.files(None);
             } else if page == Page::Library {
                 self.s.nav.select(self.s.favorites.len());
                 self.s.search("");
@@ -1085,6 +1095,10 @@ impl Shell {
             }
             return;
         }
+        // Only now, in front, is it allowed to.
+        if self.s.files.loading {
+            self.read_folder(None);
+        }
         self.opened = now();
         self.look_for_keyboard(self.opened);
         let owner = self.hwnd as isize;
@@ -1128,7 +1142,6 @@ impl Shell {
         self.cancel_jobs();
         self.status = None;
         self.music = None;
-        self.folder = None;
         self.preview = None;
         // Only leaving the program ends a copy, with the same grace.
         if self.exit
@@ -1151,11 +1164,10 @@ impl Shell {
             {
                 self.stopped = Some(job);
             }
+            // It may have done something after what this one undoes.
+            self.s.work.undo = None;
         }
-        self.s.work = Tasks::default();
-        self.cursor = None;
-        self.s.files = Browser::default();
-        self.s.file_tabs = Default::default();
+        self.leave_files();
         self.visible = false;
         unsafe {
             KillTimer(self.hwnd, INPUT_TIMER);
@@ -1304,7 +1316,31 @@ impl Shell {
         }
     }
 
+    /// The folder on show can change from outside. It is read again once that
+    /// settles, and every two seconds if it does not. A copy of the panel tells
+    /// when it ends, and what it is writing meanwhile is of no use to anyone.
+    fn follow_folder(&mut self) {
+        let time = now();
+        if self.changes.as_ref().is_some_and(Changes::any) {
+            let first = self.changed.map_or(time, |(first, _)| first);
+            self.changed = Some((first, time));
+        }
+        let settled = |(first, last)| time >= last + 400 || time >= first + 2000;
+        if self.changed.is_some_and(settled)
+            && self.s.nav.page() == Page::Files
+            && !self.s.files.loading
+            && self.folder.is_none()
+            && !self.s.typing
+            && !self.s.work.busy
+            && !matches!(&self.s.copy, Some(copy) if copy.destination.same_folder(&self.s.files.location))
+        {
+            self.changed = None;
+            self.folder = self.start_reading();
+        }
+    }
+
     fn finish_jobs(&mut self) -> bool {
+        self.follow_folder();
         let change = self.change.as_ref().and_then(Job::poll);
         let completed = change.is_some() | self.poll_copy();
         if let Some(result) = change {
@@ -1397,6 +1433,8 @@ impl Shell {
             .folder
             .as_ref()
             .filter(|_| self.s.nav.page() == Page::Files)
+            // Nothing moves on its own under a finger.
+            .filter(|_| self.s.files.loading || unsafe { GetCapture() }.is_null())
             .and_then(Job::poll);
         let preview = self.preview.as_ref().and_then(Job::poll);
         let status = self.status.as_ref().and_then(Job::poll);
@@ -1430,10 +1468,19 @@ impl Shell {
         }
         if let Some(result) = listing {
             self.folder = None;
-            let at = self.s.files.finish(result.flatten(), self.cursor.take());
-            if self.s.nav.page() == Page::Files {
+            let (listing, changes) = result.unwrap_or_default();
+            let at = self.s.nav.selected();
+            if self.s.files.loading {
+                let at = self.s.files.finish(listing, self.cursor.take());
                 self.s.nav.select(at);
                 self.rearm_pad();
+                self.changes = changes;
+            } else if let Some(listing) = listing {
+                self.s.nav.select(self.s.files.refresh(listing, at));
+                self.changes = changes;
+            } else {
+                // The folder is gone, or slow. Either way it has to be seen.
+                self.read_folder(self.s.files.at(at).map(|entry| (entry.label(), at)));
             }
         }
         if let Some(result) = light {
@@ -1472,11 +1519,11 @@ impl Shell {
             return false;
         };
         self.stopped = None;
-        if let Some(Ok(Change {
-            stop: Some(stop), ..
-        })) = result
-        {
-            self.tell(&stop.notice);
+        if let Some(Ok(Change { undo, stop, .. })) = result {
+            self.s.work.undo = undo;
+            if let Some(stop) = stop {
+                self.tell(&stop.notice);
+            }
         }
         true
     }
@@ -1671,21 +1718,56 @@ impl Shell {
         }
         self.render();
     }
-    fn files(&mut self) {
+    /// The shortcut, with the panel already open.
+    pub fn turn_to_files(&mut self) {
+        if self.active() && !self.s.work.busy && self.s.nav.page() != Page::Files {
+            self.typing(false);
+            self.s.nav.tab(Page::Files.tab());
+            self.files(None);
+            self.render();
+        }
+    }
+    /// In one of the folders of the first screen, or as it was left.
+    fn files(&mut self, root: Option<usize>) {
+        self.leave_files();
+        let mut at = self.s.file_tabs.resume(&mut self.s.files);
+        if let Some(root) = root {
+            self.s.files = Browser::default();
+            self.s.files.enter(root);
+            at = root;
+        }
+        self.s.nav.push(Page::Files);
+        self.s.nav.select(at);
+        if self.visible && self.s.files.loading {
+            self.read_folder(None);
+        }
+    }
+    /// Without its listing, that would be old by the time it is back.
+    fn leave_files(&mut self) {
+        self.unfollow();
+        self.s.file_tabs.park(&mut self.s.files, self.file_at);
+        self.s.work.close();
+    }
+    fn unfollow(&mut self) {
         self.folder = None;
         self.cursor = None;
-        self.s.files = Browser::default();
-        self.s.file_tabs = Default::default();
-        self.s.nav.push(Page::Files);
+        self.changes = None;
+        self.changed = None;
+    }
+    fn start_reading(&self) -> Option<Job<(Option<Listing>, Option<Changes>)>> {
+        let location = self.s.files.location.clone();
+        Job::start(self.hwnd, self.session, move |permit| {
+            location.follow(permit)
+        })
     }
     fn read_folder(&mut self, restore: Option<(String, usize)>) {
         self.s.nav.select(0);
         if !self.s.files.loading {
             self.s.files.pending();
         }
+        self.unfollow();
         self.cursor = restore;
-        let location = self.s.files.location.clone();
-        self.folder = Job::start(self.hwnd, self.session, move |permit| location.read(permit));
+        self.folder = self.start_reading();
         if self.folder.is_none() {
             self.s.files.finish(None, None);
         }
@@ -1701,8 +1783,7 @@ impl Shell {
         else {
             return;
         };
-        self.folder = None;
-        self.cursor = None;
+        self.unfollow();
         self.s.notice.clear();
         self.s.nav.select(at);
         if !self.s.files.home() {
@@ -1712,7 +1793,7 @@ impl Shell {
     }
 
     fn parent_folder(&mut self) {
-        self.folder = None;
+        self.unfollow();
         if let Some(cursor) = self.s.files.up() {
             if self.s.files.home() {
                 self.s.nav.select(cursor.1);
@@ -1801,13 +1882,7 @@ impl Shell {
         {
             self.s.nav.back();
         }
-        let transfer = self.s.work.transfer.take();
-        let undo = self.s.work.undo.take();
-        self.s.work = Tasks {
-            transfer,
-            undo,
-            ..Tasks::default()
-        };
+        self.s.work.close();
         self.rearm_pad();
     }
     fn prepare(&mut self, request: Request) {
@@ -2277,10 +2352,7 @@ impl Shell {
         if self.s.rehearsal && app.opens_browser() {
             let root = app.file_root();
             self.typing(false);
-            self.files();
-            if root.is_some_and(|r| self.s.files.enter(r)) {
-                self.read_folder(None);
-            }
+            self.files(root);
             return;
         }
         if app.game && !ready {
@@ -2736,7 +2808,7 @@ impl Shell {
                     self.tell("Elige otro nombre válido.");
                 }
             }
-            Page::Apps if i == self.s.favorites.len() + 1 => self.files(),
+            Page::Apps if i == self.s.favorites.len() + 1 => self.files(None),
             Page::Apps | Page::Library => match self.s.app_at(i) {
                 Some(app) => self.run_app(app, false),
                 None => self.library(),
@@ -2794,7 +2866,7 @@ impl Shell {
                 if let Some(link) = HELP[i].link {
                     self.s.nav.tab(link.tab());
                     if link == Page::Files {
-                        self.files()
+                        self.files(None)
                     } else {
                         self.s.nav.push(link);
                     }
@@ -3287,7 +3359,7 @@ impl Shell {
             TAB..SORT if self.editing() => self.edit_hint(),
             TAB..SORT => self.s.nav.tab(id - TAB),
             FIND => self.typing(true),
-            FILES => self.files(),
+            FILES => self.files(None),
             FILE_TAB => self.switch_files(),
             PASTE_HERE => {
                 if let Some(op) = self.s.paste_here() {
@@ -3484,13 +3556,7 @@ impl Shell {
             self.s.nav.page(),
             Page::Files | Page::Help | Page::Actions | Page::Confirm | Page::Name | Page::Preview
         ) {
-            self.s.work = Tasks::default();
-            self.folder = None;
-            self.cursor = None;
-            self.s.file_tabs = Default::default();
-            if !self.s.files.home() {
-                self.s.files = Browser::default();
-            }
+            self.leave_files();
         }
         if !self.searching() {
             self.typing(false);
@@ -3499,6 +3565,9 @@ impl Shell {
         }
         let count = self.s.items();
         self.s.nav.clamp(count);
+        if self.s.nav.page() == Page::Files {
+            self.file_at = self.s.nav.selected();
+        }
         let controls = matches!(self.s.nav.page(), Page::Controls | Page::Tray);
         if controls && !self.light_read {
             self.send_light();
@@ -3727,6 +3796,34 @@ mod tests {
         shell.hide();
         assert!(cancel.load(Ordering::Acquire));
         assert!(shell.copy.is_none() && shell.s.copy.is_none());
+    }
+
+    #[test]
+    fn files_waits_where_it_was_left_with_what_can_be_pasted() {
+        let empty = || Listing {
+            entries: vec![],
+            partial: false,
+        };
+        let mut shell = Shell::new(std::ptr::null_mut(), false);
+        shell.files(None);
+        assert!(shell.s.files.home());
+        let item = shell.s.files.item(0).unwrap();
+        assert!(shell.s.files.enter(1));
+        shell.s.files.finish(Some(empty()), None);
+        shell.s.work.transfer = Some(Operation::Copy(item));
+        shell.s.work.name = "a medias".into();
+        shell.hide();
+        // Opening the panel hides it first, once more.
+        shell.hide();
+        assert!(shell.s.files.home() && shell.s.work.name.is_empty());
+        shell.files(None);
+        assert_eq!(shell.s.files.title(), "Documentos");
+        assert!(shell.s.work.transfer.is_some());
+        // It is not in front yet: the reading would be refused.
+        assert!(shell.s.files.loading && shell.folder.is_none());
+        shell.hide();
+        shell.files(Some(0));
+        assert_eq!(shell.s.files.title(), "Descargas");
     }
 
     #[test]

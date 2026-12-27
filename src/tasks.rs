@@ -421,6 +421,15 @@ pub struct Tasks {
     pub busy: bool,
 }
 impl Tasks {
+    /// Only what can still be pasted or undone stays. Both make sure again
+    /// that it is the same element.
+    pub fn close(&mut self) {
+        *self = Self {
+            transfer: self.transfer.take(),
+            undo: self.undo.take(),
+            ..Self::default()
+        };
+    }
     pub fn transfer_label(&self) -> Option<String> {
         let operation = self.transfer.as_ref()?;
         let what = match operation.steps() {
