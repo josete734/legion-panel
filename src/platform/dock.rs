@@ -401,7 +401,7 @@ impl Dock {
     }
     /// Run only when the panel is hidden and the option is on. A failure to
     /// create the strip must not take away the hotkey or the desktop.
-    pub fn enable(&mut self, shell: &super::Shell, at_home: bool) -> bool {
+    pub fn enable(&mut self, shell: &mut super::Shell, at_home: bool) -> bool {
         self.theme = shell.home_state().prefs.theme;
         self.modules = shell.home_state().prefs.modules;
         self.covers = shell.rehearsing() && !shell.home_state().prefs.taskbar;
@@ -420,6 +420,7 @@ impl Dock {
         }
         self.at_home = at_home;
         self.home = shell.rehearsing();
+        shell.update_front();
         self.set_pins(shell);
         if !self.create() {
             self.pause();
@@ -428,10 +429,23 @@ impl Dock {
         self.timer = unsafe { SetTimer(self.hwnd, TIMER, INTERVAL, None) != 0 };
         if self.timer {
             self.refresh(false);
+            // That was the last thing known. Ask now, for the next tick.
+            self.look(shell);
         } else {
             self.pause();
         }
         self.timer
+    }
+    fn look(&mut self, shell: &mut super::Shell) {
+        let changed = self.pressed.is_none()
+            && self.motion.is_none()
+            && now().saturating_sub(self.last_release) > 240
+            && shell.refresh_pins(self.shown.as_ref().map(|(_, _, strip)| strip))
+            && self.set_pins(shell);
+        // Nobody else watches the copy while the panel is hidden.
+        shell.poll_copy();
+        self.copy = shell.copy_percent();
+        self.refresh(changed);
     }
     fn set_pins(&mut self, shell: &super::Shell) -> bool {
         self.signals = shell.signals();
@@ -847,16 +861,7 @@ impl Dock {
                     }
                     self.next_check = now() + 2000;
                 }
-                let changed = self.pressed.is_none()
-                    && self.motion.is_none()
-                    && now().saturating_sub(self.last_release) > 240
-                    && shell
-                        .refresh_pins(self.shown.as_ref().map(|(_, _, strip)| strip), self.folded)
-                    && self.set_pins(shell);
-                // Nobody else watches the copy while the panel is hidden.
-                shell.poll_copy();
-                self.copy = shell.copy_percent();
-                self.refresh(changed);
+                self.look(shell);
             }
             return Ok(None);
         }

@@ -100,6 +100,9 @@ pub struct Status {
 pub struct Strip {
     pub image: Image,
     pub targets: Vec<(Rect, Shortcut)>,
+    /// The favorites with a place in the open bar, also while Home or the fold
+    /// keep them out of it. Their windows need no shortcut of their own.
+    pub pins: Vec<usize>,
     palette: Palette,
 }
 
@@ -340,6 +343,8 @@ impl Status {
             _ => p.text,
         };
         let show = |slot| modules.visible(slot);
+        let room = show(Modules::FAVORITES) && self.width >= unit * 17;
+        let kept: Vec<_> = pins.iter().take(if room { 3 } else { 0 }).collect();
         let mut buttons = vec![];
         if self.folded {
             buttons.push((
@@ -368,10 +373,8 @@ impl Status {
             if !desktop {
                 buttons.push((Open(Page::Windows), icons::APP_WINDOW, p.text, ""));
                 buttons.push((Open(Page::Apps), icons::LAYOUT_GRID, p.text, ""));
-                if show(Modules::FAVORITES) && self.width >= unit * 17 {
-                    for (slot, _) in pins.iter().take(3) {
-                        buttons.push((Favorite(*slot), icons::STAR, p.text, ""));
-                    }
+                for (slot, _) in &kept {
+                    buttons.push((Favorite(*slot), icons::STAR, p.text, ""));
                 }
             }
             if show(Modules::SEARCH) {
@@ -585,6 +588,7 @@ impl Status {
         Strip {
             image,
             targets,
+            pins: kept.iter().map(|pin| pin.0).collect(),
             palette: p,
         }
     }
@@ -656,6 +660,41 @@ mod tests {
                         assert!(r.right() <= width);
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn favorites_out_of_sight_still_count_as_pinned() {
+        let icon = std::rc::Rc::new(Image::new(8, 8, 0xff55_aa66));
+        let pins = [7, 3, 1, 5].map(|i| (i, icon.clone()));
+        let mut hidden = Modules::default();
+        hidden.toggle(Modules::FAVORITES);
+        for (width, height, modules, expected) in [
+            (2560, 1600, Modules::default(), &[7, 3, 1][..]),
+            (2560, 1600, hidden, &[]),
+            (600, 1440, Modules::default(), &[]),
+        ] {
+            let status = Status {
+                width,
+                height,
+                palette: DARK,
+                clock: Clock::default(),
+                battery: None,
+                signals: Default::default(),
+                folded: false,
+                copy: None,
+            };
+            for (desktop, folded) in [(false, false), (true, false), (false, true), (true, true)] {
+                let status = Status { folded, ..status };
+                let strip = status.render(None, &pins, !desktop, &[], desktop, modules);
+                assert_eq!(strip.pins, expected, "{width} {desktop} {folded}");
+                let drawn = strip.targets.iter().filter_map(|(_, a)| match a {
+                    Shortcut::Favorite(slot) => Some(*slot),
+                    _ => None,
+                });
+                let open = !desktop && !folded;
+                assert!(drawn.eq(expected.iter().copied().filter(|_| open)));
             }
         }
     }

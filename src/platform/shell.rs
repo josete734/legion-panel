@@ -325,7 +325,7 @@ pub(super) struct Shell {
     /// Waits for the one in progress.
     command: Option<Command>,
     light: Option<Job<Option<u8>>>,
-    /// Asked for while another change was in progress.
+    /// Asked for while a reading or another change was in progress.
     dimming: i32,
     /// What is in progress is a change, and not just a reading.
     changing: bool,
@@ -712,11 +712,7 @@ impl Shell {
 
     // Both the standalone bar and the rehearsal can be visible before
     // Windows returns Start's catalog. Defer updates during gestures.
-    pub fn refresh_pins(
-        &mut self,
-        strip: Option<&legion_panel::dock::Strip>,
-        folded: bool,
-    ) -> bool {
+    pub fn refresh_pins(&mut self, strip: Option<&legion_panel::dock::Strip>) -> bool {
         if self.visible {
             return false;
         }
@@ -727,8 +723,7 @@ impl Shell {
             changed = true;
         }
         changed |= self.icons.signals != before;
-        let Some(strip) = strip.filter(|_| !folded) else {
-            self.s.home_open = [false; 4];
+        let Some(strip) = strip else {
             return changed;
         };
         let time = now();
@@ -748,14 +743,9 @@ impl Shell {
             // A narrow or rotated bar may hide the pins. Keep those apps
             // eligible as running shortcuts when no pin can reach them.
             let pinned: Vec<_> = strip
-                .targets
+                .pins
                 .iter()
-                .filter_map(|(_, action)| match *action {
-                    legion_panel::dock::Shortcut::Favorite(id) => {
-                        self.s.catalog.get(id).map(|app| app.exe.clone())
-                    }
-                    _ => None,
-                })
+                .filter_map(|&id| Some(self.s.catalog.get(id)?.exe.clone()))
                 .collect();
             tasks.retain(|w| !self.game_window(w));
             self.s.home_open = legion_panel::home::usage(&self.s, &tasks);
@@ -824,13 +814,16 @@ impl Shell {
 
     pub fn forget_tasks(&mut self) {
         self.s.home_open = [false; 4];
-        self.next_signals = 0;
         self.running.clear();
         self.running_front = 0;
-        self.next_tasks = 0;
         self.icons.forget_windows();
-        // Retiring the worker also drops unfinished icon requests. Reissue
-        // them on the first idle dock tick, even if Start returns no changes.
+        self.ask_again();
+    }
+
+    /// Retiring the worker also drops unfinished icon requests. Reissue them
+    /// on the first idle dock tick, even if Start returns no changes.
+    fn ask_again(&mut self) {
+        (self.next_signals, self.next_tasks) = (0, 0);
         self.news = self.dock_enabled();
     }
 
@@ -1183,7 +1176,12 @@ impl Shell {
             ShowWindow(self.hwnd, SW_HIDE);
         }
         self.view.clear();
-        self.forget_tasks();
+        // The bar comes back with what it knew, and asks for the rest at once.
+        self.icons.retire();
+        if self.s.volume.is_some() {
+            self.icons.signals.sound = self.s.volume;
+        }
+        self.ask_again();
         (self.leaving, self.out) = (false, false);
         self.origin = None;
         self.from_home = false;
@@ -3715,12 +3713,12 @@ mod tests {
         shell.apps = Some(receiver);
         sender.send(Vec::new()).unwrap();
         shell.visible = true;
-        assert!(!shell.refresh_pins(None, false));
+        assert!(!shell.refresh_pins(None));
         assert!(shell.apps.is_some());
         shell.visible = false;
-        assert!(shell.refresh_pins(None, false));
+        assert!(shell.refresh_pins(None));
         assert!(shell.apps.is_none() && shell.s.catalog.is_empty());
-        assert!(!shell.refresh_pins(None, false));
+        assert!(!shell.refresh_pins(None));
     }
 
     #[test]
@@ -3729,9 +3727,31 @@ mod tests {
         shell.s.prefs.dock = true;
         shell.s.favorites.clear();
         shell.forget_tasks();
-        assert!(shell.refresh_pins(None, false));
+        assert!(shell.refresh_pins(None));
         assert_eq!(shell.s.icons.len(), shell.s.catalog.len());
-        assert!(!shell.refresh_pins(None, false));
+        assert!(!shell.refresh_pins(None));
+    }
+
+    #[test]
+    fn closing_the_panel_keeps_what_the_bar_knew_and_a_lock_forgets_it() {
+        let mut shell = Shell::new(std::ptr::null_mut(), false);
+        shell.running.push(Window {
+            hwnd: 1,
+            pid: 7,
+            exe: "Editor.exe".into(),
+            title: String::new(),
+        });
+        shell.s.home_open[2] = true;
+        shell.icons.signals.sound = Some((20, true));
+        shell.s.volume = Some((55, false));
+        shell.next_tasks = u64::MAX;
+        shell.hide();
+        assert_eq!(shell.running.len(), 1);
+        assert!(shell.s.home_open[2] && shell.next_tasks == 0);
+        assert_eq!(shell.signals().sound, Some((55, false)));
+        shell.forget_tasks();
+        assert!(shell.running.is_empty() && !shell.s.home_open[2]);
+        assert_eq!(shell.signals().sound, None);
     }
 
     #[test]

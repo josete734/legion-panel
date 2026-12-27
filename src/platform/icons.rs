@@ -345,17 +345,26 @@ mod os {
             });
         }
 
-        /// Also retires the worker: its queue and late results die with the channels,
-        /// a stuck one is left behind, and no idle COM apartment outlives the panel.
-        pub fn forget_windows(&mut self) {
+        /// The queue and late results of the worker die with its channels, a stuck
+        /// one is left behind, and no idle COM apartment outlives the panel. What
+        /// the bar shows stays, so that it comes back whole.
+        pub fn retire(&mut self) {
             self.poll();
-            self.running = None;
-            self.signals = Default::default();
             self.worker = None;
             self.pending.clear();
-            // A missing shell image may become available on the next open.
-            self.found
-                .retain(|source, found| matches!(source, Source::Item(_)) && found.icon.is_some());
+            self.found.retain(|source, found| match source {
+                Source::Task { .. } => true,
+                // A missing shell image may become available on the next open.
+                Source::Item(_) => found.icon.is_some(),
+                _ => false,
+            });
+        }
+
+        pub fn forget_windows(&mut self) {
+            self.retire();
+            self.running = None;
+            self.signals = Default::default();
+            self.keep_tasks(&[]);
         }
     }
 
