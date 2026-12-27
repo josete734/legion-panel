@@ -139,7 +139,8 @@ fn script(ext: &str) -> bool {
 fn follow(url: bool, target: &str, options: &str) -> Option<String> {
     use crate::launch::{flight_app, is_game_link, local_path};
     let shown = format!("{target} {options}").trim().to_owned();
-    if flight_app(&shown) || !crate::canvas::can_review(&shown) {
+    let clear = crate::canvas::can_review(&shown) && crate::ui::reads_whole(&shown);
+    if flight_app(&shown) || !clear {
         return None;
     }
     let low = target.to_lowercase();
@@ -2268,6 +2269,9 @@ mod tests {
         ] {
             assert_eq!(opens(false, target, options), None, "{target} {options}");
         }
+        // Too much to be read before opening it.
+        let long = "--opcion ".repeat(90);
+        assert_eq!(opens(false, r"C:\a\b.exe", &long), None);
         for (target, allowed) in [
             ("https://example.com/a?b=1", true),
             ("HTTP://example.com", true),

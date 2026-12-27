@@ -6,7 +6,7 @@ use crate::{
     canvas::{
         Canvas,
         Face::{self, Display, Medium, Semi},
-        Image, Shape, fit, legible, measure, mix, tabular, wrap,
+        Image, Shape, excerpt_lines, fit, legible, measure, mix, tabular, wrap,
     },
     desktop::Window,
     icons,
@@ -1021,6 +1021,8 @@ pub(crate) struct Pen<'a> {
     thumbs: Vec<(isize, Rect)>,
 }
 
+/// The width of a card on the console, in units.
+const SHEET: f32 = 8.6;
 const PAD: f32 = 0.24;
 const GUTTER: f32 = 0.14;
 const ROUND: f32 = 0.36;
@@ -2310,7 +2312,7 @@ impl<'a> Pen<'a> {
                 );
             }
             Preview::Text(text) if !text.trim().is_empty() => {
-                let lines = crate::canvas::excerpt_lines(self.u * 0.28, text, width, 10);
+                let lines = excerpt_lines(self.u * 0.28, text, width, 10);
                 for (row, part) in lines.iter().enumerate() {
                     self.text(
                         Medium,
@@ -2612,11 +2614,19 @@ impl<'a> Pen<'a> {
         };
         let y = self.header(s, title, note, &[]);
         let pad = self.px(PAD);
-        let height = if source.is_some() { 3.08 } else { 2.20 };
+        let cx = self.w * 0.5;
+        let width = self.w - 4. * pad;
+        let about = if matches!(request, crate::tasks::Request::Open(_, Some(_))) {
+            excerpt_lines(self.u * 0.26, &detail, width, REACH)
+        } else {
+            confirmation_lines(Medium, self.u * 0.26, &detail, width, 2)
+        };
+        let height = match source {
+            Some(_) => 3.08,
+            None => 2.20 + 0.34 * about.len().saturating_sub(2) as f32,
+        };
         let well = Shape::new(pad, y, self.w - 2. * pad, self.px(height), self.px(ROUND));
         self.plate(well, self.p.inner);
-        let cx = self.w * 0.5;
-        let width = well.w - 2. * pad;
         let lines = confirmation_lines(Semi, self.u * 0.31, &name, width, 3);
         let mut top = y + self.px(0.74) - ((lines.len() as f32 - 1.) * self.px(0.18));
         for line in lines {
@@ -2655,10 +2665,7 @@ impl<'a> Pen<'a> {
             }
             description
         } else {
-            for (i, line) in confirmation_lines(Medium, self.u * 0.26, &detail, width, 2)
-                .into_iter()
-                .enumerate()
-            {
+            for (i, line) in about.iter().enumerate() {
                 self.middle(
                     Medium,
                     0.26,
@@ -2666,7 +2673,7 @@ impl<'a> Pen<'a> {
                     y + self.px(1.50 + 0.34 * i as f32),
                     width,
                     self.p.dim,
-                    &line,
+                    line,
                 );
             }
             format!("{name} · {detail}")
@@ -3993,6 +4000,18 @@ pub(crate) fn sheet(
         thumbs,
         ..Sheet::default()
     }
+}
+
+/// The most lines that say where a shortcut leads.
+const REACH: usize = 6;
+
+/// Nothing of where a shortcut leads can be left out of its confirmation.
+pub(crate) fn reads_whole(target: &str) -> bool {
+    // As in a confirmation, with a line to spare for the rounding.
+    let (size, width) = (26., 100. * (SHEET - 4. * PAD));
+    excerpt_lines(size, target, width, REACH - 1)
+        .last()
+        .is_none_or(|line| !line.ends_with('…'))
 }
 
 /// Keep the final destination and the extension visible even when an
@@ -5545,6 +5564,21 @@ pub(crate) mod tests {
             for (w, h) in SCREENS {
                 check(&frame(&s, w, h), "file actions");
             }
+        }
+        s.nav.back();
+        // What a shortcut opens is read from end to end, or not opened.
+        let words = |n: usize| format!(r"C:\Demo.exe {}", "--opcion=valor ".repeat(n));
+        let most = (1..99).take_while(|&n| reads_whole(&words(n))).last();
+        let (most, item) = (words(most.unwrap()), s.files.item(1).unwrap());
+        assert!(most.len() > 200 && !reads_whole(&words(99)));
+        s.work.request = Some(Request::Open(item, Some(most.trim().into())));
+        s.nav.push(Page::Confirm);
+        for (w, h) in SCREENS {
+            check(&frame(&s, w, h), "a long shortcut");
+        }
+        for (w, h) in [(2560, 1600), (1600, 2560)] {
+            let l = Layout::build(w, h, true);
+            assert!(l.card as f32 >= SHEET * l.unit as f32 - 1., "{w}x{h}");
         }
         s.nav.back();
         // The longest thing a folder can say is not cut.

@@ -690,6 +690,29 @@ mod mac {
             s.nav.push(Page::Actions);
             show("folder-actions", &s);
             s.nav.back();
+            s.work.menu = s.file_actions(Some(2));
+            s.nav.push(Page::Actions);
+            show("file-actions", &s);
+            s.nav.select(s.items() - 1);
+            show("more-actions", &s);
+            s.nav.back();
+            let shortcut = Listing::sample_documents_with_photo("Isla.lnk").entries[2].clone();
+            s.files.finish(
+                Some(Listing {
+                    entries: vec![shortcut],
+                    ..Listing::default()
+                }),
+                None,
+            );
+            s.work.request = Some(Request::Open(
+                s.files.item(0).unwrap(),
+                Some(r"C:\Program Files (x86)\Steam\steam.exe -applaunch 730 -windowed -w 1280 -h 800 +exec consola.cfg".into()),
+            ));
+            s.nav.push(Page::Confirm);
+            show("shortcut", &s);
+            save("shortcut-portrait", &panel_still(&s, (800, 1280)));
+            s.nav.back();
+            s.files.finish(Some(Listing::sample_documents()), None);
             s.work.request = Some(Request::Change(Operation::Trash(s.files.item(0).unwrap())));
             s.nav.push(Page::Confirm);
             show("trash", &s);
