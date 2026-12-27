@@ -7,7 +7,7 @@ use super::{
     win::*,
 };
 use legion_panel::{
-    audio, brightness,
+    area, audio, brightness,
     canvas::legible,
     desktop::{self, Window},
     files::{Browser, Listing, Operation},
@@ -16,6 +16,7 @@ use legion_panel::{
     media::{self, Command, Watch},
     panel::{Deadline, Effect, Guard, MUSIC, PAD_SETTING, Page, is_game_client, move_origin_last},
     tasks::{Command as Task, Menu, Request, Target as Subject, Tasks},
+    tray,
     ui::*,
 };
 use std::{
@@ -122,6 +123,11 @@ pub(super) struct Shell {
     running: Vec<Window>,
     running_front: isize,
     next_tasks: u64,
+    next_signals: u64,
+    details: Option<Job<tray::Details>>,
+    next_details: u64,
+    area: Option<Job<area::Listing>>,
+    icon_action: Option<Job<bool>>,
     verify: Option<Window>,
     input: Input,
     slot: Option<usize>,
@@ -193,6 +199,11 @@ impl Shell {
             running: Vec::new(),
             running_front: 0,
             next_tasks: 0,
+            next_signals: 0,
+            details: None,
+            next_details: 0,
+            area: None,
+            icon_action: None,
             verify: None,
             input: Input::default(),
             slot: None,
@@ -277,6 +288,7 @@ impl Shell {
     pub fn devices_changed(&mut self) {
         self.rearm_pad();
         self.next_update = 0;
+        self.next_details = 0;
     }
 
     /// True if there is something different to show.
@@ -417,18 +429,27 @@ impl Shell {
         strip: Option<&legion_panel::dock::Strip>,
         folded: bool,
     ) -> bool {
-        if self.visible || !self.s.rehearsal {
+        if self.visible {
             return false;
         }
-        let mut changed = self.take_apps();
+        let before = self.icons.signals;
+        let mut changed = self.s.rehearsal && self.take_apps();
         if self.icons.poll() || changed {
             self.dress();
             changed = true;
         }
+        changed |= self.icons.signals != before;
         let Some(strip) = strip.filter(|_| !folded) else {
             return changed;
         };
         let time = now();
+        if time >= self.next_signals {
+            self.icons.ask(&Source::Signals);
+            self.next_signals = time + 3000;
+        }
+        if !self.s.rehearsal {
+            return changed;
+        }
         if time >= self.next_tasks {
             self.icons.ask(&Source::Running);
             self.next_tasks = time + 1500;
@@ -512,10 +533,15 @@ impl Shell {
     }
 
     pub fn forget_tasks(&mut self) {
+        self.next_signals = 0;
         self.running.clear();
         self.running_front = 0;
         self.next_tasks = 0;
         self.icons.forget_windows();
+    }
+
+    pub fn signals(&self) -> tray::Signals {
+        self.icons.signals
     }
 
     fn game_window(&self, w: &Window) -> bool {
@@ -696,6 +722,8 @@ impl Shell {
             self.s.nav.select(0);
             if page == Page::Files {
                 self.files();
+            } else if page == Page::Tray {
+                self.s.nav.push(Page::Tray);
             }
         } else if self.s.windows.is_empty() {
             self.s.nav.tab(1)
@@ -765,6 +793,7 @@ impl Shell {
     /// while messages are attended, and a fifth of a second otherwise. If it was
     /// still on its way nothing tells when it is done, but it takes the same.
     fn cancel_jobs(&mut self) {
+        self.clear_tray();
         (self.light, self.player, self.command) = (None, None, None);
         self.dimming = 0;
         let (began, typing) = (now(), self.s.typing);
@@ -1436,6 +1465,113 @@ impl Shell {
             "Cámbialo con izquierda y derecha."
         });
     }
+    fn clear_tray(&mut self) {
+        self.details = None;
+        self.area = None;
+        self.icon_action = None;
+        self.next_details = 0;
+        self.s.tray = tray::Details::default();
+        self.s.area = area::Listing::Loading;
+    }
+
+    // Enumerate only on an explicit visit or refresh. Never retarget a
+    // displayed row by polling a changing Explorer tree under the finger.
+    fn read_area(&mut self) {
+        if self.icon_action.is_some() || self.area.is_some() || !self.active() {
+            return;
+        }
+        self.s.nav.select(0);
+        self.area = Job::start(self.hwnd, self.session, area::read);
+        self.s.area = if self.area.is_some() {
+            area::Listing::Loading
+        } else {
+            area::Listing::Unavailable
+        };
+    }
+
+    fn choose_icon(&mut self, i: usize) {
+        if self.icon_action.is_some() || self.area.is_some() || !self.may_write() {
+            return;
+        }
+        match &self.s.area {
+            area::Listing::Ready(icons) if icons.is_empty() => self.setting("taskbar"),
+            area::Listing::Ready(icons) => {
+                let Some(entry) = icons.get(i).cloned() else {
+                    return;
+                };
+                self.icon_action = Job::start(self.hwnd, self.session, move |permitted| {
+                    area::invoke(&entry, permitted)
+                });
+                if self.icon_action.is_none() {
+                    self.tell("No se pudo consultar la bandeja de Windows.");
+                }
+            }
+            area::Listing::NoExplorer | area::Listing::Unavailable => self.read_area(),
+            _ => (),
+        }
+    }
+
+    fn update_tray(&mut self, t: u64) -> bool {
+        match self.s.nav.page() {
+            Page::Tray => {
+                if let Some(result) = self.details.as_ref().and_then(|job| job.poll(t)) {
+                    self.details = None;
+                    let sample = result.unwrap_or_default();
+                    let changed = self.s.tray != sample;
+                    self.s.tray = sample;
+                    return changed;
+                }
+                if t >= self.next_details && self.details.is_none() {
+                    self.next_details = t + 5000;
+                    self.details = Job::start(self.hwnd, self.session, tray::details);
+                }
+            }
+            Page::TrayIcons => {
+                if self.area.is_none() && self.s.area == area::Listing::Loading {
+                    self.read_area();
+                }
+                if let Some(result) = self.area.as_ref().and_then(|job| job.poll(t)) {
+                    self.area = None;
+                    self.s.area = result.unwrap_or(area::Listing::Unavailable);
+                    self.s.nav.select(0);
+                    self.rearm_pad();
+                    return true;
+                }
+                if let Some(result) = self.icon_action.as_ref().and_then(|job| job.poll(t)) {
+                    self.icon_action = None;
+                    if result == Some(true) {
+                        self.hide();
+                    } else {
+                        self.tell("El icono cambió o no respondió. Actualiza la lista.");
+                    }
+                    return true;
+                }
+            }
+            _ => (),
+        }
+        false
+    }
+
+    fn tray_control(&mut self, i: usize) {
+        match i {
+            0 => self.setting(if self.s.tray.link == legion_panel::network::Link::WiFi {
+                "network-wifi"
+            } else {
+                "network-status"
+            }),
+            1 => self.setting("bluetooth"),
+            2 => self.setting("battery"),
+            3 => self.setting("sound"),
+            4 => self.sound(None),
+            5 => {
+                self.s.nav.push(Page::TrayIcons);
+                self.read_area();
+            }
+            6 => self.setting("notifications"),
+            _ => (),
+        }
+    }
+
     fn control(&mut self, i: usize) {
         match i {
             2 => self.sound(None),
@@ -1490,7 +1626,7 @@ impl Shell {
         self.s.nav.select(i);
         let prefs = &mut self.s.prefs;
         match (self.s.nav.page(), i) {
-            (Page::Controls, 0) => self.sound(Some(5 * by as i8)),
+            (Page::Controls, 0) | (Page::Tray, 4) => self.sound(Some(5 * by as i8)),
             (Page::Controls, 1) => self.dim(5 * by),
             (Page::Options, 5 | 6) => {
                 let side = if i == 5 {
@@ -1572,6 +1708,8 @@ impl Shell {
                 _ => self.setting("sound"),
             },
             Page::Controls => self.control(i),
+            Page::Tray => self.tray_control(i),
+            Page::TrayIcons => self.choose_icon(i),
             Page::Options => self.option(i),
             Page::Help => {
                 if let Some(link) = HELP[i].link {
@@ -1607,6 +1745,12 @@ impl Shell {
     /// What X and the round button of the header do.
     fn context(&mut self) {
         match self.s.nav.page() {
+            Page::Controls => self.s.nav.push(Page::Tray),
+            Page::Tray => {
+                self.next_details = 0;
+                self.next_update = 0;
+            }
+            Page::TrayIcons => self.read_area(),
             Page::Windows if !self.s.windows.is_empty() => self.window_menu(self.s.nav.selected()),
             Page::Windows => {
                 self.refresh_windows();
@@ -1896,7 +2040,11 @@ impl Shell {
             }
             self.next_check = t + 450;
         }
-        let mut repaint = self.finish_jobs(t);
+        let mut repaint = self.update_tray(t);
+        if !self.visible {
+            return;
+        }
+        repaint |= self.finish_jobs(t);
         if !self.view.moving() && (self.take_apps() | std::mem::take(&mut self.news)) {
             self.dress();
             repaint = true;
@@ -1983,6 +2131,16 @@ impl Shell {
     fn render(&mut self) {
         if !self.visible || self.exit {
             return;
+        }
+        if self.s.nav.page() != Page::TrayIcons {
+            self.area = None;
+            self.icon_action = None;
+            self.s.area = area::Listing::Loading;
+        }
+        if self.s.nav.page() != Page::Tray {
+            self.details = None;
+            self.next_details = 0;
+            self.s.tray = tray::Details::default();
         }
         if !matches!(
             self.s.nav.page(),

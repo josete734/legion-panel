@@ -341,24 +341,35 @@ pub mod windows {
         assert!(!verified(null_mut(), &exe, id));
     }
 
-    pub fn inspect() -> Desktop {
+    /// Keep a tray reference tied to the exact pair validated by recovery.
+    fn checked_desktop() -> Result<(isize, u32), Desktop> {
         if !interactive() {
-            return Desktop::Partial;
+            return Err(Desktop::Partial);
         }
         let (shell, tray) = windows();
         if shell.is_null() && tray.is_null() {
-            Desktop::Absent
+            Err(Desktop::Absent)
         } else if let (Some(id), Some(expected)) = (session(std::process::id()), system_explorer())
             && shell != tray
+            && let Some(pid) = owner(tray)
             && verified(shell, &expected, id)
             && verified(tray, &expected, id)
             && windows() == (shell, tray)
+            && owner(tray) == Some(pid)
             && interactive()
         {
-            Desktop::Ready
+            Ok((tray as isize, pid))
         } else {
-            Desktop::Partial
+            Err(Desktop::Partial)
         }
+    }
+
+    pub fn inspect() -> Desktop {
+        checked_desktop().err().unwrap_or(Desktop::Ready)
+    }
+
+    pub fn explorer_tray() -> Option<(isize, u32)> {
+        checked_desktop().ok()
     }
 
     // Both the supervisor and the independent recovery command can be called

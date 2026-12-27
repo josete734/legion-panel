@@ -968,6 +968,35 @@ mod tests {
     }
 
     #[test]
+    fn incoming_tray_icons_wait_for_their_labels_and_respect_reduced_motion() {
+        let mut s = state(Page::TrayIcons, 0);
+        let loaded = ui::frame(&s, 1280, 800);
+        s.area = crate::area::Listing::Loading;
+        let loading = ui::frame(&s, 1280, 800);
+        assert!(loading.target(ui::CARD).is_none());
+        let button = loaded.target(ui::CARD).unwrap().area;
+        for calm in [false, true] {
+            let mut stage = Stage::new(0., calm);
+            stage.aim(&loading, 0.);
+            stage.aim(&loaded, 1.);
+            if calm {
+                assert_eq!(stage.control_area(button, 1.), button);
+                assert!(!stage.busy(1.));
+            } else {
+                assert_eq!(stage.control_area(button, 1.025), Rect::default());
+            }
+            assert_eq!(stage.control_area(button, 1.6), button);
+            // A fast refresh may finish before the outgoing list has faded.
+            stage.aim(&loading, 2.);
+            stage.aim(&loaded, 2.035);
+            if !calm {
+                assert_eq!(stage.control_area(button, 2.045), Rect::default());
+            }
+            assert_eq!(stage.control_area(button, 2.7), button);
+        }
+    }
+
+    #[test]
     fn pages_move_with_direction_and_rapid_reversal_keeps_the_visible_face() {
         let mut s = state(Page::Help, 4);
         let first = ui::frame(&s, 1280, 800);

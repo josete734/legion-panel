@@ -47,6 +47,7 @@ impl Shortcut {
 pub struct Status {
     pub clock: Clock,
     pub battery: Option<(u8, bool)>,
+    pub signals: crate::tray::Signals,
     pub palette: Palette,
     pub folded: bool,
     pub width: i32,
@@ -223,6 +224,7 @@ impl Status {
             .map(|(n, _)| format!("{n}%"))
             .unwrap_or_default();
         let short = self.width < unit * 13;
+        let indicators = self.width >= unit * 18;
         let folder = if short { "" } else { "Archivos" };
         let power = if short { "" } else { &level };
         let blue = if p.high { p.text } else { p.blue };
@@ -239,7 +241,7 @@ impl Status {
             (Open(Page::Files), icons::FOLDER, gold, folder),
             (Open(Page::Music), icons::AUDIO_LINES, blue, ""),
             (
-                Open(Page::Controls),
+                Open(Page::Tray),
                 if plug && !short {
                     icons::BATTERY_CHARGING
                 } else {
@@ -268,8 +270,9 @@ impl Status {
         }
         // Never move the controls under a finger as the battery or clock changes.
         let width = |action: Shortcut, text: &str| {
-            if action == Open(Page::Controls) && !short {
-                (u * 1.04 + measure(Semi, u * 0.28, "100%")).ceil() as i32
+            if action == Open(Page::Tray) && !short {
+                (u * if indicators { 1.88 } else { 1.04 } + measure(Semi, u * 0.28, "100%")).ceil()
+                    as i32
             } else if text.is_empty() {
                 h
             } else {
@@ -357,7 +360,30 @@ impl Status {
             }
             left -= 1;
             let center = h as f32 / 2.;
-            let cx = x as f32 + center;
+            let mut cx = x as f32 + center;
+            if action == Open(Page::Tray) && indicators {
+                let link = self.signals.link;
+                let sound = self.signals.sound;
+                c.icon(
+                    link.glyph(),
+                    0.34 * u,
+                    cx,
+                    center,
+                    if link.connected() { p.text } else { p.dim },
+                );
+                c.icon(
+                    crate::tray::speaker(sound),
+                    0.34 * u,
+                    cx + 0.42 * u,
+                    center,
+                    if sound.is_some_and(|(_, muted)| muted) && !p.high {
+                        p.red
+                    } else {
+                        p.text
+                    },
+                );
+                cx += 0.84 * u;
+            }
             let scale = if held { 0.33 } else { 0.38 };
             let window = match action {
                 Running(index) => Some(&running[index]),
@@ -444,6 +470,7 @@ mod tests {
                     ..Clock::default()
                 },
                 battery: Some((100, true)),
+                signals: Default::default(),
                 folded: false,
             };
             let full = status.draw_with_running(None, &pins, &windows);
@@ -509,6 +536,37 @@ mod tests {
     }
 
     #[test]
+    fn signal_changes_preserve_the_tray_shortcut_across_screen_sizes() {
+        for (width, height) in crate::layout::SCREENS {
+            let status = Status {
+                width,
+                height,
+                palette: DARK,
+                clock: Clock::default(),
+                battery: Some((45, false)),
+                signals: Default::default(),
+                folded: false,
+            };
+            let connected = Status {
+                signals: crate::tray::Signals {
+                    link: crate::network::Link::WiFi,
+                    sound: Some((54, false)),
+                },
+                ..status
+            };
+            let before = status.draw(None, &[]);
+            let after = connected.draw(None, &[]);
+            assert_eq!(before.targets, after.targets);
+            if width >= unit(width, height) * 18 {
+                assert!(before.image != after.image);
+            }
+            let tray = Shortcut::Open(Page::Tray);
+            let (r, _) = before.targets.iter().find(|(_, a)| *a == tray).unwrap();
+            assert_eq!(after.hit(r.x + r.w / 2, r.y + r.h / 2), Some(tray));
+        }
+    }
+
+    #[test]
     fn focus_and_charging_never_move_window_buttons() {
         let status = Status {
             width: 2560,
@@ -516,6 +574,7 @@ mod tests {
             palette: DARK,
             clock: Clock::default(),
             battery: Some((9, false)),
+            signals: Default::default(),
             folded: false,
         };
         let powered = Status {
@@ -547,6 +606,7 @@ mod tests {
             height: 1200,
             clock: Clock::default(),
             battery: None,
+            signals: Default::default(),
             palette: DARK,
             folded: false,
         };
@@ -586,6 +646,7 @@ mod tests {
             palette,
             folded: false,
             battery: None,
+            signals: Default::default(),
             clock: Clock::default(),
         };
         let running = [false, true].map(|active| Running { icon: None, active });
@@ -637,6 +698,7 @@ mod tests {
                 palette: DARK,
                 folded: false,
                 battery: Some((100, true)),
+                signals: Default::default(),
             };
             let full = status.draw(None, &pins);
             let compact = Status {
@@ -685,6 +747,7 @@ mod tests {
                 palette: DARK,
                 folded: false,
                 battery: Some((100, true)),
+                signals: Default::default(),
             };
             let full = status.draw_with_home(None, &pins, true);
             assert!(
@@ -735,6 +798,7 @@ mod tests {
                         ..Clock::default()
                     },
                     battery: Some((100, true)),
+                    signals: Default::default(),
                     palette: DARK,
                     folded,
                 };
@@ -769,6 +833,7 @@ mod pin_tests {
             height: 1504,
             clock: Clock::default(),
             battery: Some((9, false)),
+            signals: Default::default(),
             folded: false,
             palette: crate::ui::DARK,
         };

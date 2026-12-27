@@ -275,6 +275,8 @@ pub struct State {
     pub now: i64,
     pub battery: Option<(u8, bool)>,
     pub online: bool,
+    pub tray: crate::tray::Details,
+    pub area: crate::area::Listing,
     pub pad: Pad,
     pub prefs: Preferences,
     pub notice: String,
@@ -305,6 +307,12 @@ impl State {
             Page::Music if self.song.is_none() => VOLUME_ROW,
             Page::Music => MUSIC,
             Page::Controls => CONTROLS - usize::from(self.rehearsal),
+            Page::Tray => crate::panel::TRAY,
+            Page::TrayIcons => match &self.area {
+                crate::area::Listing::Ready(entries) => entries.len().max(1),
+                crate::area::Listing::Loading => 0,
+                _ => 1,
+            },
             Page::Options => OPTIONS,
             Page::Help => HELP.len(),
             Page::Game => 2,
@@ -640,10 +648,13 @@ pub fn frame(s: &State, w: i32, h: i32) -> Frame {
     }
     let p = s.colors();
     let mut out = Frame::new(w, h, l.unit, p);
-    let start = if s.nav.page() == Page::Files {
-        s.files.scene_index(s.nav.start())
-    } else {
-        s.nav.start()
+    let start = match s.nav.page() {
+        Page::Files => s.files.scene_index(s.nav.start()),
+        // Loading has no actions. Give results a separate scene so the
+        // incoming buttons stay inert until their labels become readable.
+        Page::TrayIcons if s.area == crate::area::Listing::Loading => 0,
+        Page::TrayIcons => 1 + s.nav.start(),
+        _ => s.nav.start(),
     };
     let scene = (s.nav.page() as usize, start, true);
     out.dock(
@@ -1743,8 +1754,13 @@ impl<'a> Pen<'a> {
         let cy = top + self.px(ROW / 2.);
         let right = self.w - pad - self.px(0.28);
         self.icon(icon, 0.38, pad + self.px(0.48), cy, p.text);
-        let more = self.step(MORE + pos, icons::PLUS, right - self.px(0.31), cy, title);
-        let less = self.step(LESS + pos, icons::MINUS, more - self.px(0.44), cy, title);
+        let control = if matches!(title, "Silenciar" | "Activar") {
+            "Volumen"
+        } else {
+            title
+        };
+        let more = self.step(MORE + pos, icons::PLUS, right - self.px(0.31), cy, control);
+        let less = self.step(LESS + pos, icons::MINUS, more - self.px(0.44), cy, control);
         let value = level.map_or("–".into(), |v| format!("{v} %"));
         let size = 0.25 * self.u;
         let wide = measure(Semi, size, &tabular("100 %"));
@@ -1786,8 +1802,190 @@ impl<'a> Pen<'a> {
         }
     }
 
+    fn tray(&mut self, s: &State) -> f32 {
+        let y = self.header(
+            s,
+            "Bandeja",
+            &clock(&s.clock),
+            &[(EXTRA, icons::REFRESH_CW, "Actualizar la bandeja")],
+        );
+        let (p, t) = (*self.p, &s.tray);
+        let (pad, gap, h) = (self.px(PAD), self.px(0.13), self.px(1.34));
+        let width = self.w - 2. * pad;
+        let side = ((width - gap) / 2.).floor();
+        let power = t.power.label(s.battery);
+        let charged = s.battery.is_some_and(|(_, charging)| charging);
+        let power_color = s
+            .battery
+            .map_or(p.dim, |(level, on)| battery_color(&p, level, on));
+        let output = t
+            .output
+            .as_deref()
+            .filter(|v| legible(v))
+            .unwrap_or("Ver sonido");
+        let cards = [
+            (
+                "Red",
+                t.link.label(),
+                t.link.glyph(),
+                if t.link.connected() { p.blue } else { p.dim },
+            ),
+            (
+                "Bluetooth",
+                t.bluetooth.label(),
+                t.bluetooth.glyph(),
+                if t.bluetooth == crate::tray::Bluetooth::On {
+                    p.blue
+                } else {
+                    p.dim
+                },
+            ),
+            (
+                "Batería",
+                power.as_str(),
+                if charged {
+                    icons::BATTERY_CHARGING
+                } else {
+                    icons::ZAP
+                },
+                power_color,
+            ),
+            ("Salida de audio", output, icons::SPEAKER, p.text),
+        ];
+        for (i, (title, value, glyph, color)) in cards.into_iter().enumerate() {
+            let x = pad + (i % 2) as f32 * (side + gap);
+            let top = y + (i / 2) as f32 * (h + gap);
+            let plate = Shape::new(x, top, side, h, self.px(ROUND));
+            self.plate(plate, p.inner);
+            let cy = top + h * 0.5;
+            let cx = x + self.px(0.54);
+            self.disc(
+                cx,
+                cy,
+                0.73,
+                if p.high {
+                    p.inner
+                } else {
+                    mix(p.inner, color, 32)
+                },
+            );
+            self.icon(glyph, 0.39, cx, cy, if p.high { p.text } else { color });
+            let left = x + self.px(1.06);
+            let room = side - self.px(1.19);
+            self.text(Semi, 0.285, left, cy - self.px(0.18), room, p.text, title);
+            self.text(Medium, 0.235, left, cy + self.px(0.18), room, p.dim, value);
+            self.item(i, plate, format!("{title}, {value}. Abrir ajustes"));
+        }
+        let top = y + 2. * (h + gap);
+        self.plate(
+            Shape::new(pad, top, width, self.px(ROW), self.px(ROUND)),
+            p.inner,
+        );
+        let muted = s.volume.is_some_and(|(_, muted)| muted);
+        self.slider(
+            4,
+            top,
+            speaker(s.volume),
+            if muted { "Activar" } else { "Silenciar" },
+            s.volume.map(|v| v.0),
+            !muted,
+        );
+        let rows = [
+            Row {
+                mark: Lead::Glyph(icons::LAYOUT_GRID, p.blue),
+                title: "Iconos de Windows".into(),
+                tail: Tail::Glyph(icons::CHEVRON_RIGHT, p.dim),
+            },
+            Row {
+                mark: Lead::Glyph(icons::INFO, p.text),
+                title: "Ajustes de notificaciones".into(),
+                tail: Tail::Glyph(icons::ARROW_UP_RIGHT, p.dim),
+            },
+        ];
+        let end = self.list(top + self.px(ROW) + gap, 5, &rows);
+        self.legend(s, end)
+    }
+
+    fn tray_icons(&mut self, s: &State) -> f32 {
+        use crate::area::{Kind, Listing};
+        let y = self.header(
+            s,
+            if s.items() > Page::TrayIcons.per_page() {
+                "Iconos"
+            } else {
+                "Iconos de Windows"
+            },
+            "",
+            &[(EXTRA, icons::REFRESH_CW, "Actualizar iconos")],
+        );
+        let p = *self.p;
+        let rows = match &s.area {
+            Listing::Ready(entries) if !entries.is_empty() => {
+                let rows = entries
+                    .iter()
+                    .skip(s.nav.start())
+                    .take(Page::TrayIcons.per_page())
+                    .map(|entry| {
+                        let glyph = match entry.kind {
+                            Kind::App => icons::APP_WINDOW,
+                            Kind::Overflow => icons::CHEVRON_UP,
+                            Kind::QuickSettings => icons::SLIDERS_HORIZONTAL,
+                            Kind::Notifications => icons::INFO,
+                        };
+                        Row {
+                            mark: Lead::Glyph(glyph, p.blue),
+                            title: entry.label.clone(),
+                            tail: Tail::Glyph(icons::ARROW_UP_RIGHT, p.dim),
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let end = self.list(y, 0, &rows);
+                let end = self.label(end, "Win + B lleva el foco a la bandeja de Windows.");
+                return self.legend(s, end);
+            }
+            Listing::Loading => {
+                let end = self.label(y, "Buscando iconos visibles…");
+                return self.legend(s, end);
+            }
+            Listing::NoExplorer => (
+                "Explorer no está activo",
+                "Puedes seguir usando los controles de la bandeja del panel.",
+                "Volver a comprobar",
+                icons::REFRESH_CW,
+            ),
+            Listing::Unavailable => (
+                "Bandeja no disponible",
+                "Si Explorer está activo, prueba Win + B.",
+                "Volver a comprobar",
+                icons::REFRESH_CW,
+            ),
+            Listing::Ready(_) => (
+                "Sin iconos compatibles",
+                "Pulsa Win + B para ir a la bandeja de Windows.",
+                "Configurar la barra de Windows",
+                icons::PANEL_BOTTOM,
+            ),
+        };
+        let y = self.empty(y, icons::PANEL_BOTTOM, rows.0, rows.1) + self.px(0.16);
+        let end = self.list(
+            y,
+            0,
+            &[Row {
+                mark: Lead::Glyph(rows.3, p.blue),
+                title: rows.2.into(),
+                tail: Tail::Glyph(icons::CHEVRON_RIGHT, p.dim),
+            }],
+        );
+        self.legend(s, end)
+    }
+
     fn controls(&mut self, s: &State) -> f32 {
-        let y = self.header(s, "Ajustes", "", &[]);
+        let y = self.header(
+            s,
+            "Ajustes",
+            "",
+            &[(EXTRA, icons::PANEL_BOTTOM, "Bandeja del sistema")],
+        );
         let (pad, gap) = (self.px(PAD), self.px(0.12));
         let (row, button) = (self.px(ROW), self.px(1.26));
         let inner = self.px(0.18);
@@ -2264,6 +2462,8 @@ fn card(s: &State, p: &Palette, l: &Layout) -> Sheet {
                 None => pen.silence(s),
             },
             Page::Controls => pen.controls(s),
+            Page::Tray => pen.tray(s),
+            Page::TrayIcons => pen.tray_icons(s),
             Page::Help => pen.help(s),
             Page::Library | Page::Edit => pen.library(s),
             Page::Replace => pen.replace(s),
@@ -2381,7 +2581,10 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
         Page::Edit => vec![("A", "Marcar"), b, ("X", "Guardar")],
         Page::Replace => vec![("A", "Sustituir"), b],
         Page::Options => vec![("A", "Cambiar"), b],
-        Page::Controls | Page::Music => vec![("A", "Elegir"), b],
+        Page::Controls => vec![("A", "Elegir"), b, ("X", "Bandeja")],
+        Page::TrayIcons if s.items() == 0 => vec![b],
+        Page::Tray | Page::TrayIcons => vec![("A", "Elegir"), b, ("X", "Actualizar")],
+        Page::Music => vec![("A", "Elegir"), b],
         _ => vec![b],
     };
     let page = s.nav.page();
@@ -2404,13 +2607,7 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
     out
 }
 
-fn speaker(volume: Option<(u8, bool)>) -> char {
-    match volume {
-        None | Some((_, true)) | Some((0, _)) => icons::VOLUME_X,
-        Some((1..=49, _)) => icons::VOLUME_1,
-        _ => icons::VOLUME_2,
-    }
-}
+use crate::tray::speaker;
 
 fn battery_color(p: &Palette, level: u8, charging: bool) -> u32 {
     if charging {
@@ -2892,7 +3089,7 @@ pub(crate) const fn topic(icon: char, title: &'static str, text: &'static str) -
     }
 }
 
-pub const HELP: [Topic; 16] = [
+pub const HELP: [Topic; 17] = [
     topic(
         icons::POWER,
         "Encender o apagar un mando",
@@ -2977,6 +3174,12 @@ pub const HELP: [Topic; 16] = [
         "Favoritos en la barra",
         "Los tres primeros favoritos con icono tienen acceso directo en horizontal.",
     ),
+    Topic {
+        icon: icons::SLIDERS_HORIZONTAL,
+        title: "Bandeja del sistema",
+        text: "Toca la batería de la barra o pulsa X en Ajustes. En la bandeja, X actualiza los datos.",
+        link: Some(Page::Tray),
+    },
 ];
 
 #[cfg(test)]
@@ -2991,7 +3194,9 @@ pub(crate) mod tests {
     };
     use std::{collections::HashMap, sync::Arc};
 
-    const PAGES: [Page; 15] = [
+    const PAGES: [Page; 17] = [
+        Page::Tray,
+        Page::TrayIcons,
         Page::Actions,
         Page::Name,
         Page::Confirm,
@@ -3055,6 +3260,8 @@ pub(crate) mod tests {
         s.editor = FavoriteEditor::begin(&s.favorites);
         s.editor.toggle(7);
         s.game = Some(Game::App(0));
+        s.area = crate::area::demo();
+        s.tray.output = Some("Altavoces de la consola".into());
         match page {
             Page::Actions => {
                 s.work.menu = Some(crate::tasks::Menu::window(
@@ -3123,6 +3330,49 @@ pub(crate) mod tests {
             let ring = focus.shape.grown(OUTSIDE * f.unit as f32).bounds();
             let face = Rect::new(0, 0, home.face.w as i32, home.face.h as i32);
             assert!(inside(ring, face), "{what} {:?}", focus.shape);
+        }
+    }
+
+    #[test]
+    fn tray_and_icon_pages_keep_distinct_touch_targets_with_or_without_a_pad() {
+        use crate::area::Listing;
+        let Listing::Ready(demo) = crate::area::demo() else {
+            panic!("missing tray examples");
+        };
+        let full = Listing::Ready(demo.into_iter().cycle().take(24).collect());
+        for (w, h) in [(1280, 800), (800, 1280)] {
+            for pad in [Pad::Ready, Pad::Missing] {
+                let mut s = state(Page::Tray, 0);
+                s.pad = pad;
+                s.nav.select(4);
+                s.tray.output = Some("Audio".repeat(90));
+                for volume in [Some((62, false)), Some((100, true)), None] {
+                    s.volume = volume;
+                    let f = frame(&s, w, h);
+                    check(&f, "tray");
+                    assert_eq!(f.target(MORE + 4).unwrap().name, "Subir volumen");
+                    assert_eq!(f.target(LESS + 4).unwrap().name, "Bajar volumen");
+                    assert_eq!(f.target(CARD + 5).unwrap().name, "Iconos de Windows");
+                }
+                s.nav.push(Page::TrayIcons);
+                for listing in [
+                    Listing::Loading,
+                    Listing::Unavailable,
+                    Listing::NoExplorer,
+                    Listing::Ready(Vec::new()),
+                    full.clone(),
+                ] {
+                    s.area = listing;
+                    s.nav.select(s.items().saturating_sub(1));
+                    let f = frame(&s, w, h);
+                    check(&f, "tray icons");
+                    assert!(f.target(EXTRA).is_some());
+                    let count = s.items().min(Page::TrayIcons.per_page());
+                    for i in 0..=Page::TrayIcons.per_page() {
+                        assert_eq!(f.target(CARD + i).is_some(), i < count);
+                    }
+                }
+            }
         }
     }
 

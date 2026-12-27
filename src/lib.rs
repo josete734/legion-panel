@@ -1,3 +1,4 @@
+pub mod area;
 #[cfg(any(windows, test))]
 pub mod audio;
 #[cfg(any(windows, test))]
@@ -12,10 +13,12 @@ pub mod input;
 pub mod launch;
 pub mod layout;
 pub mod media;
+pub mod network;
 pub mod panel;
 pub mod practice;
 pub mod rescue;
 pub mod running;
 pub mod stage;
 pub mod tasks;
+pub mod tray;
 pub mod ui;

@@ -46,6 +46,29 @@ fn pack(t: u16) -> [Option<Sample>; 4] {
 }
 
 #[test]
+fn tray_volume_and_paged_icons_preserve_the_way_back_to_settings() {
+    use legion_panel::panel::TRAY;
+    let mut nav = Nav::default();
+    nav.tab(Page::Controls.tab());
+    nav.push(Page::Tray);
+    for action in [Action::Right, Action::Down, Action::Down] {
+        assert_eq!(nav.act(action, TRAY), Effect::Stay);
+    }
+    assert_eq!(nav.act(Action::Left, TRAY), Effect::Adjust(4, -1));
+    nav.act(Action::Down, TRAY);
+    assert_eq!(nav.act(Action::Confirm, TRAY), Effect::Choose(5));
+    nav.push(Page::TrayIcons);
+    assert_eq!(nav.act(Action::Confirm, 0), Effect::Stay);
+    nav.act(Action::NextPage, 7);
+    assert_eq!(nav.act(Action::Confirm, 7), Effect::Choose(6));
+    assert_eq!(nav.act(Action::Confirm, 1), Effect::Stay);
+    assert_eq!(nav.back(), Effect::Stay);
+    assert_eq!((nav.page(), nav.selected()), (Page::Tray, 5));
+    assert_eq!(nav.back(), Effect::Stay);
+    assert_eq!(nav.page(), Page::Controls);
+}
+
+#[test]
 fn y1_release_and_a_return_to_the_previous_window() {
     let mut list = vec![("Edge", 11), ("T3", 20), ("Edge", 12)];
     let mut nav = Nav::default();

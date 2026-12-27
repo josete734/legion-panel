@@ -228,7 +228,11 @@ fn cover(width: u32, height: u32) -> Option<(u32, u32, u32, u32)> {
 
 // Both kinds of operation are IAsyncOperation<T>. Avoid installing a completion
 // handler or waiting forever when an external player's transport service stalls.
-fn wait(limit: Instant, mut status: impl FnMut() -> Option<i32>, cancel: impl FnOnce()) -> bool {
+pub(crate) fn wait(
+    limit: Instant,
+    mut status: impl FnMut() -> Option<i32>,
+    cancel: impl FnOnce(),
+) -> bool {
     const STARTED: i32 = 0;
     const COMPLETED: i32 = 1;
     while Instant::now() < limit {
@@ -251,6 +255,8 @@ fn dispatch<T>(
     (Instant::now() < limit && permitted() && Instant::now() < limit).then(send)
 }
 
+#[cfg(windows)]
+pub(crate) use system::apartment;
 #[cfg(windows)]
 pub use system::{Watch, send};
 
@@ -299,7 +305,7 @@ mod system {
         }};
     }
 
-    struct Apartment;
+    pub(crate) struct Apartment;
 
     impl Drop for Apartment {
         fn drop(&mut self) {
@@ -308,7 +314,7 @@ mod system {
         }
     }
 
-    fn apartment() -> Option<Apartment> {
+    pub(crate) fn apartment() -> Option<Apartment> {
         static KEEP_MTA: Once = Once::new();
         // windows-rs caches activation factories for the whole process; keep the
         // MTA alive so they survive the last RoUninitialize.

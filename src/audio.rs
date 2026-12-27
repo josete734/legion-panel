@@ -1,5 +1,5 @@
-//! Default Windows playback volume. The host initializes COM on the calling
-//! UI thread with COINIT_APARTMENTTHREADED and owns its matching CoUninitialize.
+//! Default Windows playback device. Callers initialize COM on their own
+//! thread and keep the apartment alive until the operation returns.
 //! Each operation opens the current output device and releases it before returning.
 
 trait Endpoint {
@@ -52,27 +52,83 @@ fn apply(
     status(&device)
 }
 
+fn output_label(text: &str) -> Option<String> {
+    let text: String = text
+        .chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
+            )
+        })
+        .filter(|c| !c.is_control() || c.is_whitespace())
+        .collect();
+    let name = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Reject paths and endpoint identifiers before truncating. S/PDIF is a valid label.
+    if name.is_empty()
+        || name.contains(['\\', '{', '}'])
+        || name.starts_with('/')
+        || name.contains(":/")
+        || (name.len() == 36 && name.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+    {
+        return None;
+    }
+    Some(name.chars().take(64).collect())
+}
+
 #[cfg(windows)]
 mod system {
     use super::Endpoint;
     use std::ptr::null;
     use windows::Win32::{
+        Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
         Media::Audio::{
-            Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator, eMultimedia,
-            eRender,
+            DEVICE_STATE_ACTIVE, Endpoints::IAudioEndpointVolume, IMMDevice, IMMDeviceEnumerator,
+            MMDeviceEnumerator, eMultimedia, eRender,
         },
-        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+        System::{
+            Com::{
+                CLSCTX_INPROC_SERVER, CoCreateInstance, STGM_READ,
+                StructuredStorage::PropVariantToString,
+            },
+            Variant::VT_LPWSTR,
+        },
     };
 
-    pub(super) fn output() -> Option<IAudioEndpointVolume> {
-        // SAFETY: the calling UI thread owns the COM apartment. All returned
+    fn default_device() -> Option<IMMDevice> {
+        // SAFETY: the calling thread owns the COM apartment. All returned
         // interfaces are owned windows-rs values local to this operation.
         unsafe {
             let devices: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER).ok()?;
-            let device = devices.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
-            device.Activate(CLSCTX_INPROC_SERVER, None).ok()
+            devices.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()
         }
+    }
+
+    pub(super) fn output() -> Option<IAudioEndpointVolume> {
+        // SAFETY: the device stays on the calling COM apartment.
+        unsafe { default_device()?.Activate(CLSCTX_INPROC_SERVER, None).ok() }
+    }
+
+    /// Friendly name of the active multimedia output, if available.
+    pub fn output_name() -> Option<String> {
+        let device = default_device()?;
+        let mut buffer = [0u16; 256];
+        // SAFETY: the device, read-only store and owned PROPVARIANT stay on
+        // the calling apartment. The conversion receives the full buffer length.
+        unsafe {
+            if device.GetState().ok()? != DEVICE_STATE_ACTIVE {
+                return None;
+            }
+            let store = device.OpenPropertyStore(STGM_READ).ok()?;
+            let value = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
+            if value.vt() != VT_LPWSTR {
+                return None;
+            }
+            PropVariantToString(&value, &mut buffer).ok()?;
+        }
+        let end = buffer.iter().position(|&unit| unit == 0)?;
+        super::output_label(&String::from_utf16(&buffer[..end]).ok()?)
     }
 
     impl Endpoint for IAudioEndpointVolume {
@@ -99,6 +155,9 @@ mod system {
 }
 
 #[cfg(windows)]
+pub use system::output_name;
+
+#[cfg(windows)]
 pub fn read() -> Option<(u8, bool)> {
     apply(system::output(), Command::Read, || true)
 }
@@ -118,6 +177,30 @@ pub fn toggle(permitted: impl FnOnce() -> bool) -> Option<(u8, bool)> {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn output_name_is_a_bounded_single_line() {
+        assert_eq!(
+            output_label("  \u{202e}Salida\t S/PDIF\n (音声)\u{2069} ").as_deref(),
+            Some("Salida S/PDIF (音声)")
+        );
+        assert_eq!(output_label(&"🎧".repeat(90)), Some("🎧".repeat(64)));
+    }
+
+    #[test]
+    fn output_name_rejects_empty_labels_paths_and_device_ids() {
+        for value in [
+            " \t\u{200b}\0",
+            r"C:\Audio\driver.dll",
+            r"SWD\MMDEVAPI\speakers",
+            "C:/Audio/driver.dll",
+            "{0.0.0.00000000}.{a45c254e-df1c-4efd-8020-67d146a850e0}",
+            "a45c254e-df1c-4efd-8020-67d146a850e0",
+            &format!("{}\\hidden", "a".repeat(64)),
+        ] {
+            assert_eq!(output_label(value), None);
+        }
+    }
 
     #[test]
     #[cfg(windows)]

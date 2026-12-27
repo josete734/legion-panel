@@ -1,4 +1,4 @@
-LEGION PANEL 0.7.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
+LEGION PANEL 0.8.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
 
 ANTES DE EMPEZAR
 
@@ -92,7 +92,9 @@ normal empieza apagada si no la habías activado.
   El espacio se libera al desactivar la barra o salir. La preferencia
   flotante de la 0.4.0 se conserva.
 
-• Toca Ventanas, Favoritos, Archivos, Música, Ajustes o el reloj.
+• Toca Ventanas, Favoritos, Archivos, Música, la batería o el reloj.
+  La batería abre la bandeja. Si hay espacio verás también red y sonido.
+  Con la barra estrecha usa el botón de los reguladores, junto al reloj.
 • En horizontal, si hay espacio, aparecen los iconos que Windows entregue
   de los tres primeros favoritos. Tócalos para cambiar de ventana o abrir
   la aplicación. Si hay varias ventanas, elige una. Los juegos siguen
@@ -106,6 +108,32 @@ normal empieza apagada si no la habías activado.
   Para quitarla desactiva la opción o usa «Salir del panel».
 • Se aparta al detectar pantalla completa, una presentación o el teclado
   táctil. Puede tardar medio segundo. Antes de jugar, sal del panel.
+
+BANDEJA DEL SISTEMA
+
+En Ajustes pulsa X o F2, o toca el botón de la esquina superior derecha.
+Si entras desde la barra, B o la flecha te llevan a Ajustes.
+
+• Las cuatro tarjetas muestran la red local, Bluetooth, batería y salida
+  de audio. Toca una para abrir su configuración en Windows. El estado
+  de la red indica el enlace local. Puede que no haya acceso a Internet.
+  La autonomía es una estimación de Windows cuando funciona con batería.
+• En la fila del volumen, izquierda y derecha ajustan el nivel. A silencia
+  o reactiva el sonido. También puedes tocar la fila o sus botones − y +.
+  «Ajustes de notificaciones» abre la configuración de los avisos.
+• «Iconos de Windows» busca botones visibles compatibles de Explorer.
+  A o un toque solicita su acción principal. LT y RT pasan de página.
+  X o F2 actualizan la vista. Si el botón cambia, actualiza y vuelve
+  a elegirlo. Si una aplicación tarda en responder, comprueba primero
+  si se ha abierto. El panel no vuelve a pulsar por ti.
+• «Iconos ocultos», si aparece, abre el desplegable propio de Windows.
+  Para otros iconos y menús usa la bandeja de Windows con Win + B.
+  Sin Explorer se mantienen los controles del panel. Los iconos de
+  aplicaciones que dependen de la bandeja de Windows dejan de estar ahí.
+• En modo normal busca «Legion Panel» en la bandeja de Windows o en su
+  desplegable. Un clic abre la bandeja del panel. Con el botón derecho
+  puedes abrir el panel, ir a la bandeja o salir. No se añade este acceso
+  durante el ensayo de escritorio ni en Práctica.
 
 ARCHIVOS
 
@@ -251,7 +279,7 @@ retira la carpeta extraída. Los favoritos y las preferencias están en
 %LOCALAPPDATA%\LegionPanel.
 
 Compilado desde macOS para el procesador de la Legion Go (x86-64-v3).
-La 0.7.0 está pendiente de prueba interactiva en la Legion, incluidos
+La 0.8.0 está pendiente de prueba interactiva en la Legion, incluidos
 mandos, tacto y recuperación del escritorio.
 Guía del modelo 8APU1 de Lenovo
 https://download.lenovo.com/pccbbs/pubs/legion_go_8apu1/user_guide/es/index.html

@@ -150,6 +150,16 @@ mod mac {
             volume: Some((62, false)),
             brightness: Some(70),
             battery: Some((87, false)),
+            tray: legion_panel::tray::Details {
+                link: legion_panel::network::Link::WiFi,
+                bluetooth: legion_panel::tray::Bluetooth::On,
+                output: Some("Altavoces".into()),
+                power: legion_panel::tray::Power {
+                    plugged: Some(false),
+                    remaining: Some(11100),
+                },
+            },
+            area: legion_panel::area::demo(),
             online: true,
             pad: Pad::Ready,
             clock: Clock {
@@ -201,6 +211,10 @@ mod mac {
             height,
             clock: s.clock,
             battery: s.battery,
+            signals: legion_panel::tray::Signals {
+                link: legion_panel::network::Link::WiFi,
+                sound: s.volume,
+            },
             palette: ui::DARK,
             folded: false,
         };
@@ -347,6 +361,22 @@ mod mac {
                 tick += 1;
             }
         };
+        s.nav.tab(3);
+        s.nav.push(Page::Tray);
+        hold(&s, 94, None);
+        s.nav.select(4);
+        hold(&s, 34, Some(ui::MORE + 4));
+        s.volume = Some((67, false));
+        hold(&s, 30, None);
+        s.nav.select(5);
+        hold(&s, 32, Some(ui::CARD + 5));
+        s.nav.push(Page::TrayIcons);
+        hold(&s, 62, None);
+        s.nav.select(1);
+        hold(&s, 40, Some(ui::HEADER_BACK));
+        s.nav.back();
+        hold(&s, 40, None);
+        s.nav.reopen();
         hold(&s, 70, None);
         s.nav.select(1);
         hold(&s, 32, Some(ui::MORE + 1));
@@ -657,6 +687,10 @@ mod mac {
                     let strip = legion_panel::dock::Status {
                         clock: s.clock,
                         battery: s.battery,
+                        signals: legion_panel::tray::Signals {
+                            link: legion_panel::network::Link::WiFi,
+                            sound: s.volume,
+                        },
                         palette: ui::DARK,
                         folded,
                         width: WIDE.0,

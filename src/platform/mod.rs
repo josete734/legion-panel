@@ -2,6 +2,7 @@ mod dock;
 mod home;
 mod icons;
 mod keyboard;
+mod notification;
 mod practice;
 mod shell;
 mod view;
@@ -76,6 +77,9 @@ fn invalidate(hwnd: HWND) {
 // Do not mutate Shell from the synchronous window procedure. Windows can
 // re-enter it during focus, DWM, COM or control changes.
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
+    if notification::broadcast(hwnd, msg) {
+        return 0;
+    }
     unsafe {
         match msg {
             WM_PAINT => {
@@ -173,8 +177,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isiz
 }
 
 fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
+    use notification::Event;
     let mut dock = dock::Dock::default();
     let mut shell = Shell::new(hwnd, hotkey);
+    // The guest desktop has its own strip. Never register the client
+    // with an alternate shell or in the isolated practice mode.
+    let mut icon = guardian.is_none().then(|| notification::Icon::new(hwnd));
+    if let Some(icon) = &mut icon {
+        icon.sync(available_session());
+    }
     let mut home = if guardian.is_some() {
         let Some(mut home) = home::Home::create() else {
             return false;
@@ -207,6 +218,23 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
         let was_visible = shell.visible();
         let mut resize = false;
         match next(&mut msg, shell.view.moving()) {
+            Some(true) if let Some(event) = icon.as_ref().and_then(|i| i.event(&msg)) => {
+                match event {
+                    Event::Restart => {
+                        if let Some(icon) = &mut icon {
+                            icon.restart();
+                        }
+                    }
+                    Event::Open | Event::Tray if available_session() && !shell.active() => {
+                        dock.before_capture();
+                        shell.open_at(
+                            (event == Event::Tray).then_some(legion_panel::panel::Page::Tray),
+                        );
+                    }
+                    Event::Exit => shell.exit = true,
+                    _ => (),
+                }
+            }
             Some(true) if msg.hwnd == hwnd && msg.message == RECONNECT => {
                 AWAY.set(!legion_panel::rescue::windows::interactive());
                 resize = true;
@@ -270,7 +298,10 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
             check = now() + 1000;
         }
         let current = (available_session() && !shell.exit, shell.pad_enabled());
-        if previous.0 && !current.0 && home.is_some() {
+        if let Some(icon) = &mut icon {
+            icon.sync(current.0);
+        }
+        if previous.0 && !current.0 {
             shell.forget_tasks();
         }
         if std::mem::take(&mut shell.return_home)
@@ -283,8 +314,8 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
             && (current != previous || was_visible != shell.visible() || resize)
         {
             home.sync(current.0, current.1);
-            previous = current;
         }
+        previous = current;
         if shell.visible()
             && shell.dock_enabled()
             && shell.dock_reserved()

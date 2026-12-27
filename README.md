@@ -1,6 +1,14 @@
 # Legion Panel
 
-Panel portátil en español para la Lenovo Legion Go original (8APU1) con Windows 11 x64. La [guía de uso](LEEME.txt) explica los controles y la retirada. La 0.7.0 se ha preparado en el Mac. La última versión probada en la Legion es la 0.6.1, por SSH con la consola bloqueada. Falta la validación interactiva.
+Panel portátil en español para la Lenovo Legion Go original (8APU1) con Windows 11 x64. La [guía de uso](LEEME.txt) explica los controles y la retirada. La 0.8.0 se ha preparado en el Mac. La última versión probada en la Legion es la 0.6.1, por SSH con la consola bloqueada. Falta la validación interactiva.
+
+## Novedades de la 0.8.0
+
+- **Bandeja del sistema**. Toca la batería de la barra o pulsa X o F2 en Ajustes. Las cuatro tarjetas muestran el tipo de enlace local, el estado de Bluetooth, la batería con la autonomía que facilite Windows y la salida de audio. Abren la [página de configuración](https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-settings) correspondiente. El volumen y el silencio se controlan directamente desde el panel. B vuelve a Ajustes.
+- **Indicadores de la barra**. Cuando hay espacio se ven la red y el volumen. Los cambios de estado conservan las zonas de toque. La [lectura de red](src/network.rs) omite los adaptadores virtuales, da prioridad a Ethernet y después a Wi-Fi y no contacta con Internet. Si Windows no facilita el estado de un dispositivo se ofrece ir a sus ajustes.
+- **Acceso desde Windows**. En modo normal el panel registra [su propio icono](src/platform/notification.rs) con [Shell_NotifyIconW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw). Permite abrir la bandeja y ofrece un menú para abrir el panel o salir. Puede estar en el desplegable. Al recibir `TaskbarCreated` vuelve a registrarse con hasta tres reintentos si Explorer tarda en responder. Práctica y el ensayo de escritorio omiten este registro.
+- **Iconos de Windows**. Al abrir la lista o actualizarla, un [hilo de UI Automation](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-threading) busca en la barra principal hasta 24 botones visibles que admitan la acción principal. Se muestran de seis en seis, con un símbolo por tipo y un nombre breve. Se omiten entradas ambiguas. Al elegir una, [se vuelven a verificar](src/area.rs) Explorer, la identidad y el texto del botón. Se descartan cambios y se evitan reintentos sobre aplicaciones. La lista se libera al salir de la vista.
+- **[Prueba de bandeja](LABORATORIO.md)**. En la VM, `Laboratorio.exe bandeja` mide qué controles ofrece Explorer sin activarlos. El informe local opcional solo incluye recuentos por tipo junto a los estados del escritorio.
 
 ## Novedades de la 0.7.0
 
@@ -28,6 +36,12 @@ Panel portátil en español para la Lenovo Legion Go original (8APU1) con Window
 ## Qué sigue dependiendo de Explorer
 
 La consola usa Windows 11 Pro, compilación 26300. Explorer conserva el escritorio de la cuenta, Inicio, su barra, la bandeja y la integración del sistema. Win, Alt+Tab y Win+E conservan su comportamiento. El panel delega en Windows las asociaciones y la localización de archivos. Usa Explorer para borrar, combinar carpetas, escribir fuera de las seis carpetas conocidas o acceder a ubicaciones de red. El panel no aloja los [iconos del área de notificación](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar). No hay un reemplazo completo de la shell en esta versión.
+
+### Acceso a los iconos de otras aplicaciones
+
+Las lecturas de dispositivos y el control del volumen usan API de Windows independientes de la barra de Explorer. El acceso a iconos de otras aplicaciones depende de los controles que Explorer expone en cada versión. [Microsoft describe las limitaciones de enumeración](https://devblogs.microsoft.com/oldnewthing/20250929-00/?p=111637). La lista no reconstruye los iconos ocultos, sus menús ni su historial. Si está disponible, «Iconos ocultos» solicita abrir el desplegable de Windows.
+
+El panel no crea una ventana `Shell_TrayWnd` propia. El [rescate](src/rescue.rs) utiliza esa clase para comprobar la barra de Explorer. Si encontrara una imitación sin el escritorio original, detectaría un estado parcial que impide la recuperación automática. La prueba de arranque sin Explorer y la de compatibilidad de sus botones se evalúan por separado.
 
 ### Ensayo y recuperación
 
@@ -140,6 +154,11 @@ La lógica portátil y todo el dibujo admiten `cargo test --locked --all-targets
 
 Las tipografías [Inter](https://rsms.me/inter/) y los iconos de [Lucide](https://lucide.dev) y [Phosphor](https://phosphoricons.com) van dentro de los ejecutables, reducidos a los caracteres que se usan. Sus licencias están en `assets`.
 
+## Verificación de la 0.8.0
+
+- En macOS pasaron 218 ejecuciones con `--include-ignored`, incluidas 6 del laboratorio y 15 de integración. Las pruebas cubren cambios de identidad de botones, acciones canceladas, estados de hardware ausentes, navegación, ajuste del volumen y zonas de toque al girar la pantalla. Se comprobó que los botones nuevos esperan a que la etiqueta sea legible durante la animación, incluso al actualizar dos veces seguidas, y aparecen al instante con movimiento reducido.
+- Clippy estricto pasó en macOS y para Windows x64. Las pruebas nativas de Windows se compilaron sin ejecutarse. Quedan pendientes su ejecución, la comprobación de la bandeja en la compilación real de Windows y la recuperación en el invitado de Hyper-V.
+
 ## Verificación de la 0.7.0
 
 - En macOS pasaron 201 ejecuciones con `--include-ignored`, incluidas 5 del laboratorio. El vídeo de demostración se generó con datos ficticios a 1920 × 1200 y 60 fps. Es un dibujo del programa y no mide la latencia en la consola.
@@ -158,6 +177,9 @@ Las tipografías [Inter](https://rsms.me/inter/) y los iconos de [Lucide](https:
 
 | Recorrido | Resultado que se debe comprobar |
 |---|---|
+| Bandeja del panel | Comprobar volumen, silencio, cambio de salida de audio, carga, batería y red con y sin base. Girar entre lecturas. Comprobar la vuelta desde cada tarjeta con mando, tacto y teclado. |
+| Iconos de Windows | En el escritorio habitual, comparar los botones visibles y el desplegable con la lista. Probar una acción inocua y después cerrar su aplicación antes de confirmar. Comprobar el rechazo de la selección antigua. |
+| Icono de Legion Panel | Probar el clic, Win + B, teclado y menú contextual. Confirmar que desaparece al salir. Solo en el invitado, comprobar que reaparece una única vez tras reiniciar Explorer. |
 | Barra con varias aplicaciones | Abrir dos ventanas de una aplicación y una cuarta ventana de otra. Verificar selección, giro, cierre durante un toque, plegado y reanudación tras bloquear. |
 | Copia de carpetas en Windows | Probar árboles vacíos y anidados, una tarjeta de prueba, conflicto, falta de espacio e interrupción. Verificar que se conserva el original, sin sobrescribir ni publicar una carpeta parcial. |
 | Diagnóstico antes y después del ensayo | Confirmar código 0 en ambas comprobaciones y verificar Inicio, Explorador y barra manualmente. Registrar también el comportamiento al bloquear y reconectar |

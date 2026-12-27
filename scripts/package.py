@@ -62,7 +62,7 @@ def executable(exe: Path, version: str) -> bytes:
     imports = {line.split()[-1] for line in output("llvm-objdump", "-p", str(exe)).splitlines()
                if line.strip()}
     live_apis = {"ShellExecuteW", "SHOpenFolderAndSelectItems", "UpdateLayeredWindow",
-                 "SHAppBarMessage", "CopyFileExW"}
+                 "SHAppBarMessage", "CopyFileExW", "Shell_NotifyIconW", "GetIfTable2", "FreeMibTable"}
     input_apis = {"XInputGetState"}
     rescue_apis = {"RegisterHotKey", "GetShellWindow"}
     if "WTSQuerySessionInformationW" not in imports or "WTSFreeMemory" not in imports:
@@ -73,7 +73,7 @@ def executable(exe: Path, version: str) -> bytes:
         forbidden = {"SendInput", "ExitWindowsEx", "PostMessageW", "ShowWindowAsync",
                      "RegSetValueExW", "RegDeleteValueW", "RegCreateKeyExW", "CreateProcessW"}
         probes = {"RegGetValueW", "IsWindowVisible", "QueryFullProcessImageNameW",
-                  "MonitorFromWindow", "DwmGetWindowAttribute", "SendMessageTimeoutW"}
+                  "MonitorFromWindow", "DwmGetWindowAttribute", "SendMessageTimeoutW", "SafeArrayGetElement"}
         if forbidden & imports or not probes <= imports:
             raise SystemExit("Unexpected capabilities in the lab probe")
     required = {"practicar.exe": input_apis, "escritorio.exe": rescue_apis,

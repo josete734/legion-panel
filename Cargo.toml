@@ -1,6 +1,6 @@
 [package]
 name = "legion-panel"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 publish = false
 default-run = "legion-panel"
@@ -40,12 +40,14 @@ windows-sys = { version = "=0.61.2", features = [
   "Win32_System_Environment", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Registry",
   "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_UI_Controls",
   "Win32_UI_Accessibility", "Win32_System_SystemServices", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_XboxController",
-  "Win32_UI_Input_Touch", "Win32_Storage_FileSystem", "Win32_NetworkManagement_IpHelper"
+  "Win32_UI_Input_Touch", "Win32_Storage_FileSystem", "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis"
 ] }
 windows = { version = "=0.62.2", features = [
   "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com",
+  "Win32_Devices_FunctionDiscovery", "Win32_UI_Accessibility",
   "Win32_System_Com_StructuredStorage","Win32_Foundation","Win32_System_Variant",
   "Win32_System_Rpc","Win32_System_Wmi","Win32_System_Ole","Win32_System_WinRT", "Media_Control", "Foundation",
   "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage", "Win32_Graphics_Gdi",
-  "Storage_Streams", "Graphics_Imaging", "UI_ViewManagement_Core"
+  "Storage_Streams", "Graphics_Imaging", "UI_ViewManagement_Core", "Devices_Radios"
 ] }

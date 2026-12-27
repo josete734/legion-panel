@@ -248,6 +248,7 @@ pub(super) struct Dock {
     bitmap: Option<Bitmap>,
     labels: Vec<(Shortcut, String)>,
     running: Vec<Running>,
+    signals: legion_panel::tray::Signals,
     motion: Option<Motion>,
     folded: bool,
     home: bool,
@@ -324,6 +325,7 @@ impl Dock {
             self.timer = false;
             self.pins.clear();
             self.running.clear();
+            self.signals = Default::default();
             self.labels.clear();
         }
         self.hide();
@@ -368,6 +370,7 @@ impl Dock {
         self.timer
     }
     fn set_pins(&mut self, shell: &super::Shell) -> bool {
+        self.signals = shell.signals();
         let next = shell.pins();
         let mut labels: Vec<_> = next
             .iter()
@@ -433,6 +436,7 @@ impl Dock {
         let status = Status {
             clock: clock(),
             battery: battery(),
+            signals: self.signals,
             palette: system_palette().unwrap_or(legion_panel::ui::DARK),
             folded: self.folded,
             width: slot.w,
@@ -931,6 +935,7 @@ mod tests {
             palette: legion_panel::ui::DARK,
             folded: false,
             battery: Some((94, true)),
+            signals: Default::default(),
             clock: Default::default(),
         };
         let work = Rect::new(0, 0, 2560, 1504);

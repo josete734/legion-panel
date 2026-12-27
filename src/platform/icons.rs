@@ -169,6 +169,7 @@ mod os {
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub enum Source {
         Running,
+        Signals,
         Task {
             hwnd: isize,
             pid: u32,
@@ -188,6 +189,7 @@ mod os {
 
     enum Reply {
         Running(Vec<Window>),
+        Signals(legion_panel::tray::Signals),
         New(Source, Option<String>, Option<Image>),
         /// Same result as an item already sent, so the pixels are shared.
         Same(Source, String),
@@ -197,6 +199,7 @@ mod os {
     type Known = HashMap<String, (Option<String>, bool)>;
 
     pub struct Icons {
+        pub signals: legion_panel::tray::Signals,
         running: Option<Vec<Window>>,
         hwnd: isize,
         message: u32,
@@ -209,6 +212,7 @@ mod os {
         pub fn new(hwnd: HWND, message: u32) -> Self {
             Self {
                 running: None,
+                signals: Default::default(),
                 hwnd: hwnd as isize,
                 message,
                 worker: None,
@@ -239,7 +243,10 @@ mod os {
                 .iter()
                 .filter_map(|(source, f)| match source {
                     Source::Item(key) => Some((key.clone(), (f.name.clone(), f.icon.is_some()))),
-                    Source::Window { .. } | Source::Running | Source::Task { .. } => None,
+                    Source::Window { .. }
+                    | Source::Running
+                    | Source::Signals
+                    | Source::Task { .. } => None,
                 })
                 .collect();
             let (hwnd, message) = (self.hwnd, self.message);
@@ -280,6 +287,11 @@ mod os {
                     break;
                 };
                 let (source, found) = match reply {
+                    Reply::Signals(signals) => {
+                        self.pending.remove(&Source::Signals);
+                        self.signals = signals;
+                        continue;
+                    }
                     Reply::Running(tasks) => {
                         self.pending.remove(&Source::Running);
                         self.running = Some(tasks);
@@ -329,6 +341,7 @@ mod os {
         pub fn forget_windows(&mut self) {
             self.poll();
             self.running = None;
+            self.signals = Default::default();
             self.worker = None;
             self.pending.clear();
             self.found
@@ -349,6 +362,17 @@ mod os {
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             let sent = match &source {
+                Source::Signals => {
+                    let signals = if legion_panel::rescue::windows::permitted() {
+                        legion_panel::tray::Signals {
+                            link: legion_panel::network::read(),
+                            sound: legion_panel::audio::read(),
+                        }
+                    } else {
+                        Default::default()
+                    };
+                    send(Reply::Signals(signals))
+                }
                 Source::Running => send(Reply::Running(desktop::running())),
                 &Source::Task { hwnd, pid } => {
                     // No titles, app paths or shell extensions for the live bar.

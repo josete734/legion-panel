@@ -1,6 +1,9 @@
 //! Observations for the disposable Hyper-V guest. No launch, input, logon
 //! changes, recovery, or automatic decision about switching the host shell.
-use legion_panel::rescue::Desktop;
+use legion_panel::{
+    area::{Kind, Listing},
+    rescue::Desktop,
+};
 use std::{
     fs::OpenOptions,
     io::{self, Write},
@@ -15,6 +18,7 @@ enum Phase {
     Panel,
     Return,
     Reverted,
+    Tray,
 }
 
 impl Phase {
@@ -24,13 +28,14 @@ impl Phase {
             "panel" => Self::Panel,
             "vuelta" => Self::Return,
             "reversion" => Self::Reverted,
+            "bandeja" => Self::Tray,
             _ => return None,
         })
     }
 
     fn accepts(self, s: Sample) -> bool {
         let expected = match self {
-            Self::Base | Self::Reverted => Policy::Default,
+            Self::Base | Self::Reverted | Self::Tray => Policy::Default,
             Self::Panel | Self::Return => Policy::Package,
         };
         s.policy == expected
@@ -114,8 +119,60 @@ fn policy(user: Result<Option<String>, ()>, expected: &str) -> Policy {
     }
 }
 
-fn evaluate(phase: Phase, samples: [Sample; 2]) -> bool {
-    samples[0] == samples[1] && phase.accepts(samples[0])
+struct Observation {
+    desktop: Sample,
+    icons: Option<Listing>,
+}
+
+impl Observation {
+    fn read(phase: Phase) -> Result<Self, u8> {
+        let desktop = platform::sample()?;
+        // A separate measurement. The recovery probes never depend on UIA.
+        let icons = if phase == Phase::Tray && phase.accepts(desktop) {
+            Some(platform::icons()?)
+        } else {
+            None
+        };
+        Ok(Self { desktop, icons })
+    }
+
+    fn agrees(&self, phase: Phase, other: &Self) -> bool {
+        self.desktop == other.desktop
+            && phase.accepts(self.desktop)
+            && (phase != Phase::Tray
+                || (self.icons == other.icons
+                    && matches!(&self.icons, Some(Listing::Ready(rows)) if !rows.is_empty())))
+    }
+
+    // Keep UIA labels, runtime IDs and per-session stamps out of the report.
+    fn summary(&self) -> String {
+        let mut line = self.desktop.summary();
+        match &self.icons {
+            Some(Listing::Ready(rows)) => {
+                let count = |kind| rows.iter().filter(|row| row.kind == kind).count();
+                line.push_str(&format!(" | Botones de apps {} · Desplegable {} · Ajustes rápidos {} · Notificaciones {}",
+                    count(Kind::App), count(Kind::Overflow), count(Kind::QuickSettings), count(Kind::Notifications)));
+            }
+            Some(_) => line.push_str(" | Botones sin verificar"),
+            None => (),
+        }
+        line
+    }
+}
+
+#[cfg(test)]
+fn evaluate(phase: Phase, [a, b]: [Sample; 2]) -> bool {
+    Observation {
+        desktop: a,
+        icons: None,
+    }
+    .agrees(
+        phase,
+        &Observation {
+            desktop: b,
+            icons: None,
+        },
+    )
 }
 
 fn save(path: &Path, report: &str) -> io::Result<()> {
@@ -133,10 +190,10 @@ fn run() -> Result<u8, u8> {
         Some(arg) if arg == "--guardar" && args.next().is_none() => true,
         _ => return Err(64),
     };
-    let first = platform::sample()?;
+    let first = Observation::read(phase)?;
     std::thread::sleep(Duration::from_secs(1));
-    let second = platform::sample()?;
-    let ok = evaluate(phase, [first, second]);
+    let second = Observation::read(phase)?;
+    let ok = first.agrees(phase, &second);
     let result = if ok {
         "Coincide"
     } else {
@@ -172,7 +229,7 @@ fn main() -> ExitCode {
                 "{}",
                 match code {
                     10 => "Se necesita una sesión desbloqueada, sin elevación y sin Cometa.",
-                    64 => "Uso de Laboratorio.exe  base|panel|vuelta|reversion [--guardar]",
+                    64 => "Uso de Laboratorio.exe  base|panel|vuelta|reversion|bandeja [--guardar]",
                     74 => "No se pudo completar el registro. Descarta cualquier informe parcial.",
                     _ => "Se necesita el invitado de prueba de Hyper-V con Windows 11 Pro x64.",
                 }
@@ -184,6 +241,9 @@ fn main() -> ExitCode {
 
 #[cfg(not(windows))]
 mod platform {
+    pub fn icons() -> Result<super::Listing, u8> {
+        Err(11)
+    }
     pub fn sample() -> Result<super::Sample, u8> {
         Err(11)
     }
@@ -341,6 +401,20 @@ mod platform {
         }
     }
 
+    pub fn icons() -> Result<Listing, u8> {
+        let start = std::time::Instant::now();
+        let limit = Duration::from_secs(4);
+        let listing = legion_panel::area::read(&|| start.elapsed() < limit && rescue::permitted());
+        if !rescue::permitted() {
+            return Err(10);
+        }
+        Ok(if start.elapsed() < limit {
+            listing
+        } else {
+            Listing::Unavailable
+        })
+    }
+
     pub fn sample() -> Result<Sample, u8> {
         if !rescue::permitted() {
             return Err(10);
@@ -382,6 +456,7 @@ mod tests {
             for phase in [Phase::Base, Phase::Reverted, Phase::Panel, Phase::Return] {
                 let expected = match phase {
                     Phase::Base | Phase::Reverted => s == BASE,
+                    Phase::Tray => false,
                     Phase::Panel => s == LIVE,
                     Phase::Return => s == back,
                 };
@@ -391,6 +466,38 @@ mod tests {
         assert_eq!(Phase::parse("reversion"), Some(Phase::Reverted));
         assert_eq!(Phase::parse("vuelta"), Some(Phase::Return));
         assert_eq!(Phase::parse("--recuperar"), None);
+    }
+
+    #[test]
+    fn tray_requires_stable_nonempty_buttons_and_never_logs_names() {
+        let phase = Phase::parse("bandeja").unwrap();
+        let reading = |icons| Observation {
+            desktop: BASE,
+            icons: Some(icons),
+        };
+        let a = reading(legion_panel::area::demo());
+        let mut b = reading(legion_panel::area::demo());
+        assert!(a.agrees(phase, &b));
+        let Some(Listing::Ready(rows)) = &mut b.icons else {
+            panic!()
+        };
+        for row in rows.iter() {
+            assert!(!a.summary().contains(&row.label) || row.kind != Kind::App);
+        }
+        rows[1].label = "Private".into();
+        assert_eq!(a.summary(), b.summary());
+        assert!(!a.agrees(phase, &b));
+        assert!(!b.summary().contains("Private"));
+        for icons in [
+            Listing::Ready(vec![]),
+            Listing::Unavailable,
+            Listing::Loading,
+            Listing::NoExplorer,
+        ] {
+            let failed = reading(icons);
+            assert!(!failed.agrees(phase, &failed));
+        }
+        assert!(!evaluate(phase, [BASE, BASE]));
     }
 
     #[test]
