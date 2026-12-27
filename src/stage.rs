@@ -154,10 +154,11 @@ impl Piece {
         let t = now - self.changed;
         let weight = self.before.as_ref().map_or(0, |f| f.weight);
         let old = weight as f64 * (1. - smooth(t / LEAVE));
-        // A card that is still opening would cut the words at both sides.
+        // A card that is still opening would cut the words at both sides. A
+        // closed pill only gets wider, and what it says is already being read.
         let (body, _, still) = self.body.state(now);
         let open = f64::from(body[2]) / self.face.image.w as f64;
-        let room = if still {
+        let room = if still || self.layer() == 0 {
             1.
         } else {
             smooth((open - 0.8) / 0.2)
@@ -1007,6 +1008,19 @@ mod tests {
         // And still they are there at once.
         assert!(card.fade(0.2).1 > 230, "{:?}", card.fade(0.2));
         assert_eq!(card.fade(0.4).1, 256);
+    }
+
+    #[test]
+    fn a_closed_pill_is_readable_while_it_gets_wider() {
+        let mut stage = Stage::new(0., false);
+        stage.aim(&ui::frame(&state(Page::Controls, 0), 1280, 800), 0.);
+        stage.aim(&ui::frame(&state(Page::Controls, 4), 1280, 800), 1.);
+        let pill = stage.pieces.iter().find(|p| p.key == Key::Tab(0)).unwrap();
+        let open = pill.body.state(1.).0[2] / pill.face.image.w as f32;
+        assert!(open < 0.8, "{open}");
+        for ms in 0..400 {
+            assert_eq!(pill.fade(1. + f64::from(ms) / 1000.).1, 256, "{ms}");
+        }
     }
 
     #[test]
