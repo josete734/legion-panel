@@ -18,6 +18,8 @@ use crate::{
 };
 use std::{rc::Rc, time::Duration};
 
+#[path = "files_ui.rs"]
+mod files_ui;
 #[path = "keyboard_ui.rs"]
 pub mod keyboard_ui;
 
@@ -36,6 +38,12 @@ pub const FIND: usize = 18;
 pub const FILES: usize = 19;
 /// The three ranges below add the position of the item on the screen.
 pub const CARD: usize = 20;
+// Files has at most six active items. These targets are private to that page.
+pub const FILE_PLACE: usize = CARD + 7;
+pub const FILE_SPLIT: usize = FILE_PLACE + 7;
+pub const FILE_EXIT: usize = FILE_SPLIT + 1;
+pub const FILE_OTHER: usize = FILE_EXIT + 1;
+const _: () = assert!(FILE_OTHER < DEEPER);
 // Reserved above the largest page of cards, below the stepper controls.
 pub const DEEPER: usize = 37;
 pub const PASTE_HERE: usize = 38;
@@ -77,8 +85,19 @@ pub struct Clock {
     pub month: u16,
 }
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Density {
+    #[default]
+    Auto,
+    Thumbs,
+    Six,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preferences {
+    pub folder_hints: bool,
+    pub compact_files: bool,
+    pub density: Density,
     pub theme: crate::home::Theme,
     pub solid: bool,
     pub previews: bool,
@@ -94,6 +113,9 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            folder_hints: false,
+            compact_files: false,
+            density: Density::Auto,
             theme: crate::home::Theme::Auto,
             solid: false,
             previews: true,
@@ -265,6 +287,7 @@ pub struct State {
     pub nav: Nav,
     pub files: crate::files::Browser,
     pub file_tabs: crate::files::Tabs,
+    pub folder_hint: Option<(usize, String)>,
     pub work: Tasks,
     /// Outside `work`: leaving a page or the panel does not end it.
     pub copy: Option<crate::tasks::Copying>,
@@ -315,6 +338,25 @@ pub struct State {
 }
 
 impl State {
+    pub fn file_window(&self) -> bool {
+        self.nav.page() == Page::Files
+            && !self.typing
+            && self.board.is_none()
+            && !self.prefs.compact_files
+    }
+
+    /// Update the page stride before asking for icons or handling touches.
+    /// A hot-plug keeps the same absolute selection.
+    pub fn sync_file_layout(&mut self) {
+        let thumbs = match self.prefs.density {
+            Density::Auto => self.touch(),
+            Density::Thumbs => true,
+            Density::Six => false,
+        };
+        self.nav
+            .set_thumb_files(self.file_window() && !self.files.home() && thumbs);
+    }
+
     /// Only a completed pair of samples gets a fresh stamp. A failed
     /// request must never make the preceding result look current.
     pub fn finish_reading(&mut self, report: crate::shell_policy::Report, at: Clock) {
@@ -442,6 +484,13 @@ impl State {
         }
         if self.copy.is_some() {
             menu.entries.insert(0, Task::CopyStatus);
+        }
+        if self.file_window() && !self.files.selecting() {
+            menu.entries.push(if self.file_tabs.split {
+                Task::OnePane
+            } else {
+                Task::TwoPanes
+            });
         }
         if self.file_tabs.has_other() && !self.files.selecting() {
             menu.entries.push(Task::CloseTab);
@@ -1023,6 +1072,9 @@ pub fn frame(s: &State, w: i32, h: i32) -> Frame {
         _ => s.notice.clone(),
     };
     let mut l = Layout::build(w, h, touch);
+    if s.file_window() {
+        l.file_window(touch);
+    }
     if let Some(board) = &s.board {
         return keyboard_ui::panel(s, board, &l, &notice);
     }
@@ -1035,7 +1087,12 @@ pub fn frame(s: &State, w: i32, h: i32) -> Frame {
     let start = match s.nav.page() {
         Page::Library if s.nav.grid() => 1 + s.nav.start() * 2,
         Page::Library => s.nav.start() * 2,
-        Page::Files => s.file_tabs.scene(&s.files, s.nav.start()),
+        Page::Files => {
+            s.file_tabs.scene(&s.files, s.nav.start()) * 8
+                + 4 * usize::from(s.file_window())
+                + 2 * usize::from(s.file_tabs.split)
+                + usize::from(s.nav.per_page() == 5)
+        }
         Page::Confirm if s.work.reviewing() => 1,
         Page::Preview => s.preview_index().unwrap_or_default(),
         // Loading has no actions. Give results a separate scene so the
@@ -1209,6 +1266,9 @@ impl<'a> Pen<'a> {
         note: &str,
         extras: &[(usize, char, &str)],
     ) -> f32 {
+        if s.file_window() && self.w >= 11.7 * self.u {
+            return self.workspace_header(s, title, note, extras);
+        }
         let cy = self.px(0.64);
         let mut x = self.px(0.44);
         if s.nav.nested() && s.nav.page() != Page::Help {
@@ -1925,6 +1985,9 @@ impl<'a> Pen<'a> {
             }
             y
         };
+        if s.file_window() {
+            return self.workspace_body(s);
+        }
         let y = if s.typing { y } else { self.folder_tabs(s) };
         let start = s.nav.start();
         let items =
@@ -1991,46 +2054,7 @@ impl<'a> Pen<'a> {
             );
             top + button.h
         } else if files.list.entries.is_empty() {
-            let (title, note) = if files.is_drive_list() && files.loading {
-                ("Buscando unidades", "Puedes volver en cualquier momento.")
-            } else if files.is_drive_list() {
-                (
-                    "Sin unidades disponibles",
-                    "Conecta una unidad local y pulsa Actualizar.",
-                )
-            } else if files.loading && files.is_search() {
-                (
-                    "Buscando en las subcarpetas",
-                    "Puedes volver en cualquier momento.",
-                )
-            } else if files.loading {
-                ("Leyendo la carpeta", "Puedes volver en cualquier momento.")
-            } else if files.failed {
-                (
-                    "Carpeta no disponible",
-                    "Pulsa Actualizar o vuelve y elige otra carpeta.",
-                )
-            } else if files.is_search() && files.list.partial {
-                (
-                    "Sin coincidencias",
-                    "Han quedado carpetas sin mirar. Prueba en una más concreta.",
-                )
-            } else if files.is_search() {
-                (
-                    "Sin coincidencias",
-                    "Tampoco hay nada con ese texto en las subcarpetas.",
-                )
-            } else if files.list.partial {
-                (
-                    "Lista incompleta",
-                    "Hay elementos que no se han podido leer.",
-                )
-            } else {
-                (
-                    "Nada que mostrar",
-                    "Aquí solo se muestran archivos y carpetas locales.",
-                )
-            };
+            let (title, note) = files_ui::folder_status(files);
             let icon = if files.is_search() {
                 icons::SEARCH
             } else {
@@ -6725,6 +6749,85 @@ pub(crate) mod tests {
             assert!(
                 matches!(s.work.named_operation(),Some(Operation::CreateText(s)) if s == expected)
             );
+        }
+    }
+
+    #[test]
+    fn file_window_does_not_jump_when_empty_loading_or_changing_density() {
+        use crate::files::Listing;
+        let mut s = state(Page::Files, 0);
+        let bounds = |s: &mut State| {
+            s.sync_file_layout();
+            let f = frame(s, 2560, 1600);
+            check(&f, "native file window");
+            let r = f.islands[0].shape.bounds();
+            assert_eq!(r, Rect::new(200, 97, 2160, 1320));
+            f.target(HEADER_BACK).unwrap().area
+        };
+        s.pad = Pad::Ready;
+        let back = bounds(&mut s);
+        assert!(s.files.enter(1));
+        assert_eq!(back, bounds(&mut s));
+        for n in [0, 1, 6] {
+            let mut list = Listing::sample_documents();
+            list.entries.truncate(n);
+            s.files.finish(Some(list), None);
+            assert_eq!(back, bounds(&mut s));
+        }
+        s.nav.select(5);
+        s.pad = Pad::Missing;
+        assert_eq!(back, bounds(&mut s));
+        assert_eq!((s.nav.selected(), s.nav.start()), (5, 5));
+        s.nav.select(0);
+        let f = frame(&s, 2560, 1600);
+        for pos in 0..5 {
+            let main = f.target(CARD + pos).unwrap().area;
+            let dots = f.target(MORE + pos).unwrap().area;
+            assert_eq!((main.h, dots.w, dots.h), (135, 135, 135));
+            assert_eq!(dots.x - main.right(), 27);
+            if pos > 0 {
+                assert_eq!(main.y - f.target(CARD + pos - 1).unwrap().area.bottom(), 27);
+            }
+        }
+        s.nav.select(5);
+        s.prefs.density = Density::Six;
+        assert_eq!(back, bounds(&mut s));
+        assert_eq!((s.nav.selected(), s.nav.start()), (5, 0));
+        s.prefs.compact_files = true;
+        assert!(frame(&s, 2560, 1600).islands[0].shape.w < 1300.);
+    }
+
+    #[test]
+    fn both_sides_of_the_file_window_have_distinct_commands_at_every_density() {
+        use crate::files::{Listing, Operation};
+        let mut s = state(Page::Files, 0);
+        assert!(s.files.enter(1));
+        s.files.finish(Some(Listing::sample_documents()), None);
+        s.work.transfer = Some(Operation::Copy(s.files.item(2).unwrap()));
+        s.file_tabs.split = true;
+        assert_eq!(s.file_tabs.switch(&mut s.files, 2), Some(0));
+        assert!(s.files.enter(0));
+        s.files.finish(Some(Listing::sample_documents()), None);
+        for (w, h) in SCREENS {
+            for pad in [Pad::Ready, Pad::Missing] {
+                for density in [Density::Auto, Density::Thumbs, Density::Six] {
+                    s.pad = pad;
+                    s.prefs.density = density;
+                    s.sync_file_layout();
+                    s.nav.select(3);
+                    let f = frame(&s, w, h);
+                    check(&f, &format!("dual {w} {h} {pad:?} {density:?}"));
+                    assert!(f.target(FILE_TAB).unwrap().name.contains("Documentos"));
+                    assert!(f.target(PASTE_HERE).unwrap().name.contains("Descargas"));
+                    if w > h {
+                        assert!(f.target(FILE_SPLIT).is_some());
+                        let passive = f.target(FILE_OTHER).unwrap();
+                        assert!(passive.area.right() <= f.target(CARD).unwrap().area.x);
+                    } else {
+                        assert!(f.target(FILE_OTHER).is_none());
+                    }
+                }
+            }
         }
     }
 

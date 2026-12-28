@@ -1724,7 +1724,6 @@ fn incomplete(dest: &Path, what: &str) -> CopyResult<PathBuf> {
     Ok(dest.join(format!("{what}{INCOMPLETE_NAME}{:x}", nonce.as_nanos())))
 }
 const INCOMPLETE_NAME: &str = " incompleta - ";
-#[cfg(windows)]
 pub(super) fn is_incomplete(name: &std::ffi::OsStr) -> bool {
     name.to_string_lossy().contains(INCOMPLETE_NAME)
 }

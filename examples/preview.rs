@@ -15,6 +15,9 @@ fn main() {
         std::process::exit(2);
     };
     std::fs::create_dir_all(&to).unwrap();
+    if from == std::path::Path::new("--workspace") {
+        return mac::workspace(&to);
+    }
     if from == std::path::Path::new("--gallery") {
         return mac::gallery(&to, args.next().as_deref());
     }
@@ -544,6 +547,47 @@ mod mac {
             width: 3840,
             height: 2400,
         }
+    }
+
+    /// Full native frames with only synthetic entries and no desktop capture.
+    pub fn workspace(to: &Path) {
+        use legion_panel::files::{Listing, Operation};
+        let show = |s: &mut State, name: &str, size| {
+            s.sync_file_layout();
+            still_png(&to.join(format!("{name}.png")), &panel_still(s, size));
+        };
+        let mut s = demo_state(None);
+        s.nav.tab(1);
+        s.nav.push(Page::Files);
+        s.pad = Pad::Ready;
+        let wide = (1280, 800);
+        show(&mut s, "places", wide);
+        s.files.enter(1);
+        s.files.finish(Some(Listing::sample_documents()), None);
+        s.nav.select(3);
+        show(&mut s, "large", wide);
+        s.pad = Pad::Missing;
+        show(&mut s, "thumbs", wide);
+        show(&mut s, "portrait", (800, 1280));
+        s.work.transfer = Some(Operation::Copy(s.files.item(2).unwrap()));
+        s.file_tabs.split = true;
+        s.file_tabs.switch(&mut s.files, 2).unwrap();
+        s.files.enter(0);
+        let mut list = Listing::sample_documents_with_photo("Dunas.png");
+        list.entries.truncate(3);
+        s.files.finish(Some(list), None);
+        s.nav.select(1);
+        s.pad = Pad::Ready;
+        show(&mut s, "split", wide);
+        s.files.finish(Some(Listing::default()), None);
+        s.nav.select(0);
+        show(&mut s, "split-empty", wide);
+        let op = s.work.transfer.take().unwrap();
+        s.work
+            .prepare(legion_panel::tasks::Request::Change(op), &s.files.trail());
+        s.nav.push(Page::Confirm);
+        s.work.begin_review();
+        show(&mut s, "review", wide);
     }
 
     pub fn gallery(to: &Path, from: Option<&Path>) {

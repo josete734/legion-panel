@@ -41,6 +41,8 @@ pub enum Command {
     CancelTransfer,
     CopyStatus,
     CloseTab,
+    OnePane,
+    TwoPanes,
     /// To the dialog of Windows, that turns it off or restarts it.
     Power,
     /// Ends the desktop. What was behind it goes on.
@@ -87,6 +89,8 @@ impl Command {
             CancelTransfer => ("Cancelar transferencia", icons::X),
             CopyStatus => ("Ver progreso", icons::LAYERS),
             CloseTab => ("Cerrar pestaña", icons::X),
+            OnePane => ("Una lista grande", icons::APP_WINDOW),
+            TwoPanes => ("Dos paneles en horizontal", icons::LAYERS),
             Power => ("Apagar o reiniciar…", icons::POWER),
             Leave => ("Salir del escritorio", icons::LOG_OUT),
         }

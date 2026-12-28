@@ -82,6 +82,28 @@ impl Layout {
         }
     }
 
+    /// A fixed-height file window sits above the other four pills, independent
+    /// of row count. The status lane and both thumb rails remain outside.
+    pub fn file_window(&mut self, touch: bool) {
+        let edge = self.margin + if touch { self.unit + self.gap } else { 0 };
+        let preferred = if self.h > self.w {
+            self.unit * 115 / 10
+        } else {
+            self.unit * 16
+        };
+        self.card = preferred.min(self.w - 2 * edge);
+        self.upright = true;
+        let lane = (self.unit * 7 + 9) / 10;
+        let height = (self.unit * 978 + 50) / 100;
+        self.gap = (2 * self.gap)
+            .min(self.h - self.margin - self.pill - lane - height)
+            .max(1);
+        self.tall = height.min(self.h - self.margin - self.pill - self.gap - lane);
+        if self.h > self.w {
+            self.top = Some((self.h - self.pill - self.tall) / 2);
+        }
+    }
+
     /// Width left for the four closed pills.
     pub fn room(&self, touch: bool) -> i32 {
         let all = self.w - 2 * self.margin;
@@ -120,7 +142,8 @@ impl Layout {
     pub fn sides(&self, raise_left: i32, raise_right: i32) -> [Rect; 2] {
         let h = self.unit * 24 / 10;
         let lowest = self.h - self.margin - self.pill - self.gap - h;
-        let middle = self.h * if self.top.is_some() { 25 } else { 55 } / 100;
+        let writing = self.top.is_some_and(|top| top <= 2 * self.unit);
+        let middle = self.h * if writing { 25 } else { 55 } / 100;
         [
             (self.margin, raise_left),
             (self.w - self.margin - self.unit, raise_right),

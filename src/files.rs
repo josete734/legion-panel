@@ -129,7 +129,7 @@ impl Entry {
     /// Every word of a normalized text, in any order.
     fn matches(&self, text: &str) -> bool {
         let name = crate::launch::normalize(&self.label());
-        text.split_whitespace().all(|word| name.contains(word))
+        matches_normalized(&name, text)
     }
     /// Only a fixed type token ever reaches the icon worker. No filename,
     /// location, shortcut, thumbnail or arbitrary extension goes to the shell.
@@ -375,10 +375,54 @@ impl Sort {
 /// same one.
 type Marks = HashMap<OsString, Entry>;
 
-/// Only keep navigation data in the background. Discarding the listing
-/// avoids retaining two large folders and prevents acting on stale rows.
+/// A bounded, display-only hint for the other pane. No Entry, Item or path
+/// can be obtained from it. Switching sides always starts a fresh read.
+#[derive(Debug)]
+pub struct Glance {
+    pub trail: String,
+    pub filtered: bool,
+    pub rows: Vec<GlanceRow>,
+}
+
+#[derive(Debug)]
+pub struct GlanceRow {
+    pub title: String,
+    pub glyph: char,
+    pub detail: String,
+    pub selected: bool,
+    pub marked: bool,
+}
+
+impl Glance {
+    fn capture(current: &Browser, index: usize) -> Self {
+        let start = index
+            .saturating_sub(2)
+            .min(current.count().saturating_sub(6));
+        let rows = (start..current.count().min(start + 6))
+            .filter_map(|i| {
+                let e = current.at(i)?;
+                Some(GlanceRow {
+                    title: e.label(),
+                    glyph: e.glyph,
+                    detail: current.detail(e),
+                    selected: i == index,
+                    marked: current.is_marked(e),
+                })
+            })
+            .collect();
+        Self {
+            trail: current.trail(),
+            filtered: !current.query.is_empty(),
+            rows,
+        }
+    }
+}
+
+/// Discard the full listing on departure. Keep only the navigation data
+/// and the small, non-actionable preview.
 #[derive(Debug)]
 struct Bookmark {
+    glance: Glance,
     location: Location,
     sort: Sort,
     focus: Focus,
@@ -401,6 +445,7 @@ impl Bookmark {
             None => left.focus(index),
         };
         Self {
+            glance: Glance::capture(&left, index),
             location: left.location,
             sort: left.sort,
             focus,
@@ -423,6 +468,7 @@ impl Bookmark {
 
 #[derive(Default, Debug)]
 pub struct Tabs {
+    pub split: bool,
     other: Option<Bookmark>,
     second: bool,
     /// The tab on show, while Files is not open.
@@ -430,6 +476,10 @@ pub struct Tabs {
 }
 
 impl Tabs {
+    pub fn glance(&self) -> Option<&Glance> {
+        self.other.as_ref().map(|b| &b.glance)
+    }
+
     /// Give each slot a distinct range of scenes even when depth, page,
     /// sort and title match. Reversing the change also reverses the motion.
     pub fn scene(&self, active: &Browser, start: usize) -> usize {
@@ -488,6 +538,10 @@ impl Tabs {
     }
 }
 
+fn matches_normalized(name: &str, text: &str) -> bool {
+    text.split_whitespace().all(|word| name.contains(word))
+}
+
 #[derive(Debug)]
 pub struct Browser {
     pub location: Location,
@@ -496,6 +550,8 @@ pub struct Browser {
     pub failed: bool,
     pub query: String,
     results: Vec<usize>,
+    /// Lazy and local to this exact order, never stored in a bookmark.
+    normalized: Vec<String>,
     sort: Sort,
     restore: Option<Focus>,
     /// Set while several items are being chosen.
@@ -517,6 +573,7 @@ impl Default for Browser {
             failed: false,
             query: String::new(),
             results: vec![],
+            normalized: vec![],
             sort: Sort::Name,
             restore: None,
             marks: None,
@@ -613,6 +670,33 @@ impl Browser {
 
     pub fn home(&self) -> bool {
         self.location.stack.is_empty()
+    }
+
+    /// The fixed shortcut that owns this location. Never resolve a label
+    /// supplied by the UI or turn one into a filesystem path.
+    pub fn root_index(&self) -> Option<usize> {
+        let (entry, i) = self.location.stack.first()?;
+        Some(if matches!(entry.source, Source::Drives) {
+            ROOTS.len()
+        } else {
+            *i
+        })
+    }
+
+    pub fn jump(&mut self, place: usize) -> bool {
+        if self.loading || self.selecting() || place > ROOTS.len() {
+            return false;
+        }
+        let mut next = Self::default();
+        let changed = if place == ROOTS.len() {
+            next.drives()
+        } else {
+            next.enter(place)
+        };
+        if changed {
+            *self = next;
+        }
+        changed
     }
     /// Only this explicit action schedules discovery, via the usual read job.
     pub fn drives(&mut self) -> bool {
@@ -793,6 +877,7 @@ impl Browser {
             Sort::Size => Sort::Name,
         };
         self.sort.apply(&mut self.list.entries);
+        self.normalized.clear();
         self.rebuild_results();
         let Some(current) = current else { return 0 };
         (0..self.count())
@@ -832,11 +917,47 @@ impl Browser {
             return;
         }
         let query = crate::launch::normalize(&self.query);
-        for (i, e) in self.list.entries.iter().enumerate() {
-            if e.matches(&query) {
+        if self.normalized.len() != self.list.entries.len() {
+            self.normalized = self
+                .list
+                .entries
+                .iter()
+                .map(|e| crate::launch::normalize(&e.label()))
+                .collect();
+        }
+        let words: Vec<_> = query.split_whitespace().collect();
+        for (i, name) in self.normalized.iter().enumerate() {
+            if words.iter().all(|word| name.contains(word)) {
                 self.results.push(i)
             }
         }
+    }
+
+    /// Only for an opt-in hint under a settled cursor. Never probe a drive
+    /// list, a recursive search, a partial transfer or an editable selection.
+    pub fn hint_candidate(&self, at: usize) -> Option<Location> {
+        if self.home()
+            || self.loading
+            || self.failed
+            || self.location.on_drives()
+            || self.is_search()
+            || self.selecting()
+            || !self.query.is_empty()
+            || self.location.stack.len() >= DEPTH
+            || self
+                .location
+                .stack
+                .iter()
+                .any(|(e, _)| !matches!(e.source, Source::Ordinary) || !hint_name(e))
+        {
+            return None;
+        }
+        let entry = self
+            .at(at)
+            .filter(|e| hint_name(e) && e.created.is_some())?;
+        let mut next = self.location.clone();
+        next.stack.push((entry.clone(), at));
+        Some(next)
     }
 
     pub fn enter(&mut self, i: usize) -> bool {
@@ -862,6 +983,7 @@ impl Browser {
         self.results.clear();
         self.query.clear();
         self.list = Listing::default();
+        self.normalized = Vec::new();
         self.restore = None;
         self.loading = true;
         self.failed = false;
@@ -904,6 +1026,7 @@ impl Browser {
         self.failed = listing.is_none();
         let returning = std::mem::take(&mut self.loading) && self.restore.is_some();
         self.list = listing.unwrap_or_default();
+        self.normalized = Vec::new();
         let marked = self.mark_count();
         self.keep_marks();
         // Nothing is left here of what was being chosen.
@@ -968,6 +1091,24 @@ fn found(n: usize) -> String {
         1 => "1 resultado".into(),
         n => format!("{} resultados", thousands(n)),
     }
+}
+
+fn hint_name(e: &Entry) -> bool {
+    let name = e.label().to_lowercase();
+    e.directory
+        && Browser::markable(e)
+        && !ops::is_incomplete(&e.name)
+        && ![
+            "icloud",
+            "onedrive",
+            "dropbox",
+            "google drive",
+            "nextcloud",
+            "cometa",
+            "ally-neo",
+        ]
+        .iter()
+        .any(|part| name.contains(part))
 }
 
 fn ordinary(m: &fs::Metadata) -> bool {
@@ -1468,6 +1609,84 @@ impl Location {
         // Discard a partial or stale scan if the card changed mid-read.
         self.mounted(media::probe)?;
         permitted().then_some(listing)
+    }
+
+    /// No file contents, no recursion. Reject redirected or cloud-backed
+    /// ancestors *before* opening a directory, even for known shell folders.
+    /// A count is never trusted for navigation or any subsequent operation.
+    #[cfg(windows)]
+    pub fn folder_hint(&self, permitted: &dyn Fn() -> bool) -> Option<String> {
+        use std::{
+            os::windows::fs::MetadataExt,
+            path::{Component, Prefix},
+        };
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_PINNED, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+            FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_UNPINNED,
+        };
+        let profile = PathBuf::from(std::env::var_os("USERPROFILE")?);
+        let root = self.root.as_ref()?;
+        let Component::Prefix(prefix) = root.components().next()? else {
+            return None;
+        };
+        let Prefix::Disk(letter) = prefix.kind() else {
+            return None;
+        };
+        if !permitted()
+            || root.parent() != Some(&profile)
+            || !root.is_absolute()
+            || profile.parent()?
+                != PathBuf::from(format!(r"{}\Users", std::env::var("SystemDrive").ok()?))
+            || !media::probe(letter).is_some_and(|v| v.system && !v.removable)
+        {
+            return None;
+        }
+        let blocked = FILE_ATTRIBUTE_OFFLINE
+            | FILE_ATTRIBUTE_RECALL_ON_OPEN
+            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+            | FILE_ATTRIBUTE_UNPINNED
+            | FILE_ATTRIBUTE_PINNED;
+        let local = |m: &fs::Metadata| ordinary(m) && m.file_attributes() & blocked == 0;
+        let mut path = root.clone();
+        for parent in [profile.parent()?, &profile, root] {
+            let m = fs::symlink_metadata(parent).ok()?;
+            if !local(&m) || !m.is_dir() {
+                return None;
+            }
+        }
+        for (e, _) in self.stack.iter().skip(1) {
+            if !permitted() || !hint_name(e) {
+                return None;
+            }
+            path.push(&e.name);
+            let m = fs::symlink_metadata(&path).ok()?;
+            if !local(&m) || !m.is_dir() || e.created != m.created().ok() {
+                return None;
+            }
+        }
+        if !permitted() || self.stack.len() < 2 {
+            return None;
+        }
+        let mut count = 0;
+        let allowed = seldom(permitted);
+        for (i, entry) in fs::read_dir(&path).ok()?.enumerate() {
+            if !allowed() || i >= 32 {
+                return None;
+            }
+            let e = entry.ok()?;
+            if local(&e.metadata().ok()?) && e.file_name().to_str().is_some_and(valid_name) {
+                count += 1;
+                if count == 7 {
+                    break;
+                }
+            }
+        }
+        permitted().then(|| match count {
+            0 => "Sin elementos visibles".into(),
+            1 => "1 elemento".into(),
+            7 => "Más de 6 elementos".into(),
+            _ => format!("{count} elementos"),
+        })
     }
 }
 
@@ -2318,6 +2537,156 @@ mod tests {
         assert!(location.resolve().is_none());
         assert!(location.read(&|| true).is_none());
         assert!(!location.current());
+    }
+
+    #[test]
+    fn folder_hints_exclude_other_volumes_and_non_local_or_uncertain_entries() {
+        let mut b = Browser::default();
+        assert!(b.hint_candidate(0).is_none());
+        assert!(b.enter(0));
+        let make = |name| Entry {
+            created: Some(UNIX_EPOCH),
+            ..entry(name, true)
+        };
+        let entries = vec![
+            make("Viajes"),
+            make("OneDrive - Trabajo"),
+            make("Cometa"),
+            make("Copia incompleta - f00"),
+            make("Nube Nextcloud"),
+            make(".."),
+            entry("Sin fecha", true),
+        ];
+        b.finish(
+            Some(Listing {
+                entries,
+                partial: false,
+            }),
+            None,
+        );
+        assert!(b.hint_candidate(0).is_some());
+        assert!((1..b.count()).all(|at| b.hint_candidate(at).is_none()));
+        b.filter("viajes", 0);
+        assert!(b.hint_candidate(0).is_none());
+        b.filter("", 0);
+        assert!(b.select() && b.hint_candidate(0).is_none());
+        for i in [0, 1] {
+            let mut drive = on_drive(i, &[]);
+            drive.finish(
+                Some(Listing {
+                    entries: vec![make("Viajes")],
+                    partial: false,
+                }),
+                None,
+            );
+            assert!(drive.hint_candidate(0).is_none());
+        }
+    }
+
+    #[test]
+    fn cached_names_follow_filter_order_refresh_and_tab_lifetime() {
+        let mut b = Browser::default();
+        let mut tabs = Tabs::default();
+        assert!(b.jump(1));
+        assert_eq!(b.root_index(), Some(1));
+        assert!(!b.jump(2));
+        b.finish(Some(Listing::sample_documents()), None);
+        assert!(b.normalized.is_empty());
+        b.filter("musicA", 0);
+        assert_eq!(b.at(0).unwrap().label(), "Música");
+        let first = b.normalized[0].as_ptr();
+        b.filter("norte costa", 0);
+        assert_eq!(b.normalized[0].as_ptr(), first);
+        let name = b.at(0).unwrap().label();
+        for _ in 0..3 {
+            assert_eq!(b.cycle_sort(0), 0);
+            assert_eq!(b.at(0).unwrap().label(), name);
+        }
+        let mut other = Listing::sample_documents();
+        other.entries.reverse();
+        b.refresh(other, 0);
+        assert_eq!(b.at(0).unwrap().label(), name);
+        assert!(b.select() && b.toggle_mark(0));
+        assert!(!b.jump(0));
+        assert_eq!(tabs.switch(&mut b, 0), Some(0));
+        let glance = tabs.glance().unwrap();
+        assert_eq!(glance.rows.len(), 1);
+        assert_eq!(glance.rows[0].title, name);
+        assert!(glance.rows[0].marked && glance.filtered);
+        assert!(b.normalized.is_empty() && b.home());
+        tabs.switch(&mut b, 1).unwrap();
+        assert!(b.loading && b.at(0).is_none() && b.normalized.is_empty());
+        b.finish(Some(Listing::sample_documents_with_photo("new.png")), None);
+        assert_eq!(b.count(), 0);
+        assert_eq!(b.mark_count(), 0);
+        b.pending();
+        assert!(b.normalized.is_empty());
+    }
+
+    #[test]
+    fn hot_filter_matches_every_cold_query_in_a_full_listing() {
+        use std::hint::black_box;
+        let mut b = Browser::default();
+        assert!(b.enter(1));
+        let entries = (0..LIMIT)
+            .map(|i| {
+                let place = ["Málaga norte", "La Coruña", "Málaga sur"][i % 3];
+                entry(&format!("{place} · Archivo de prueba {i:05}.pdf"), false)
+            })
+            .collect();
+        b.finish(
+            Some(Listing {
+                entries,
+                partial: false,
+            }),
+            None,
+        );
+        let start = Instant::now();
+        b.filter("malaga norte", 0);
+        let cold = start.elapsed();
+        assert_eq!(b.count(), 6667);
+        let mut times = Vec::new();
+        for _ in 0..25 {
+            let t = Instant::now();
+            b.filter(black_box("malaga norte"), 0);
+            times.push(t.elapsed());
+            assert_eq!(black_box(b.count()), 6667);
+        }
+        times.sort();
+        let bytes = b.normalized.capacity() * size_of::<String>()
+            + b.normalized.iter().map(String::capacity).sum::<usize>();
+        eprintln!(
+            "20k names: cold {cold:?}, hot median {:?}, p95 {:?}, {bytes} bytes",
+            times[12], times[23]
+        );
+        for query in [
+            "a",
+            "malaga norte",
+            "norte málaga",
+            "coruna",
+            "ñ",
+            "  ",
+            "☕",
+            "19876",
+            ".pdf",
+            "Archivo Sur",
+        ] {
+            let q = crate::launch::normalize(query);
+            let expected: Vec<_> = b
+                .list
+                .entries
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| e.matches(&q).then_some(i))
+                .collect();
+            b.filter(query, 0);
+            assert_eq!(b.results, expected);
+        }
+        let mut tabs = Tabs::default();
+        tabs.switch(&mut b, 500).unwrap();
+        let glance = tabs.glance().unwrap();
+        assert_eq!(glance.rows.len(), 6);
+        assert!(glance.rows.iter().any(|r| r.selected));
     }
 
     #[test]

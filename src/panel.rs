@@ -154,6 +154,7 @@ pub const TABS: [Page; 5] = [
 #[derive(Default, Debug)]
 pub struct Nav {
     grid: bool,
+    thumb_files: bool,
     page: Page,
     selected: usize,
     last: [usize; 5],
@@ -184,7 +185,17 @@ impl Nav {
         self.grid = grid;
     }
     pub fn per_page(&self) -> usize {
-        if self.grid() { 9 } else { self.page.per_page() }
+        if self.grid() {
+            9
+        } else if self.page == Page::Files && self.thumb_files {
+            5
+        } else {
+            self.page.per_page()
+        }
+    }
+    /// Changing the density never changes the identity of the selected row.
+    pub fn set_thumb_files(&mut self, large: bool) {
+        self.thumb_files = large;
     }
     /// First item of the screen that holds the selection.
     pub fn start(&self) -> usize {
@@ -301,6 +312,26 @@ impl Nav {
     }
     fn walk(&mut self, action: Action, count: usize) {
         use Action::*;
+        // Avoid allocating and summing 20,000 single-column rows on each
+        // repeat of a stick or a trigger.
+        if self.page == Page::Files {
+            let size = self.per_page();
+            let pages = count.div_ceil(size);
+            match action {
+                Up | Down => self.step(action == Down, count),
+                Left | Right | PrevPage | NextPage if pages > 1 => {
+                    let delta = if matches!(action, Right | NextPage) {
+                        1
+                    } else {
+                        pages - 1
+                    };
+                    let start = (self.selected / size + delta) % pages * size;
+                    self.selected = (start + self.selected % size).min(count - 1);
+                }
+                _ => {}
+            }
+            return;
+        }
         let rows = if self.grid() {
             rows_of(3, count)
         } else {

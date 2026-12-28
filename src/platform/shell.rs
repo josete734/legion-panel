@@ -288,6 +288,15 @@ struct StartupJob {
     job: Job<Result<Startup, &'static str>>,
 }
 
+/// One optional, short read per settled cursor. The only possible output
+/// is a count. Never retain a handle to an inactive volume.
+struct FolderHint {
+    at: usize,
+    due: u64,
+    job: Option<Job<Option<String>>>,
+    attempted: bool,
+}
+
 /// What is said of one of those once it is done.
 fn saved(operation: &Operation) -> String {
     let several = operation.steps().len() > 1;
@@ -370,6 +379,7 @@ pub(super) struct Shell {
     light_tries: u8,
     next_light: u64,
     folder: Option<Job<(Option<Listing>, Option<Changes>)>>,
+    hint: Option<FolderHint>,
     /// What tells that the folder on show has changed, and when it did: the
     /// first time since it was read, and the last one.
     changes: Option<Changes>,
@@ -465,6 +475,7 @@ impl Shell {
             light_tries: 0,
             next_light: 0,
             folder: None,
+            hint: None,
             preview: None,
             copy: None,
             finished: None,
@@ -1167,6 +1178,7 @@ impl Shell {
     /// while messages are attended, and a fifth of a second otherwise. If it was
     /// still on its way nothing tells when it is done, but it takes the same.
     fn cancel_jobs(&mut self) {
+        self.clear_hint();
         self.clear_tray();
         (self.light, self.player, self.command) = (None, None, None);
         (self.dimming, self.changing) = (0, false);
@@ -1391,6 +1403,66 @@ impl Shell {
     /// The folder on show can change from outside. It is read again once that
     /// settles, and every two seconds if it does not. A copy of the panel tells
     /// when it ends, and what it is writing meanwhile is of no use to anyone.
+    fn clear_hint(&mut self) {
+        self.s.folder_hint = None;
+        self.hint = None;
+    }
+
+    fn plan_hint(&mut self) {
+        if !self.s.prefs.folder_hints
+            || !self.s.file_window()
+            || self.s.pad != Pad::Ready
+            || self.s.files.loading
+            || self.folder.is_some()
+            || self.s.files.selecting()
+            || self.s.copy.is_some()
+            || self.s.work.busy
+            || !self.s.files.query.is_empty()
+            || self.s.files.home()
+        {
+            self.clear_hint();
+            return;
+        }
+        let at = self.s.nav.selected();
+        if self.hint.as_ref().is_none_or(|h| h.at != at) {
+            self.clear_hint();
+            if self.s.files.at(at).is_some_and(|e| e.directory) {
+                self.hint = Some(FolderHint {
+                    at,
+                    due: now() + 320,
+                    job: None,
+                    attempted: false,
+                });
+            }
+        }
+    }
+
+    fn poll_hint(&mut self, time: u64) -> bool {
+        let Some(hint) = self.hint.as_mut() else {
+            return false;
+        };
+        if self.changed.is_some() || self.folder.is_some() || hint.at != self.s.nav.selected() {
+            self.clear_hint();
+            return false;
+        }
+        if !hint.attempted && time >= hint.due && !self.view.moving() {
+            hint.attempted = true;
+            if let Some(candidate) = self.s.files.hint_candidate(hint.at) {
+                hint.job = Job::start_for(self.hwnd, self.session, 700, move |permitted| {
+                    candidate.folder_hint(permitted)
+                });
+            }
+        }
+        if let Some(result) = hint.job.as_ref().and_then(Job::poll) {
+            hint.job = None;
+            if let Some(text) = result.flatten() {
+                self.s.folder_hint = Some((hint.at, text));
+                return true;
+            }
+        }
+        false
+    }
+
     fn follow_folder(&mut self) {
         let time = now();
         if self.changes.as_ref().is_some_and(Changes::any) {
@@ -1535,6 +1607,7 @@ impl Shell {
             }
         }
         if let Some(result) = listing {
+            self.clear_hint();
             self.folder = None;
             let (listing, changes) = result.unwrap_or_default();
             let at = self.s.nav.selected();
@@ -1844,6 +1917,7 @@ impl Shell {
         self.s.work.close();
     }
     fn unfollow(&mut self) {
+        self.clear_hint();
         self.folder = None;
         self.cursor = None;
         self.changes = None;
@@ -1897,6 +1971,17 @@ impl Shell {
         self.s.nav.select(at);
         if !self.s.files.home() {
             self.read_folder(None);
+        }
+        self.rearm_pad();
+    }
+
+    fn split_files(&mut self) {
+        if !self.s.file_window() || !self.s.can_switch_files() {
+            return;
+        }
+        self.s.file_tabs.split = !self.s.file_tabs.split;
+        if self.s.file_tabs.split && self.h > self.w {
+            self.tell("Gira la pantalla para ver ambas carpetas.");
         }
         self.rearm_pad();
     }
@@ -2152,6 +2237,12 @@ impl Shell {
             (Task::CopyStatus, _) if self.s.copy.is_some() => self.show_copy(),
             // It ended with the menu open: the notice has already said how.
             (Task::CopyStatus, _) => self.leave_actions(),
+            (Task::OnePane | Task::TwoPanes, _) => {
+                self.leave_actions();
+                if self.s.file_tabs.split != (cmd == Task::TwoPanes) {
+                    self.split_files();
+                }
+            }
             (Task::CloseTab, _) => {
                 self.leave_actions();
                 self.switch_files(true);
@@ -3332,6 +3423,13 @@ impl Shell {
             return true;
         }
         let (command, selection) = match (control, shift, v) {
+            (false, false, VK_F6) if self.s.file_window() => {
+                if self.permitted() {
+                    self.split_files();
+                    self.render();
+                }
+                return true;
+            }
             (true, _, VK_TAB) | (true, false, VK_W) => {
                 if !self.permitted() {
                     return true;
@@ -3572,6 +3670,21 @@ impl Shell {
             FIND => self.typing(true),
             FILES => self.files(None),
             FILE_TAB => self.switch_files(false),
+            FILE_OTHER if self.s.file_window() => self.switch_files(false),
+            FILE_SPLIT if self.s.file_window() => self.split_files(),
+            FILE_EXIT if self.s.file_window() => {
+                if self.s.nav.back() == Effect::Return {
+                    self.back_to_origin();
+                    return;
+                }
+                self.rearm_pad();
+            }
+            FILE_PLACE..FILE_SPLIT if self.s.file_window() => {
+                if self.s.files.jump(id - FILE_PLACE) {
+                    self.read_folder(None);
+                    self.rearm_pad();
+                }
+            }
             DEEPER => self.search_below(),
             PASTE_HERE => {
                 if let Some(op) = self.s.paste_here() {
@@ -3638,6 +3751,7 @@ impl Shell {
             return;
         }
         repaint |= self.finish_jobs();
+        repaint |= self.poll_hint(t);
         if !self.view.moving() && (self.take_apps() | std::mem::take(&mut self.news)) {
             self.dress();
             repaint = true;
@@ -3727,6 +3841,7 @@ impl Shell {
             return;
         }
         self.request_apps();
+        self.s.sync_file_layout();
         if self.s.nav.page() == Page::Files && !self.s.files.home() && !self.s.files.is_drive_list()
         {
             let start = self.s.nav.start();
@@ -3782,6 +3897,7 @@ impl Shell {
         if self.s.nav.page() == Page::Files {
             self.file_at = self.s.nav.selected();
         }
+        self.plan_hint();
         self.s.now = media::filetime_now();
         let frame = frame(&self.s, self.w, self.h);
         self.view.show(frame, self.s.prefs.solid);
