@@ -5,7 +5,7 @@ use crate::{
         Shape, tabular,
     },
     icons,
-    input::{Action, Input, Sample},
+    input::{Action, Diagnostic, Input, Profile, Sample},
     layout::Layout,
     ui::{
         self, ACCEPT, BACK, Bit, CARD, EXTRA, Frame, NEXT, PREV, Palette, Pen, Sheet, TAB, Topic,
@@ -137,9 +137,12 @@ impl Readout {
 #[derive(Default)]
 pub struct Practice {
     input: Input,
+    pub diagnostic: Diagnostic,
     pub readout: Readout,
     pub tab: Tab,
     pub touched: u16,
+    /// Only clicks preceded by a complete touch contact on this control.
+    pub contacts: u16,
     pub selected: usize,
     pub last: Option<Action>,
     hold: Option<u64>,
@@ -153,6 +156,7 @@ impl Practice {
         self.readout.ready = false;
     }
     pub fn reset_device(&mut self) {
+        self.diagnostic = Diagnostic::default();
         self.rearm();
         self.input.reset();
         self.last = None;
@@ -164,6 +168,10 @@ impl Practice {
     }
     /// A touch or click on one of the targets of `frame`. True closes the window.
     pub fn press(&mut self, id: usize) -> bool {
+        self.press_from(id, false)
+    }
+
+    pub fn press_from(&mut self, id: usize, touch: bool) -> bool {
         use Action::*;
         self.rearm();
         match id {
@@ -178,6 +186,9 @@ impl Practice {
                 }
                 if self.tab == Tab::Reach {
                     self.touched |= 1 << i;
+                    if touch {
+                        self.contacts |= 1 << i;
+                    }
                 } else if i > 5 {
                     self.act([Left, Right, Back, Confirm][i - 6]);
                 }
@@ -193,7 +204,7 @@ impl Practice {
             NextTab => self.show(TABS[(self.tab as usize + 1) % 3]),
             Help => self.show(Tab::Guide),
             Back => self.show(Tab::Pad),
-            Context => self.touched = 0,
+            Context => (self.touched, self.contacts) = (0, 0),
             Left => self.selected = (self.selected + 5) % 6,
             Right => self.selected = (self.selected + 1) % 6,
             Up | Down if self.tab != Tab::Guide => self.selected = (self.selected + 3) % 6,
@@ -210,6 +221,7 @@ impl Practice {
         let action = self.input.poll(now, pads);
         let slot = self.input.slot();
         let pad = slot.and_then(|i| pads[i]).unwrap_or_default();
+        self.diagnostic.sample(now, slot, pad, Profile::default());
         if previous != slot {
             self.last = None;
         }
@@ -317,7 +329,8 @@ impl Practice {
 
     fn pad(&self, pen: &mut Pen) -> f32 {
         let (r, p) = (&self.readout, *pen.p);
-        let y = pen.title(pen.px(0.44), pen.px(8.), "Mando", &self.feedback());
+        let progress = format!("Mando · {}/24", self.diagnostic.count());
+        let y = pen.title(pen.px(0.44), pen.px(8.), &progress, &self.feedback());
         let (readings, active) = (r.labels(), r.active());
         let on = |bit: u16| r.buttons & bit != 0;
         let h = pen.px(2.66);
@@ -437,7 +450,8 @@ impl Practice {
     fn reach(&self, pen: &mut Pen) -> f32 {
         let p = *pen.p;
         let count = self.touched.count_ones() as usize;
-        let done = tabular(&format!("{count}/{}", Self::TARGETS));
+        let physical = self.contacts.count_ones();
+        let done = tabular(&format!("{physical}/{} con el dedo", Self::TARGETS));
         let y = pen.title(pen.px(0.44), pen.px(7.), "Tacto", &done);
         let right = pen.tile(2, 3, 0., 0.);
         let cx = right.x + right.w - pen.px(0.38);
@@ -450,7 +464,10 @@ impl Practice {
         );
         pen.reading(
             EXTRA,
-            format!(". Zonas marcadas, {count} de {}", Self::TARGETS),
+            format!(
+                ". Zonas marcadas, {count} de {}. Tacto detectado en {physical}.",
+                Self::TARGETS
+            ),
         );
         let h = pen.px(2.66);
         for i in 0..6 {
@@ -461,7 +478,11 @@ impl Practice {
             pen.disc(cx, cy, 1.2, fill);
             let text = if self.marked(i) {
                 pen.icon(icons::CHECK, 0.6, cx, cy, ink);
-                "Marcada"
+                if self.contacts & (1 << i) != 0 {
+                    "Tacto"
+                } else {
+                    "Marcada"
+                }
             } else {
                 pen.middle(Display, 0.5, cx, cy, h, p.text, &(i + 1).to_string());
                 "Toca aquí"
@@ -470,13 +491,33 @@ impl Practice {
             pen.item(i, tile, format!("Zona {}", i + 1));
             pen.reading(CARD + i, format!(", {}", text.to_lowercase()));
         }
-        let text = if count == Self::TARGETS {
-            "Llegas a todo sin soltar la consola."
+        let summary = format!("Marcas {count}/10 · El ratón y el lápiz solo dejan marcas.");
+        let text = if physical == 10 {
+            "Tacto detectado en las diez zonas."
+        } else if count > 0 {
+            &summary
         } else {
             "Toca las seis tarjetas y los cuatro botones de los lados."
         };
         note(pen, y + 2. * h + pen.px(0.14), text)
     }
+}
+
+#[test]
+fn keyboard_or_mouse_marks_do_not_certify_the_touchscreen() {
+    let mut p = Practice::default();
+    p.show(Tab::Reach);
+    for id in (CARD..CARD + 6).chain([PREV, NEXT, BACK, ACCEPT]) {
+        p.press(id);
+        assert_eq!(p.contacts, 0);
+    }
+    for id in (CARD..CARD + 6).chain([PREV, NEXT, BACK, ACCEPT]) {
+        p.press_from(id, true);
+        p.press_from(id, true);
+    }
+    assert_eq!(p.contacts.count_ones(), 10);
+    p.press(EXTRA);
+    assert_eq!((p.contacts, p.touched), (0, 0));
 }
 
 /// Fill and ink of a control that may be in use.

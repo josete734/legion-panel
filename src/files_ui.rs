@@ -457,7 +457,7 @@ impl Pen<'_> {
             self.c.text(Medium, size, dx, cy, self.p.dim, &detail);
             end = dx - self.px(0.23);
         }
-        let size = self.u * 0.29;
+        let size = self.u * self.row_size;
         let title = file_label(&name, size, end - x);
         self.c.text(Medium, size, x, cy, self.p.text, &title);
         self.item(pos, hit, label);

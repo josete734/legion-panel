@@ -19,6 +19,89 @@ const B: u16 = 0x2000;
 const X: u16 = 0x4000;
 const Y: u16 = 0x8000;
 
+/// Only independent, reversible pairs can be reassigned. Confirm, Back,
+/// directions and the system buttons keep their meanings.
+#[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
+pub struct Profile {
+    pub zone: Zone,
+    pub pace: Pace,
+    pub swap_xy: bool,
+    pub swap_banks: bool,
+}
+
+#[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Zone {
+    #[default]
+    Normal,
+    Wide,
+    Precise,
+}
+#[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Pace {
+    #[default]
+    Normal,
+    Slow,
+    Fast,
+    Single,
+}
+
+impl Profile {
+    /// Scale both axes equally, including the hysteresis band. Keep raw
+    /// values for diagnostics and never modify the device or another app.
+    pub fn calibrated(self, mut pad: Sample) -> Sample {
+        let (off, on) = match self.zone {
+            Zone::Normal => return pad,
+            Zone::Wide => (13_000, 20_000),
+            Zone::Precise => (8_000, 13_000),
+        };
+        let peak = i32::from(pad.x).abs().max(i32::from(pad.y).abs());
+        if peak > 0 {
+            let scaled = if peak <= off {
+                peak * STICK_OFF / off
+            } else if peak < on {
+                STICK_OFF + ((peak - off) * (STICK_ON - STICK_OFF) / (on - off)).max(1)
+            } else {
+                STICK_ON + (peak - on) * (32768 - STICK_ON) / (32768 - on)
+            };
+            let axis = |v| (i32::from(v) * scaled / peak).clamp(-32768, 32767) as i16;
+            (pad.x, pad.y) = (axis(pad.x), axis(pad.y));
+        }
+        pad
+    }
+
+    pub fn mapped(self, action: Action) -> Action {
+        use Action::*;
+        match action {
+            Context if self.swap_xy => Help,
+            Help if self.swap_xy => Context,
+            PrevTab if self.swap_banks => PrevPage,
+            NextTab if self.swap_banks => NextPage,
+            PrevPage if self.swap_banks => PrevTab,
+            NextPage if self.swap_banks => NextTab,
+            _ => action,
+        }
+    }
+
+    pub fn hint(self, key: &'static str) -> &'static str {
+        match key {
+            "X" if self.swap_xy => "Y",
+            "Y" if self.swap_xy => "X",
+            "LB RB" if self.swap_banks => "LT RT",
+            "LT RT" if self.swap_banks => "LB RB",
+            _ => key,
+        }
+    }
+
+    /// Text entry, audio review and the exit path always retain their keys.
+    pub fn reserved(self) -> Self {
+        Self {
+            swap_xy: false,
+            swap_banks: false,
+            ..self
+        }
+    }
+}
+
 #[derive(Default, Copy, Clone, Debug)]
 pub struct Sample {
     pub buttons: u16,
@@ -140,6 +223,194 @@ impl Sample {
     }
 }
 
+pub const CHECKS: [&str; 24] = [
+    "A",
+    "B",
+    "X",
+    "Y",
+    "LB",
+    "RB",
+    "LT",
+    "RT",
+    "Cruceta ↑",
+    "Cruceta ↓",
+    "Cruceta ←",
+    "Cruceta →",
+    "Vista",
+    "Menú",
+    "L3",
+    "R3",
+    "Izq. ↑",
+    "Izq. ↓",
+    "Izq. ←",
+    "Izq. →",
+    "Der. ↑",
+    "Der. ↓",
+    "Der. ←",
+    "Der. →",
+];
+
+/// One isolated excursion and a return to neutral, on the same slot and
+/// without losing the input stream. No keyboard or pointer path records it.
+#[derive(Default, Debug)]
+pub struct Diagnostic {
+    slot: Option<usize>,
+    last: Option<u64>,
+    idle_since: Option<u64>,
+    armed: bool,
+    pending: Option<usize>,
+    seen: u32,
+    back_since: Option<u64>,
+    pub held: Option<&'static str>,
+    pub recent: Option<usize>,
+    pub peaks: [u8; 2],
+}
+
+impl Diagnostic {
+    pub fn slot(&self) -> Option<usize> {
+        self.slot
+    }
+    pub fn count(&self) -> u32 {
+        self.seen.count_ones()
+    }
+    pub fn passed(&self, i: usize) -> bool {
+        i < CHECKS.len() && self.seen & (1 << i) != 0
+    }
+    pub fn next(&self) -> Option<usize> {
+        (0..CHECKS.len()).find(|&i| !self.passed(i))
+    }
+    pub fn long_back(&self, now: u64) -> bool {
+        self.back_since
+            .is_some_and(|t| now.saturating_sub(t) >= 1200)
+    }
+
+    /// Proof for every affected pair. Direction, cancellation and acceptance
+    /// are never remapped. Resetting to defaults always remains available.
+    pub fn required(&self, before: Profile, after: Profile) -> Option<usize> {
+        if after == Profile::default() || after == before {
+            return None;
+        }
+        let mut needed = 1u32;
+        if before.zone != after.zone || before.pace != after.pace {
+            needed |= (1 << 16) | (1 << 17);
+        }
+        if before.swap_xy != after.swap_xy {
+            needed |= 0b1100;
+        }
+        if before.swap_banks != after.swap_banks {
+            needed |= 0b1111_0000;
+        }
+        (0..CHECKS.len()).find(|&i| needed & (1 << i) != 0 && !self.passed(i))
+    }
+
+    fn classify(pad: Sample) -> Result<Option<usize>, ()> {
+        if pad.buttons != 0 {
+            if !pad.analog_idle() {
+                return Err(());
+            }
+            return [A, B, X, Y, LB, RB, 0, 0, 1, 2, 4, 8, 0x20, 0x10, 0x40, 0x80]
+                .iter()
+                .position(|&b| b == pad.buttons)
+                .map(Some)
+                .ok_or(());
+        }
+        if pad.lt > TRIGGER_REST || pad.rt > TRIGGER_REST {
+            if !pad.sticks_idle() || pad.lt.min(pad.rt) > TRIGGER_REST {
+                return Err(());
+            }
+            return Ok(
+                (pad.lt.max(pad.rt) >= TRIGGER_PRESS).then_some(if pad.lt > pad.rt {
+                    6
+                } else {
+                    7
+                }),
+            );
+        }
+        let peak = |x: i16, y: i16| x.unsigned_abs().max(y.unsigned_abs());
+        let left = peak(pad.x, pad.y) > STICK_OFF as u16;
+        let right = peak(pad.rx, pad.ry) > 9000;
+        if left && right {
+            return Err(());
+        }
+        let (x, y, base) = if left {
+            (pad.x, pad.y, 16)
+        } else {
+            (pad.rx, pad.ry, 20)
+        };
+        let (x, y) = (i32::from(x), i32::from(y));
+        if x.abs().max(y.abs()) < STICK_ON {
+            return Ok(None);
+        }
+        if x.abs().min(y.abs()) > STICK_OFF {
+            return Err(());
+        }
+        Ok(Some(
+            base + if y.abs() > x.abs() {
+                usize::from(y < 0)
+            } else {
+                2 + usize::from(x > 0)
+            },
+        ))
+    }
+
+    pub fn sample(&mut self, time: u64, slot: Option<usize>, raw: Sample, profile: Profile) {
+        if slot != self.slot || slot.is_none() {
+            *self = Self {
+                slot,
+                ..Self::default()
+            };
+        }
+        if slot.is_none() {
+            return;
+        }
+        if self
+            .last
+            .is_none_or(|t| time.checked_sub(t).is_none_or(|d| d >= MAX_SAMPLE_GAP_MS))
+        {
+            (self.pending, self.armed, self.idle_since, self.back_since) =
+                (None, false, None, None);
+        }
+        self.last = Some(time);
+        let pad = profile.calibrated(raw);
+        self.held = pad.held_control();
+        if pad.idle() {
+            if self.armed
+                && let Some(i) = self.pending.take()
+            {
+                self.seen |= 1 << i;
+                self.recent = Some(i);
+                self.armed = false;
+            }
+            self.back_since = None;
+            self.armed |= time.saturating_sub(*self.idle_since.get_or_insert(time)) >= NEUTRAL_MS;
+        } else {
+            self.idle_since = None;
+            if !self.armed {
+                return;
+            }
+            let current = Self::classify(pad);
+            match current {
+                Ok(Some(i)) if self.pending.is_none_or(|p| p == i) => {
+                    self.pending = Some(i);
+                    if i == 1 {
+                        self.back_since.get_or_insert(time);
+                    }
+                }
+                Ok(None) => {}
+                _ => {
+                    self.pending = None;
+                    self.armed = false;
+                    self.back_since = None;
+                }
+            }
+        }
+        for (i, (x, y)) in [(raw.x, raw.y), (raw.rx, raw.ry)].into_iter().enumerate() {
+            let value = x.unsigned_abs().max(y.unsigned_abs());
+            self.peaks[i] = self.peaks[i].max((u32::from(value) * 100 / 32767).min(100) as u8);
+        }
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 enum State {
     #[default]
@@ -157,15 +428,26 @@ enum State {
 
 #[derive(Default)]
 pub struct Input {
+    profile: Profile,
     slot: Option<usize>,
     state: State,
     sampled_at: Option<u64>,
 }
 
 impl Input {
+    pub fn configure(&mut self, profile: Profile) {
+        if self.profile != profile {
+            self.profile = profile;
+            self.rearm();
+        }
+    }
+
     /// Cancel pending releases and repeats on blur, hide, suspend or input handoff.
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            profile: self.profile,
+            ..Self::default()
+        };
     }
 
     /// Keep the current device pinned through touch and keyboard use.
@@ -211,6 +493,11 @@ impl Input {
 
     /// Use a monotonic clock. Start sampling only after the opening chord is up.
     pub fn poll(&mut self, now_ms: u64, pads: [Option<Sample>; 4]) -> Option<Action> {
+        let profile = self.profile;
+        self.sample(now_ms, pads).map(|a| profile.mapped(a))
+    }
+
+    fn sample(&mut self, now_ms: u64, pads: [Option<Sample>; 4]) -> Option<Action> {
         if self.sampled_at.is_some_and(|last| {
             now_ms
                 .checked_sub(last)
@@ -224,7 +511,7 @@ impl Input {
             self.slot = pads.iter().position(Option::is_some);
             self.state = State::Waiting;
         }
-        let pad = pads[self.slot?]?;
+        let pad = self.profile.calibrated(pads[self.slot?]?);
         if !self.ready() {
             self.state = match (self.state, pad.idle()) {
                 (_, false) => State::Waiting,
@@ -296,9 +583,18 @@ impl Input {
                 if now_ms < next_ms {
                     return None;
                 }
-                REPEAT_MS
+                match self.profile.pace {
+                    Pace::Normal => REPEAT_MS,
+                    Pace::Slow => 155,
+                    Pace::Fast => 68,
+                    Pace::Single => return None,
+                }
             }
-            _ => INITIAL_REPEAT_MS,
+            _ => match self.profile.pace {
+                Pace::Slow => 500,
+                Pace::Fast => 275,
+                _ => INITIAL_REPEAT_MS,
+            },
         };
         // No backlog of missed repetitions after a slow frame.
         self.state = State::Moving {
@@ -313,6 +609,189 @@ impl Input {
 mod tests {
     use super::*;
     use Action::*;
+
+    #[test]
+    fn profiles_bijectively_map_only_the_unreserved_pairs() {
+        let actions = [
+            Left, Right, Up, Down, Confirm, Back, PrevTab, NextTab, PrevPage, NextPage, Help,
+            Context,
+        ];
+        for swap_xy in [false, true] {
+            for swap_banks in [false, true] {
+                let p = Profile {
+                    swap_xy,
+                    swap_banks,
+                    ..Default::default()
+                };
+                for a in actions {
+                    let mapped = p.mapped(a);
+                    assert_eq!(p.mapped(mapped), a);
+                    assert_eq!(p.reserved().mapped(a), a);
+                    if matches!(a, Left | Right | Up | Down | Confirm | Back) {
+                        assert_eq!(mapped, a);
+                    }
+                }
+                assert_eq!(p.hint("X"), if swap_xy { "Y" } else { "X" });
+                assert_eq!(p.hint("LT RT"), if swap_banks { "LB RB" } else { "LT RT" });
+            }
+        }
+    }
+
+    #[test]
+    fn zones_keep_their_edges_and_reconfiguration_discards_a_held_confirm() {
+        for (zone, low, high) in [
+            (Zone::Normal, 10_000, 16_000),
+            (Zone::Wide, 13_000, 20_000),
+            (Zone::Precise, 8_000, 13_000),
+        ] {
+            let p = Profile {
+                zone,
+                ..Default::default()
+            };
+            for x in [
+                i16::MIN,
+                -high,
+                1 - high,
+                -low,
+                0,
+                low,
+                high - 1,
+                high,
+                i16::MAX,
+            ] {
+                let raw = Sample {
+                    x,
+                    ..Default::default()
+                };
+                let scaled = p.calibrated(raw);
+                assert_eq!(scaled.idle(), x.unsigned_abs() <= low as u16);
+                assert_eq!(
+                    scaled.direction(None).is_some(),
+                    x.unsigned_abs() >= high as u16
+                );
+            }
+        }
+        let mut input = Input::default();
+        let pads = |buttons| {
+            [
+                Some(Sample {
+                    buttons,
+                    ..Default::default()
+                }),
+                None,
+                None,
+                None,
+            ]
+        };
+        input.poll(0, pads(0));
+        input.poll(120, pads(0));
+        input.poll(150, pads(A));
+        input.configure(Profile {
+            pace: Pace::Single,
+            ..Default::default()
+        });
+        assert_eq!(input.poll(200, pads(0)), None);
+        input.poll(321, pads(0));
+        assert_eq!(input.poll(350, pads(1)), Some(Up));
+        for t in (400..2000).step_by(50) {
+            assert_eq!(input.poll(t, pads(1)), None);
+        }
+    }
+
+    #[test]
+    fn diagnostic_requires_one_device_release_and_neutral_for_all_twenty_four() {
+        let mut d = Diagnostic::default();
+        let p = Profile::default();
+        let rest = Sample::default();
+        let mut t = 0;
+        d.sample(t, Some(0), rest, p);
+        for (i, key) in [
+            A, B, X, Y, LB, RB, 0, 0, 1, 2, 4, 8, 0x20, 0x10, 0x40, 0x80, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut raw = Sample {
+                buttons: key,
+                ..rest
+            };
+            match i {
+                6 => raw.lt = 255,
+                7 => raw.rt = 255,
+                16..=23 => {
+                    let [x, y] = [[0, 25000], [0, -25000], [-25000, 0], [25000, 0]][i % 4];
+                    if i < 20 {
+                        (raw.x, raw.y) = (x, y);
+                    } else {
+                        (raw.rx, raw.ry) = (x, y);
+                    }
+                }
+                _ => {}
+            }
+            t += 150;
+            d.sample(t, Some(0), rest, p);
+            d.sample(t + 20, Some(0), raw, p);
+            assert!(!d.passed(i));
+            d.sample(t + 40, Some(0), rest, p);
+            assert!(d.passed(i), "{i}");
+            t += 40;
+        }
+        assert_eq!(d.count(), 24);
+        assert_eq!(d.next(), None);
+        d.sample(t + 20, Some(1), rest, p);
+        assert_eq!(d.count(), 0);
+    }
+
+    #[test]
+    fn trigger_chords_stalls_and_held_start_do_not_verify_a_profile() {
+        let mut d = Diagnostic::default();
+        let mut t = 0;
+        let p = Profile {
+            swap_xy: true,
+            ..Default::default()
+        };
+        for (delay, buttons) in [
+            (0, A),
+            (1, 0),
+            (130, 0),
+            (1, X | Y),
+            (1, 0),
+            (140, 0),
+            (1, X),
+            (500, 0),
+        ] {
+            t += delay;
+            d.sample(
+                t,
+                Some(0),
+                Sample {
+                    buttons,
+                    ..Default::default()
+                },
+                p,
+            );
+        }
+        assert_eq!(d.count(), 0);
+        assert_eq!(d.required(Profile::default(), p), Some(0));
+        for buttons in [A, X, Y] {
+            d.sample(t + 125, Some(0), Sample::default(), p);
+            d.sample(
+                t + 150,
+                Some(0),
+                Sample {
+                    buttons,
+                    ..Default::default()
+                },
+                p,
+            );
+            d.sample(t + 190, Some(0), Sample::default(), p);
+            t += 190;
+        }
+        assert_eq!(d.required(Profile::default(), p), None);
+        d.sample(t + 100, None, Sample::default(), p);
+        assert_eq!(d.required(Profile::default(), p), Some(0));
+        assert_eq!(d.required(p, Profile::default()), None);
+    }
 
     fn key(buttons: u16) -> Sample {
         Sample {

@@ -419,6 +419,9 @@ impl Shell {
         let catalog = launch::catalog(vec![]);
         let library = legion_panel::library::Library::load();
         let favorites = launch::load_favorites(&catalog);
+        let prefs = load_preferences();
+        let mut file_tabs = legion_panel::files::Tabs::default();
+        file_tabs.split = prefs.start_split && !prefs.compact_files;
         Self {
             hwnd,
             view: View::new(hwnd),
@@ -436,7 +439,8 @@ impl Shell {
                 favorites,
                 library,
                 catalog,
-                prefs: load_preferences(),
+                prefs,
+                file_tabs,
                 ..State::default()
             },
             guard: Guard::default(),
@@ -552,6 +556,7 @@ impl Shell {
         };
     }
     pub fn devices_changed(&mut self) {
+        self.s.diagnostic = Default::default();
         self.rearm_pad();
         self.next_update = 0;
         self.next_details = 0;
@@ -1199,6 +1204,7 @@ impl Shell {
         }
     }
     pub fn hide(&mut self) {
+        self.s.discard_settings();
         if self.visible {
             SESSION.invalidate();
             self.closed = now();
@@ -2456,7 +2462,11 @@ impl Shell {
             } else if self.s.touch() {
                 "Guarda con el botón de arriba o descarta los cambios."
             } else {
-                "X guarda y B descarta los cambios."
+                if self.s.prefs.profile.swap_xy {
+                    "Y guarda y B descarta los cambios."
+                } else {
+                    "X guarda y B descarta los cambios."
+                }
             },
         );
     }
@@ -2966,7 +2976,7 @@ impl Shell {
             4 => self.setting("bluetooth"),
             5 => self.setting("display"),
             6 => self.setting("sound"),
-            7 => self.s.nav.push(Page::Options),
+            7 => self.s.nav.push(Page::Settings),
             8 if !self.s.rehearsal => self.prepare(Request::Rehearse),
             8 => {
                 self.s.nav.push(Page::DesktopStatus);
@@ -3020,6 +3030,15 @@ impl Shell {
     }
     fn adjust(&mut self, i: usize, by: i32) {
         self.s.nav.select(i);
+        if matches!(
+            self.s.nav.page(),
+            Page::Appearance | Page::Controller | Page::Touch | Page::FileSettings
+        ) {
+            if self.s.change_setting(i, by) {
+                self.save()
+            }
+            return;
+        }
         let prefs = &mut self.s.prefs;
         match (self.s.nav.page(), i) {
             (Page::Mixer, _) => self.change_channel(i, mixer::Change::Step(5 * by as i8)),
@@ -3135,6 +3154,45 @@ impl Shell {
             Page::Mixer => self.change_channel(i, mixer::Change::Toggle),
             Page::TrayIcons => self.choose_icon(i),
             Page::Options => self.option(i),
+            Page::Settings => self.s.settings_page(legion_panel::settings::HUB[i].0),
+            Page::Appearance if i == 9 => {
+                self.s.discard_settings();
+                self.s.nav.back();
+            }
+            Page::Controller if i == 4 || i == 6 && self.s.required_control().is_some() => {
+                if self.s.prefs.no_pad {
+                    self.tell("Activa «Leer el mando» en Panel y barra.");
+                    return;
+                }
+                self.s.settings_page(Page::PadTest);
+                self.s.nav.select(1);
+                self.rearm_pad();
+            }
+            Page::Controller if i == 5 => self.s.reset_trial(),
+            Page::Appearance | Page::Controller if i == count - 1 => {
+                if self.s.apply_settings() {
+                    self.s.nav.back();
+                    if page == Page::Appearance
+                        && self.from_home
+                        && self.s.palette.is_none()
+                        && !self.s.prefs.solid
+                    {
+                        self.view.home_background(self.s.prefs.theme);
+                    }
+                    self.rearm_pad();
+                    self.tell("Cambios aplicados.");
+                    self.save();
+                }
+            }
+            Page::Appearance | Page::Controller | Page::FileSettings | Page::Touch => {
+                if page == Page::Touch && i >= 2 {
+                    self.slider_hint()
+                } else {
+                    self.adjust(i, 1)
+                }
+            }
+            Page::PadTest if i == 0 => self.s.diagnostic = Default::default(),
+            Page::PadTest => self.leave_test(),
             Page::Dock => {
                 if i == 0 {
                     self.s.prefs.reserved = !self.s.prefs.reserved;
@@ -3194,14 +3252,8 @@ impl Shell {
                 self.tell("Accesos de la barra restablecidos.");
                 self.save();
             }
-            Page::Options => {
-                self.s.prefs.theme = self.s.prefs.theme.next();
-                if self.from_home && self.s.palette.is_none() && !self.s.prefs.solid {
-                    self.view.home_background(self.s.prefs.theme);
-                }
-                self.tell(&format!("Tema de Inicio · {}", self.s.prefs.theme.name()));
-                self.save();
-            }
+            Page::Options => self.s.settings_page(Page::Appearance),
+            Page::Appearance | Page::Controller => self.s.reset_trial(),
             Page::Windows if !self.s.windows.is_empty() => self.window_menu(self.s.nav.selected()),
             Page::Windows => {
                 self.refresh_windows();
@@ -3251,6 +3303,11 @@ impl Shell {
         }
     }
 
+    fn leave_test(&mut self) {
+        self.s.nav.back();
+        self.rearm_pad();
+    }
+
     fn act(&mut self, a: Action) {
         if self.s.work.busy {
             return;
@@ -3265,6 +3322,10 @@ impl Shell {
         }
         let page = self.s.nav.page();
         match a {
+            Action::Back if page == Page::PadTest => self.leave_test(),
+            Action::Help if matches!(page, Page::Appearance | Page::Controller | Page::PadTest) => {
+                self.tell("Vuelve para salir sin guardar.");
+            }
             Action::PrevPage | Action::NextPage
                 if page == Page::Confirm && self.s.work.reviewing() =>
             {
@@ -3521,6 +3582,11 @@ impl Shell {
         }
     }
     pub fn keyboard(&mut self, a: Action) {
+        // Steam and some desktop profiles also generate keyboard events.
+        // Escape is the only keyboard shortcut while testing the controller.
+        if self.s.nav.page() == Page::PadTest && a != Action::Back {
+            return;
+        }
         self.rearm_pad();
         if self.guard.is_echo(a, now()) {
             return;
@@ -3801,10 +3867,42 @@ impl Shell {
             self.hide();
             return false;
         }
+        if self.s.nav.page() == Page::PadTest {
+            // This branch deliberately bypasses normal actions, even on a
+            // button release. Never feed an unfinished trial back into Input.
+            self.slot = pads.iter().position(Option::is_some);
+            self.next_scan = sampled + if self.slot.is_none() { 600 } else { 1 };
+            let raw = self.slot.and_then(|i| pads[i]).unwrap_or_default();
+            let profile = self.s.trial();
+            let d = &mut self.s.diagnostic;
+            let old = (d.slot(), d.count(), d.held, d.recent, d.peaks);
+            d.sample(sampled, self.slot, raw, profile);
+            self.s.pad = if self.slot.is_some() {
+                Pad::Ready
+            } else {
+                Pad::Missing
+            };
+            if d.long_back(sampled) {
+                self.leave_test();
+                return true;
+            }
+            return old != (d.slot(), d.count(), d.held, d.recent, d.peaks);
+        }
+        let profile = if self.s.board.is_some() || self.s.typing {
+            self.s.prefs.profile.reserved()
+        } else {
+            self.s.prefs.profile
+        };
+        self.input.configure(profile);
         let action = self.input.poll(sampled, pads);
         self.slot = self.input.slot();
         self.next_scan = sampled + if self.slot.is_none() { 600 } else { 1 };
-        let held = self.slot.and_then(|i| pads[i]?.held_control());
+        if self.s.nav.page() == Page::Controller && self.s.diagnostic.slot() != self.slot {
+            self.s.diagnostic = Default::default();
+        }
+        let held = self
+            .slot
+            .and_then(|i| profile.calibrated(pads[i]?).held_control());
         let waiting = held.filter(|_| !self.input.ready() && !self.s.keys);
         self.held_since = waiting.and(self.held_since.or(Some(sampled)));
         let long = self.held_since.is_some_and(|since| sampled - since > HELD);
@@ -3841,6 +3939,15 @@ impl Shell {
             return;
         }
         self.request_apps();
+        if self.s.pending_settings.is_some()
+            && !matches!(
+                self.s.nav.page(),
+                Page::Appearance | Page::Controller | Page::PadTest
+            )
+        {
+            self.s.discard_settings();
+            self.rearm_pad();
+        }
         self.s.sync_file_layout();
         if self.s.nav.page() == Page::Files && !self.s.files.home() && !self.s.files.is_drive_list()
         {
@@ -3900,6 +4007,7 @@ impl Shell {
         self.plan_hint();
         self.s.now = media::filetime_now();
         let frame = frame(&self.s, self.w, self.h);
+        self.view.reduced = self.s.look().reduced();
         self.view.show(frame, self.s.prefs.solid);
     }
 }
@@ -3965,11 +4073,12 @@ fn parse_preferences(text: &str) -> Preferences {
         .and_then(legion_panel::dock::Modules::from_code)
         .unwrap_or_default();
     p.taskbar = words.next() == Some("1");
+    p.read_extension(words);
     p
 }
 fn format_preferences(p: &Preferences) -> String {
     format!(
-        "v1 {} {} {} {} {} {} {} {} {} {}\n",
+        "v1 {} {} {} {} {} {} {} {} {} {} {}\n",
         p.solid as u8,
         p.previews as u8,
         p.no_pad as u8,
@@ -3979,7 +4088,8 @@ fn format_preferences(p: &Preferences) -> String {
         p.reserved as u8,
         p.theme as u8,
         p.modules.code(),
-        p.taskbar as u8
+        p.taskbar as u8,
+        p.extension()
     )
 }
 fn save_preferences(p: &Preferences) -> bool {
@@ -4541,6 +4651,11 @@ mod tests {
         assert!(!parse_preferences("v1 1 0 1 -1 2 1 0 3 6").taskbar);
         let mut all = parse_preferences("v1 1 0 1 -1 2 1 0 3 6 1");
         assert!(all.taskbar);
+        all.profile.swap_xy = true;
+        all.style.surface = legion_panel::settings::Surface::Daylight;
+        all.start_split = true;
+        all.flip_sides = true;
+        all.density = Density::Thumbs;
         assert_eq!(parse_preferences(&format_preferences(&all)), all);
         all.taskbar = false;
         assert_eq!(parse_preferences(&format_preferences(&all)), all);

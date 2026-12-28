@@ -588,6 +588,50 @@ mod mac {
         s.nav.push(Page::Confirm);
         s.work.begin_review();
         show(&mut s, "review", wide);
+        s.nav.tab(3);
+        s.nav.push(Page::Settings);
+        show(&mut s, "settings", wide);
+        s.settings_page(Page::Appearance);
+        s.change_setting(2, 1);
+        s.nav.select(2);
+        show(&mut s, "appearance", wide);
+        s.change_setting(5, 1);
+        s.change_setting(6, -1);
+        s.change_setting(7, -1);
+        s.nav.select(7);
+        s.pad = Pad::Missing;
+        show(&mut s, "light", wide);
+        show(&mut s, "light-small", (720, 1280));
+        s.apply_settings();
+        s.nav.tab(1);
+        s.nav.push(Page::Files);
+        s.files.finish(Some(Listing::sample_documents()), None);
+        show(&mut s, "light-files", wide);
+        s.prefs = Default::default();
+        s.pad = Pad::Ready;
+        s.nav.tab(3);
+        s.nav.push(Page::Settings);
+        s.settings_page(Page::Controller);
+        s.change_setting(2, 1);
+        s.nav.select(4);
+        show(&mut s, "controller", wide);
+        s.settings_page(Page::PadTest);
+        s.nav.select(1);
+        let profile = s.trial();
+        for (i, buttons) in [0x1000, 0x2000, 0x4000, 0x0100, 0x0200]
+            .into_iter()
+            .enumerate()
+        {
+            for (step, key) in [0, 0, buttons, 0].into_iter().enumerate() {
+                let raw = legion_panel::input::Sample {
+                    buttons: key,
+                    ..Default::default()
+                };
+                s.diagnostic
+                    .sample(((i * 4 + step) * 150) as u64, Some(0), raw, profile);
+            }
+        }
+        show(&mut s, "pad-test", wide);
     }
 
     pub fn gallery(to: &Path, from: Option<&Path>) {

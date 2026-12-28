@@ -288,6 +288,26 @@ pub enum Theme {
 }
 
 impl Theme {
+    /// Keep a small, separate set of thumbnails. Using the full wallpaper
+    /// cache here would invalidate the desktop on every preview.
+    pub fn swatch(self, hour: u16) -> &'static Image {
+        static SAMPLES: std::sync::OnceLock<[Image; 4]> = std::sync::OnceLock::new();
+        let samples = SAMPLES.get_or_init(|| {
+            [Light::Dawn, Light::Day, Light::Dusk, Light::Night]
+                .map(|light| fabric(160, 100, light))
+        });
+        &samples[self.light(hour) as usize]
+    }
+
+    pub fn light_accent(self, hour: u16) -> u32 {
+        match self.light(hour) {
+            Light::Dawn => 0xff13_54a7,
+            Light::Day => 0xff00_6355,
+            Light::Dusk => 0xff8c_4200,
+            Light::Night => 0xff48_506a,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Auto => "Automático",

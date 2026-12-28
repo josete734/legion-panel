@@ -22,6 +22,8 @@ use std::{rc::Rc, time::Duration};
 mod files_ui;
 #[path = "keyboard_ui.rs"]
 pub mod keyboard_ui;
+#[path = "settings_ui.rs"]
+mod settings_ui;
 
 pub const BACK: usize = 4;
 pub const ACCEPT: usize = 5;
@@ -95,6 +97,12 @@ pub enum Density {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preferences {
+    pub style: crate::settings::Style,
+    pub profile: crate::input::Profile,
+    pub always_sides: bool,
+    pub flip_sides: bool,
+    pub lightweight: bool,
+    pub start_split: bool,
     pub folder_hints: bool,
     pub compact_files: bool,
     pub density: Density,
@@ -113,6 +121,12 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            style: Default::default(),
+            profile: Default::default(),
+            always_sides: false,
+            flip_sides: false,
+            lightweight: false,
+            start_split: false,
             folder_hints: false,
             compact_files: false,
             density: Density::Auto,
@@ -333,6 +347,8 @@ pub struct State {
     pub mixer: crate::mixer::Listing,
     pub pad: Pad,
     pub prefs: Preferences,
+    pub pending_settings: Option<Preferences>,
+    pub diagnostic: crate::input::Diagnostic,
     pub notice: String,
     pub palette: Option<Palette>,
 }
@@ -575,6 +591,12 @@ impl State {
                 _ => 1,
             },
             Page::Options => OPTIONS,
+            Page::Settings => crate::settings::HUB.len(),
+            Page::Appearance => 11,
+            Page::FileSettings => 4,
+            Page::Controller => 7,
+            Page::Touch => 4,
+            Page::PadTest => 2,
             Page::Dock => crate::dock::Modules::COUNT + 1,
             Page::Help => HELP.len(),
             Page::Game => 2,
@@ -787,11 +809,11 @@ impl State {
     }
     /// Without a pad the thumbs get their own buttons at both edges.
     pub fn touch(&self) -> bool {
-        matches!(self.pad, Pad::Off | Pad::Missing)
+        self.prefs.always_sides || matches!(self.pad, Pad::Off | Pad::Missing)
     }
     fn colors(&self) -> Palette {
         self.palette
-            .unwrap_or_else(|| self.prefs.theme.palette(self.clock.hour))
+            .unwrap_or_else(|| self.look().palette(self.clock.hour))
     }
     fn running(&self, app: &App) -> bool {
         !app.exe.is_empty()
@@ -1138,6 +1160,7 @@ pub(crate) struct Pen<'a> {
     u: f32,
     w: f32,
     pub at: usize,
+    row_size: f32,
     targets: Vec<Target>,
     focus: Option<Shape>,
     thumbs: Vec<(isize, Rect)>,
@@ -1163,6 +1186,7 @@ impl<'a> Pen<'a> {
             u,
             w,
             at: usize::MAX,
+            row_size: 0.29,
             targets: vec![],
             focus: None,
             thumbs: vec![],
@@ -1587,10 +1611,11 @@ impl<'a> Pen<'a> {
         };
         let room = end - x - self.px(0.16);
         if matches!(row.tail, Tail::Actions(_) | Tail::Mark(..)) {
-            let name = file_label(&row.title, self.u * 0.29, room);
-            self.c.text(Medium, self.u * 0.29, x, cy, p.text, &name);
+            let name = file_label(&row.title, self.u * self.row_size, room);
+            self.c
+                .text(Medium, self.u * self.row_size, x, cy, p.text, &name);
         } else {
-            self.text(Medium, 0.29, x, cy, room, p.text, &row.title);
+            self.text(Medium, self.row_size, x, cy, room, p.text, &row.title);
         }
         let area = Shape::new(
             pad + inset,
@@ -3740,14 +3765,10 @@ impl<'a> Pen<'a> {
 
     fn options(&mut self, s: &State) -> f32 {
         let theme = s.prefs.theme;
-        let action = format!(
-            "Cambiar tema de Inicio. Actual, {}. Siguiente, {}",
-            theme.name(),
-            theme.next().name()
-        );
+        let action = format!("Vista previa de apariencia. Tema actual, {}", theme.name());
         let y = self.header(
             s,
-            "Preferencias",
+            "Panel y barra",
             theme.name(),
             &[(EXTRA, icons::IMAGE, &action)],
         );
@@ -3780,10 +3801,7 @@ impl<'a> Pen<'a> {
         ];
         const { assert!(PAD_SETTING == 0) };
         let y = self.list(y, 0, &rows);
-        let y = self.label(
-            y - self.px(0.10),
-            "Altura de los botones laterales, sin mando",
-        );
+        let y = self.label(y - self.px(0.10), "Altura de los botones laterales");
         let height = |title: &str, v: i32| Row {
             mark: Lead::Glyph(icons::MOVE_VERTICAL, text),
             title: title.into(),
@@ -4241,6 +4259,7 @@ fn card(s: &State, p: &Palette, l: &Layout) -> Sheet {
     };
     sheet(p, l, fill, ring, |pen| {
         pen.at = s.nav.selected() - s.nav.start();
+        pen.row_size = s.look().style.size.units();
         match page {
             Page::Windows | Page::Matches => pen.windows(s),
             Page::Apps => pen.apps(s),
@@ -4264,6 +4283,12 @@ fn card(s: &State, p: &Palette, l: &Layout) -> Sheet {
             Page::Replace => pen.replace(s),
             Page::Game => pen.game(s),
             Page::Options => pen.options(s),
+            Page::Settings => pen.settings(s),
+            Page::Appearance => pen.appearance(s),
+            Page::FileSettings => pen.file_settings(s),
+            Page::Touch => pen.touch_settings(s),
+            Page::Controller => pen.controller(s),
+            Page::PadTest => pen.pad_test(s),
             Page::Dock => pen.modules(s),
         }
     })
@@ -4354,6 +4379,16 @@ fn confirmation_lines(face: Face, size: f32, text: &str, width: f32, count: usiz
 }
 
 fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
+    let mut out = default_hints(s);
+    if !s.typing && !s.keys && s.board.is_none() {
+        for (key, _) in &mut out {
+            *key = s.prefs.profile.hint(key);
+        }
+    }
+    out
+}
+
+fn default_hints(s: &State) -> Vec<(&'static str, &'static str)> {
     let b = if s.closes_tab() {
         ("B", "Cerrar pestaña")
     } else {
@@ -4462,7 +4497,11 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
         }
         Page::Edit => vec![("A", "Marcar"), b, ("X", "Guardar")],
         Page::Replace => vec![("A", "Sustituir"), b],
-        Page::Options => vec![("A", "Cambiar"), b, ("X", "Tema")],
+        Page::Options => vec![("A", "Cambiar"), b, ("X", "Apariencia")],
+        Page::Settings => vec![("A", "Abrir"), b],
+        Page::PadTest => return vec![("B", "Mantener para volver")],
+        Page::Controller | Page::Appearance => vec![("A", "Elegir"), b, ("X", "Restablecer")],
+        Page::Touch | Page::FileSettings => vec![("A", "Cambiar"), b],
         Page::Dock => vec![("A", "Cambiar"), b, ("X", "Restablecer")],
         Page::Controls => vec![("A", "Elegir"), b, ("X", "Bandeja")],
         Page::DesktopStatus => {
@@ -4511,7 +4550,12 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
         out.push(("Y", "Primero"));
     } else if page == Page::Library || page == Page::Files && s.files.searchable() {
         out.push(("Y", "Buscar"));
-    } else if !s.nav.editing() && !matches!(page, Page::Help | Page::Actions) {
+    } else if !s.nav.editing()
+        && !matches!(
+            page,
+            Page::Help | Page::Actions | Page::Appearance | Page::Controller
+        )
+    {
         out.push(("Y", "Ayuda"));
     }
     if s.items() > s.nav.per_page() {
@@ -4887,13 +4931,22 @@ pub(crate) fn pill(
 }
 
 fn side(s: &State, p: &Palette, l: &Layout, i: usize, area: Rect) -> Sheet {
-    thumbs(p, l, i, area, way_out(s), [false; 2])
+    thumbs(
+        p,
+        l,
+        i ^ usize::from(s.prefs.flip_sides),
+        area,
+        way_out(s),
+        [false; 2],
+    )
 }
 
 /// What B does here. The panel stays ready when it is only hidden.
 fn way_out(s: &State) -> (char, &'static str) {
     match s.nav.page() {
-        Page::Edit | Page::Visibility => (icons::X, "Descartar"),
+        Page::Edit | Page::Visibility | Page::Appearance | Page::Controller => {
+            (icons::X, "Descartar")
+        }
         // Leaving the progress screen cancels nothing.
         Page::Confirm if s.showing_copy() => (icons::X, "Volver"),
         Page::Replace | Page::Confirm | Page::Name => (icons::X, "Cancelar"),
@@ -5073,19 +5126,19 @@ pub const HELP: [Topic; 20] = [
     Topic {
         icon: icons::REPLACE,
         title: "Si las pulsaciones se repiten",
-        text: "Steam o Game\u{a0}Bar pueden duplicarlas. Apaga «Leer\u{a0}el\u{a0}mando» en Preferencias.",
+        text: "Steam o Game\u{a0}Bar pueden duplicarlas. Apaga «Leer\u{a0}el\u{a0}mando» en Panel y barra.",
         link: Some(Page::Options),
     },
     Topic {
         icon: icons::HAND,
         title: "Sin mando, con los pulgares",
-        text: "Salen botones a los lados. Ajusta su altura en Preferencias.",
-        link: Some(Page::Options),
+        text: "Ajusta la altura de los botones laterales o elige con la izquierda.",
+        link: Some(Page::Touch),
     },
     topic(
         icons::SEARCH,
         "Buscar aplicaciones y archivos",
-        "Toca la lupa o pulsa Y. En Archivos puedes seguir por las subcarpetas.",
+        "Toca la lupa o usa Buscar. En Archivos puedes seguir por las subcarpetas.",
     ),
     topic(
         icons::LOG_OUT,
@@ -5095,13 +5148,13 @@ pub const HELP: [Topic; 20] = [
     Topic {
         icon: icons::PANEL_BOTTOM,
         title: "Barra de escritorio",
-        text: "Elige los accesos y si la barra ocupa espacio. X recupera los accesos.",
+        text: "Elige los accesos y si la barra ocupa espacio. La flecha circular los restablece.",
         link: Some(Page::Dock),
     },
     Topic {
         icon: icons::FOLDER,
         title: "Tus carpetas",
-        text: "A entra. X abre las acciones. Con ← y → cambia de pestaña para copiar o mover.",
+        text: "A entra. Abre Acciones con los tres puntos. Con ← y → cambia de pestaña.",
         link: Some(Page::Files),
     },
     topic(
@@ -5117,13 +5170,13 @@ pub const HELP: [Topic; 20] = [
     Topic {
         icon: icons::SLIDERS_HORIZONTAL,
         title: "Bandeja del sistema",
-        text: "Toca la batería o pulsa X en Inicio o Ajustes. En la bandeja, X actualiza los datos.",
+        text: "Toca la batería o pulsa X en Inicio. En la bandeja, toca la flecha para actualizar.",
         link: Some(Page::Tray),
     },
     Topic {
         icon: icons::AUDIO_LINES,
         title: "Volumen de cada aplicación",
-        text: "A silencia la aplicación. Usa ← y → para ajustar el nivel. X actualiza.",
+        text: "A silencia la aplicación. Usa ← y → para ajustar el nivel.",
         link: Some(Page::Mixer),
     },
     topic(
@@ -5150,7 +5203,13 @@ pub(crate) mod tests {
     };
     use std::{collections::HashMap, sync::Arc};
 
-    const PAGES: [Page; 24] = [
+    const PAGES: [Page; 30] = [
+        Page::Settings,
+        Page::Appearance,
+        Page::Controller,
+        Page::FileSettings,
+        Page::Touch,
+        Page::PadTest,
         Page::Mixer,
         Page::Dock,
         Page::DesktopStatus,
@@ -5819,7 +5878,7 @@ pub(crate) mod tests {
             s.prefs.theme = theme;
             let f = frame(&s, 1280, 800);
             let name = &f.target(EXTRA).unwrap().name;
-            assert!(name.contains(theme.name()) && name.ends_with(theme.next().name()));
+            assert!(name.contains("Vista previa") && name.ends_with(theme.name()));
         }
     }
 
@@ -6069,6 +6128,28 @@ pub(crate) mod tests {
         let help = |page| hints(&state(page, 1)).contains(&("Y", "Ayuda"));
         assert!(help(Page::Windows) && help(Page::Controls));
         assert!(!help(Page::Actions));
+        assert!(!help(Page::Appearance) && !help(Page::Controller));
+    }
+
+    #[test]
+    fn remapped_hints_include_detail_views_but_exclude_text_entry() {
+        let mut s = state(Page::Confirm, 0);
+        s.prefs.profile.swap_banks = true;
+        s.prefs.profile.swap_xy = true;
+        s.work.prepare(
+            crate::tasks::Request::Change(crate::files::Operation::CreateFolder("Fotos".into())),
+            "Prueba",
+        );
+        assert!(hints(&s).contains(&("Y", "Detalles")));
+        s.work.begin_review();
+        assert!(hints(&s).contains(&("LB RB", "Leer")));
+        s.nav.push(Page::Files);
+        s.files
+            .finish(Some(crate::files::Listing::sample_documents()), None);
+        s.typing = true;
+        s.keys = true;
+        assert!(s.items() > 0);
+        assert!(hints(&s).contains(&("LB RB", "Mover")));
     }
 
     #[test]

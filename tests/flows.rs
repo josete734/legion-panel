@@ -468,11 +468,29 @@ fn practice_announces_all_ten_marks_without_changing_the_buttons() {
         let reset = frame.target(ui::EXTRA).unwrap();
         assert_eq!(
             reset.label(),
-            format!("Borrar las marcas. Zonas marcadas, {} de 10", i + 1)
+            format!(
+                "Borrar las marcas. Zonas marcadas, {} de 10. Tacto detectado en 0.",
+                i + 1
+            )
         );
         let status = if i < 6 { ", marcada" } else { ", marcado" };
         assert!(frame.target(id).unwrap().label().ends_with(status));
         assert!(frame.same_commands(&initial.targets));
+    }
+    for (i, id) in (ui::CARD..ui::CARD + 6)
+        .chain([ui::PREV, ui::NEXT, ui::BACK, ui::ACCEPT])
+        .enumerate()
+    {
+        s.press_from(id, true);
+        let frame = s.frame(None, 1280, 800);
+        assert!(frame.same_commands(&initial.targets));
+        assert_eq!(
+            frame.target(ui::EXTRA).unwrap().label(),
+            format!(
+                "Borrar las marcas. Zonas marcadas, 10 de 10. Tacto detectado en {}.",
+                i + 1
+            )
+        );
     }
     s.press(ui::EXTRA);
     let reset = s.frame(None, 1280, 800);
@@ -482,7 +500,7 @@ fn practice_announces_all_ten_marks_without_changing_the_buttons() {
             .target(ui::EXTRA)
             .unwrap()
             .label()
-            .ends_with("0 de 10")
+            .ends_with("0 de 10. Tacto detectado en 0.")
     );
     s.act(Action::Back);
     assert!(

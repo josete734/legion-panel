@@ -185,6 +185,7 @@ pub(super) struct Floating {
     owner: Window,
     work: Rect,
     colors: Palette,
+    reduced: bool,
     top: bool,
     board: Keyboard,
     dictation: Option<voice::Session>,
@@ -208,7 +209,7 @@ impl Floating {
             return None;
         }
         let work = work_area(owner.hwnd as HWND)?;
-        let colors = system_palette().unwrap_or_else(|| state.prefs.theme.palette(clock().hour));
+        let colors = system_palette().unwrap_or_else(|| state.prefs.palette(clock().hour));
         let board = Keyboard::new(Field::External, "");
         let (_, w, h) = floating_size(work.w, work.h);
         let top = kb::prefer_top(work, w, h, caret_rect(target));
@@ -252,6 +253,7 @@ impl Floating {
             owner,
             work,
             colors,
+            reduced: state.prefs.reduced(),
             top,
             board,
             dictation: None,
@@ -315,7 +317,11 @@ impl Floating {
     }
 
     fn begin_reveal(&mut self) {
-        if !self.colors.high && !calm() && unsafe { SetTimer(self.hwnd, MOTION, 12, None) } != 0 {
+        if !self.reduced
+            && !self.colors.high
+            && !calm()
+            && unsafe { SetTimer(self.hwnd, MOTION, 12, None) } != 0
+        {
             self.reveal = Some(now());
         }
     }

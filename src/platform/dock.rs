@@ -333,6 +333,8 @@ pub(super) struct Dock {
     home: bool,
     at_home: bool,
     theme: legion_panel::home::Theme,
+    style: legion_panel::settings::Style,
+    reduced: bool,
     modules: legion_panel::dock::Modules,
     timer: bool,
     last_release: u64,
@@ -404,6 +406,8 @@ impl Dock {
     /// create the strip must not take away the hotkey or the desktop.
     pub fn enable(&mut self, shell: &mut super::Shell, at_home: bool) -> bool {
         self.theme = shell.home_state().prefs.theme;
+        self.style = shell.home_state().prefs.style;
+        self.reduced = shell.home_state().prefs.reduced();
         self.modules = shell.home_state().prefs.modules;
         self.covers = shell.rehearsing() && !shell.home_state().prefs.taskbar;
         self.copy = shell.copy_percent();
@@ -523,7 +527,8 @@ impl Dock {
         let tray = self.covers.then(|| cover::taskbar(screen)).flatten();
         let covered = tray.map_or(0, |(_, h)| h);
         let current = clock();
-        let palette = system_palette().unwrap_or_else(|| self.theme.palette(current.hour));
+        let palette =
+            system_palette().unwrap_or_else(|| self.style.palette(self.theme, current.hour));
         let floor = match tray {
             Some(_) => Rect::new(work.x, work.y, work.w, screen.bottom() - work.y),
             None => work,
@@ -746,7 +751,10 @@ impl Dock {
         self.finish_motion();
         self.clear_buttons();
         self.folded = !self.folded;
-        if !calm() && !status.palette.high && unsafe { SetTimer(self.hwnd, MOTION, 12, None) != 0 }
+        if !self.reduced
+            && !calm()
+            && !status.palette.high
+            && unsafe { SetTimer(self.hwnd, MOTION, 12, None) != 0 }
         {
             self.motion = Some(Motion {
                 from: self.draw(status, None),
@@ -778,6 +786,7 @@ impl Dock {
         self.finish_motion();
         let to = self.draw(status, None);
         if !status.palette.high
+            && !self.reduced
             && !calm()
             && !self.buttons.is_empty()
             && let Some((_, _, from)) = self.shown.as_mut()

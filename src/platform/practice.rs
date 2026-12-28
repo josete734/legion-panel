@@ -6,6 +6,12 @@ use super::{
 };
 use legion_panel::{desktop, input::Action, practice::Practice};
 
+/// Tablet-generated mouse events also include pens. Only bit 7 distinguishes
+/// a touch contact. See Microsoft "System Events and Mouse Messages".
+fn touch_contact(extra: usize) -> bool {
+    extra as u32 & 0xffff_ff80 == 0xff51_5780
+}
+
 pub(super) fn run(hwnd: HWND) {
     // The foreground may change during setup. Never restore this window on blur.
     let epoch = SESSION.id();
@@ -27,6 +33,7 @@ pub(super) fn run(hwnd: HWND) {
     let mut next_check = now() + 450;
     let (mut next_scan, mut next_paint) = (0, 0);
     let mut dirty = false;
+    let (mut finger, mut released) = (None, None);
     let mut msg = MSG::default();
     while let Some(found) = next(&mut msg, view.moving()) {
         if !SESSION.valid(epoch) || unsafe { GetForegroundWindow() != hwnd || IsIconic(hwnd) != 0 }
@@ -41,6 +48,21 @@ pub(super) fn run(hwnd: HWND) {
         let ours = msg.hwnd == hwnd || unsafe { IsChild(hwnd, msg.hwnd) != 0 };
         if ours {
             view.follow(&msg);
+            match msg.message {
+                WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                    finger = touch_contact(unsafe { GetMessageExtraInfo() } as usize)
+                        .then_some(msg.hwnd as isize);
+                    released = None;
+                }
+                WM_LBUTTONUP => {
+                    released = finger.take().filter(|h| {
+                        *h == msg.hwnd as isize
+                            && touch_contact(unsafe { GetMessageExtraInfo() } as usize)
+                    });
+                }
+                WM_CANCELMODE | WM_KEYDOWN | RESIZE | DEVICE => (finger, released) = (None, None),
+                _ => {}
+            }
         }
         match msg.message {
             DISMISS if msg.hwnd == hwnd => break,
@@ -60,8 +82,9 @@ pub(super) fn run(hwnd: HWND) {
             }
             CLICK if msg.hwnd == hwnd => {
                 let id = wp & (AGAIN - 1);
+                let touch = released.take() == Some(l);
                 if wp >> 16 == generation() && view.owns(id, l) {
-                    if state.press(id) {
+                    if state.press_from(id, touch) {
                         break;
                     }
                     view.show(state.frame(palette, w, h), false);
@@ -128,4 +151,14 @@ pub(super) fn run(hwnd: HWND) {
         KillTimer(hwnd, INPUT_TIMER);
     }
     view.clear();
+}
+
+#[test]
+fn a_pen_is_not_a_touch_contact() {
+    assert!(!touch_contact(0));
+    for id in 0..128 {
+        assert!(!touch_contact(0xff51_5700 | id));
+        assert!(touch_contact(0xff51_5780 | id));
+        assert!(!touch_contact(0x0151_5780 | id));
+    }
 }

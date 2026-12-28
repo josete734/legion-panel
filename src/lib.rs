@@ -24,6 +24,7 @@ pub mod panel;
 pub mod practice;
 pub mod rescue;
 pub mod running;
+pub mod settings;
 pub mod shell_policy;
 pub mod stage;
 pub mod startup;

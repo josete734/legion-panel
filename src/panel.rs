@@ -28,6 +28,12 @@ pub enum Page {
     Preview,
     Name,
     Confirm,
+    Settings,
+    Appearance,
+    FileSettings,
+    Controller,
+    Touch,
+    PadTest,
 }
 
 fn rows_of(n: usize, count: usize) -> Vec<usize> {
@@ -53,7 +59,13 @@ impl Page {
             Self::Replace => "¿Cuál sustituyes?",
             Self::Matches => "Elige la ventana",
             Self::Game => "Antes de jugar",
-            Self::Options => "Preferencias",
+            Self::Options => "Panel y barra",
+            Self::Settings => "Preferencias",
+            Self::Appearance => "Apariencia",
+            Self::FileSettings => "Vista de archivos",
+            Self::Controller => "Mando",
+            Self::Touch => "Controles táctiles",
+            Self::PadTest => "Probar el mando",
             Self::Dock => "Barra de escritorio",
             Self::DesktopStatus => "Estado del escritorio",
             Self::Files => "Archivos",
@@ -83,6 +95,12 @@ impl Page {
             | Self::Game => 1,
             Self::Music => 2,
             Self::Controls
+            | Self::Settings
+            | Self::Appearance
+            | Self::FileSettings
+            | Self::Controller
+            | Self::Touch
+            | Self::PadTest
             | Self::Options
             | Self::Dock
             | Self::DesktopStatus
@@ -121,6 +139,8 @@ impl Page {
             Self::Music => rows_of(4, count),
             Self::Controls if count == CONTROLS => vec![1, 1, 5, 1, 1, 1],
             Self::Tray if count == TRAY => vec![2, 2, 1, 1, 1, 1, 1],
+            Self::Appearance if count == 11 => vec![5, 1, 1, 1, 1, 2],
+            Self::PadTest => rows_of(2, count),
             _ => vec![1; count],
         }
     }
@@ -132,6 +152,8 @@ impl Page {
             Self::Tray => matches!(index, 4 | 5),
             Self::Mixer => true,
             Self::Options => matches!(index, 5 | 6),
+            Self::Appearance => (5..9).contains(&index),
+            Self::FileSettings | Self::Controller | Self::Touch => index < 4,
             _ => false,
         }
     }

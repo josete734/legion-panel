@@ -232,6 +232,8 @@ pub(super) struct Home {
     lift: Option<home::Lift>,
     pins: Vec<Pin>,
     theme: home::Theme,
+    contrast: Option<legion_panel::ui::Palette>,
+    reduced: bool,
     /// Whether the one of Windows is in sight, below the bar.
     taskbar: bool,
     pins_changed: bool,
@@ -305,6 +307,8 @@ impl Home {
                 lift: None,
                 pins: Vec::new(),
                 theme: home::Theme::Auto,
+                contrast: None,
+                reduced: false,
                 taskbar: false,
                 pins_changed: false,
                 restore_focus: None,
@@ -339,9 +343,16 @@ impl Home {
     }
 
     pub fn refresh_pins(&mut self, state: &State) -> bool {
-        let look = (state.prefs.theme, state.prefs.taskbar);
-        let changed = (self.theme, self.taskbar) != look;
-        (self.theme, self.taskbar) = look;
+        let palette = state.prefs.palette(state.clock.hour);
+        let look = (
+            state.prefs.theme,
+            state.prefs.taskbar,
+            palette.high.then_some(palette),
+            state.prefs.reduced(),
+        );
+        let changed = (self.theme, self.taskbar, self.contrast, self.reduced) != look;
+        (self.theme, self.taskbar, self.contrast, self.reduced) = look;
+        self.input.configure(state.prefs.profile.reserved());
         self.pins_changed |= changed;
         if home::current(&self.pins, state) {
             return changed;
@@ -406,6 +417,7 @@ impl Home {
         if elapsed >= home::ICON_MS
             || !self.active()
             || self.focus() != Some(index)
+            || self.reduced
             || calm()
             || system_palette().is_some()
         {
@@ -504,6 +516,7 @@ impl Home {
         if let Some(index) = entered
             && self.active()
             && self.focus() == Some(index)
+            && !self.reduced
             && !calm()
             && unsafe { SetTimer(self.hwnd, ICON, 16, None) } != 0
         {
@@ -538,7 +551,7 @@ impl Home {
             area,
             room,
             clock: clock(),
-            palette: system_palette(),
+            palette: system_palette().or(self.contrast),
             focus: if self.active() { self.focus() } else { None },
         };
         let moved = self.frame.as_ref().is_none_or(|f| f.area != area);

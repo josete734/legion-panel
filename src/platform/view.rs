@@ -178,6 +178,7 @@ fn place_buttons(moves: &[(HWND, Rect)]) {
 }
 
 pub struct View {
+    pub reduced: bool,
     hwnd: HWND,
     status: HWND,
     children: [HWND; LIMIT],
@@ -204,6 +205,7 @@ pub struct View {
 impl View {
     pub fn new(hwnd: HWND) -> Self {
         Self {
+            reduced: false,
             hwnd,
             status: null_mut(),
             children: [null_mut(); LIMIT],
@@ -295,7 +297,9 @@ impl View {
             self.clock = Instant::now();
         }
         let now = self.now();
-        let stage = self.stage.get_or_insert_with(|| Stage::new(now, calm()));
+        let reduced = self.reduced || frame.palette.high || calm();
+        let stage = self.stage.get_or_insert_with(|| Stage::new(now, reduced));
+        stage.set_calm(reduced);
         if solid != self.solid {
             self.solid = solid;
             stage.refresh();
