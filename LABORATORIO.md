@@ -27,7 +27,7 @@ La medida **equipo** solo lee la arquitectura, la edición, la compilación y la
 |---|---|---|
 | Antes de abrir el panel | `.\Laboratorio.exe base` | Explorer responde, sin ventanas del panel ni sustitución configurada. |
 | Antes de abrir el panel, con los desplegables cerrados | `.\Laboratorio.exe bandeja` | Lo anterior y al menos un botón compatible estable. |
-| Abre `Escritorio.exe`. Cierra el menú superpuesto y mantén visibles Inicio y la barra | `.\Laboratorio.exe ensayo` | Explorer sigue respondiendo. El panel, Inicio y la barra pertenecen al mismo proceso supervisado. |
+| Abre `Escritorio.exe`. Si solo ves la barra o hay un menú abierto, pulsa Ctrl + Mayús + F9 para mostrar Inicio. Mantén visibles Inicio y la barra durante las dos lecturas | `.\Laboratorio.exe ensayo` | Explorer sigue respondiendo. El panel, Inicio y la barra pertenecen al mismo proceso supervisado. |
 | Tras elegir «Salir del ensayo» | `.\Laboratorio.exe base` | Explorer responde y ya no hay ventanas del panel. |
 | Repite el ensayo y sal con Ctrl + Mayús + F11 | `.\Laboratorio.exe base` | El mismo resultado. Prueba también Inicio y una carpeta de Windows. |
 
