@@ -20,7 +20,10 @@ use legion_panel::{
     launch::{self, App, FavoriteEditor},
     media::{self, Command, Watch},
     mixer,
-    panel::{Deadline, Effect, Guard, MUSIC, PAD_SETTING, Page, is_game_client, move_origin_last},
+    panel::{
+        CONTROLS, Deadline, Effect, Guard, MUSIC, PAD_SETTING, Page, is_game_client,
+        move_origin_last,
+    },
     tasks::{Command as Task, Copying, Menu, Request, Target as Subject},
     tray,
     ui::*,
@@ -128,6 +131,8 @@ const UNCHECKED: &str = "Comprueba el destino antes de volver a intentarlo.";
 const CHOOSE_DESTINATION: &str = "Elige el destino en la otra pestaña y pulsa «Pegar aquí».";
 const TOO_DEEP: &str = "Se alcanzó el límite de carpetas. Vuelve al nivel anterior.";
 const NO_LIGHT: &str = "El brillo no se puede cambiar desde aquí. Prueba en «Pantalla».";
+/// The last row of the settings.
+const LEAVE: usize = CONTROLS - 1;
 /// Readings of the brightness before giving it up on a page.
 const LIGHT_TRIES: u8 = 3;
 
@@ -1052,7 +1057,12 @@ impl Shell {
         if let Some(page) = page {
             self.s.nav.tab(page.tab());
             self.s.nav.select(0);
-            if page == Page::Files {
+            if page == Page::Actions {
+                // How to leave, that hangs from its row in the settings.
+                self.s.nav.tab(Page::Controls.tab());
+                self.s.nav.select(LEAVE);
+                self.control(LEAVE);
+            } else if page == Page::Files {
                 self.files(None);
             } else if page == Page::Library {
                 self.s.nav.select(self.s.favorites.len());
@@ -1940,7 +1950,11 @@ impl Shell {
                 Page::Actions | Page::Name | Page::Confirm | Page::Preview
             )
         {
-            self.s.nav.back();
+            if self.s.nav.back() == Effect::Return {
+                // Straight from Home: there is nothing under it.
+                self.s.work.close();
+                return self.back_to_origin();
+            }
         }
         self.s.work.close();
         self.rearm_pad();
@@ -2099,6 +2113,15 @@ impl Shell {
             (Task::CloseTab, _) => {
                 self.leave_actions();
                 self.switch_files(true);
+            }
+            (Task::Leave, _) => self.quit(),
+            (Task::Power, _) if self.copy_holds_exit() => (),
+            (Task::Power, _) => {
+                if launch::end_session(|| self.may_write()) {
+                    self.hide();
+                } else if self.permitted() && self.active() {
+                    self.tell("Windows no pudo abrir su diálogo de apagado.");
+                }
             }
             (Task::CancelTransfer, _) => {
                 self.s.work.transfer = None;
@@ -2782,7 +2805,8 @@ impl Shell {
                 self.s.nav.push(Page::DesktopStatus);
                 self.read_status();
             }
-            9 => self.quit(),
+            LEAVE if self.s.rehearsal => self.open_menu(Menu::leave()),
+            LEAVE => self.quit(),
             _ => self.slider_hint(),
         }
     }

@@ -3522,7 +3522,7 @@ impl<'a> Pen<'a> {
             Row {
                 mark: Lead::Glyph(icons::POWER, self.p.red),
                 title: if s.rehearsal {
-                    "Salir del ensayo"
+                    "Salir o apagar"
                 } else {
                     "Salir del panel"
                 }
@@ -6646,13 +6646,20 @@ pub(crate) mod tests {
                     .name
                     .contains("Estado del escritorio")
             );
-            assert!(
-                frame
-                    .target(CARD + 9)
-                    .unwrap()
-                    .name
-                    .contains("Salir del ensayo")
+            assert_eq!(
+                frame.target(CARD + 9).unwrap().name,
+                "Salir o apagar, Ctrl + Mayús + F11"
             );
+        }
+        s.work.menu = Some(crate::tasks::Menu::leave());
+        s.nav.push(Page::Actions);
+        for (w, h) in SCREENS {
+            let frame = frame(&s, w, h);
+            check(&frame, "leaving");
+            let name = |at| &*frame.target(CARD + at).unwrap().name;
+            assert_eq!(name(0), "Apagar o reiniciar…");
+            assert_eq!(name(1), "Salir del escritorio");
+            assert!(frame.target(CARD + 2).is_none());
         }
     }
 

@@ -41,6 +41,10 @@ pub enum Command {
     CancelTransfer,
     CopyStatus,
     CloseTab,
+    /// To the dialog of Windows, that turns it off or restarts it.
+    Power,
+    /// Ends the desktop. What was behind it goes on.
+    Leave,
 }
 impl Command {
     pub fn label(self) -> (&'static str, char) {
@@ -83,6 +87,8 @@ impl Command {
             CancelTransfer => ("Cancelar transferencia", icons::X),
             CopyStatus => ("Ver progreso", icons::LAYERS),
             CloseTab => ("Cerrar pestaña", icons::X),
+            Power => ("Apagar o reiniciar…", icons::POWER),
+            Leave => ("Salir del escritorio", icons::LOG_OUT),
         }
     }
 }
@@ -94,6 +100,7 @@ pub enum Target {
     /// What was marked when the menu opened.
     Marked(Vec<Item>),
     Directory,
+    Desktop,
 }
 #[derive(Clone, Debug)]
 pub struct Menu {
@@ -124,6 +131,15 @@ impl Menu {
             note: w.title.clone(),
             target: Target::Window(w),
             entries,
+        }
+    }
+
+    pub fn leave() -> Self {
+        Self {
+            title: "Escritorio".into(),
+            note: String::new(),
+            target: Target::Desktop,
+            entries: vec![Command::Power, Command::Leave],
         }
     }
 

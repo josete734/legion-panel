@@ -622,6 +622,10 @@ mod mac {
         s.rehearsal = true;
         s.nav.select(8);
         show("supervised", &s);
+        s.work.menu = Some(legion_panel::tasks::Menu::leave());
+        s.nav.push(Page::Actions);
+        show("leaving", &s);
+        s.nav.back();
         s.nav.push(Page::DesktopStatus);
         s.finish_reading(
             legion_panel::shell_policy::Report::Observed {

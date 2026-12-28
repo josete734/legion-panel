@@ -379,6 +379,10 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
                         }
                         HomeAction::Exit => {
                             dock.before_capture();
+                            shell.open_at(Some(legion_panel::panel::Page::Actions));
+                        }
+                        HomeAction::Close => {
+                            dock.before_capture();
                             shell.quit();
                         }
                     }

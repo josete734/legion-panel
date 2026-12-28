@@ -26,7 +26,10 @@ pub struct Home {
 pub enum Action {
     Open(Page),
     Favorite(usize),
+    /// Its button, that asks how.
     Exit,
+    /// Something else ends it, without asking.
+    Close,
 }
 
 impl Action {
@@ -34,7 +37,7 @@ impl Action {
         match self {
             Self::Open(page) => page.title(),
             Self::Favorite(slot) => pins.get(slot).map_or("Aplicación", |p| &p.app.name),
-            Self::Exit => "Salir del ensayo",
+            Self::Exit | Self::Close => "Salir o apagar",
         }
     }
 

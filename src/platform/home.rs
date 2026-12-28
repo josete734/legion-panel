@@ -734,7 +734,7 @@ impl Home {
         if now() >= self.next_check {
             if !desktop::allowed() {
                 self.stop_pad();
-                return Some(Action::Exit);
+                return Some(Action::Close);
             }
             self.next_check = now() + 450;
             if !self.active() {
@@ -789,7 +789,7 @@ impl Home {
 
     pub fn handle(&mut self, msg: &MSG) -> Option<Action> {
         match msg.message {
-            EXIT => return Some(Action::Exit),
+            EXIT => return Some(Action::Close),
             LOWER => {
                 // A second hotkey may have arrived before this posted message.
                 if self.available && unsafe { GetWindowLongPtrW(self.hwnd, SUMMONED) } == 0 {
@@ -1029,7 +1029,7 @@ mod tests {
             SendMessageW(hwnd, WM_CLOSE, 0, 0);
             assert_ne!(PeekMessageW(&mut close, hwnd, EXIT, EXIT, PM_REMOVE), 0);
         }
-        assert_eq!(home.handle(&close), Some(Action::Exit));
+        assert_eq!(home.handle(&close), Some(Action::Close));
         drop(home);
         assert_eq!(unsafe { IsWindow(hwnd) }, 0);
     }

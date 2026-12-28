@@ -734,6 +734,12 @@ pub fn open_settings(section: &str, permit: impl FnOnce() -> bool) -> bool {
     settings_uri(section).is_some_and(|uri| dispatch(uri.as_ref(), permit, os::open))
 }
 
+/// The dialog of Windows to turn it off, restart it or put it to sleep. The
+/// panel does none of that by itself.
+pub fn end_session(permit: impl Fn() -> bool) -> bool {
+    os::end_session(&permit)
+}
+
 pub(crate) fn normalize(s: &str) -> String {
     s.to_lowercase()
         .chars()
@@ -977,6 +983,9 @@ mod os {
     pub fn activate(_: &str, _: &dyn Fn() -> bool) -> Option<bool> {
         None
     }
+    pub fn end_session(_: &dyn Fn() -> bool) -> bool {
+        false
+    }
     pub fn open(_: &std::ffi::OsStr) -> bool {
         false
     }
@@ -999,7 +1008,9 @@ mod os {
             FOLDERID_ProgramFilesX86, FOLDERID_Windows, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
             ShellExecuteW,
         },
-        Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        Win32::UI::WindowsAndMessaging::{
+            AllowSetForegroundWindow, GetShellWindow, GetWindowThreadProcessId, SW_SHOWNORMAL,
+        },
         core::w,
     };
 
@@ -1088,6 +1099,30 @@ mod os {
                 }
                 .is_ok(),
         )
+    }
+
+    /// Explorer shows it, so without Explorer there is none.
+    pub fn end_session(permit: &dyn Fn() -> bool) -> bool {
+        use windows::Win32::{
+            System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+            UI::Shell::{IShellDispatch, Shell},
+        };
+        let mut explorer = 0;
+        // SAFETY: the foreground panel owns its COM apartment, and a window
+        // that is gone leaves the identifier at zero.
+        unsafe {
+            GetWindowThreadProcessId(GetShellWindow(), &mut explorer);
+            let Ok(shell) =
+                CoCreateInstance::<_, IShellDispatch>(&Shell, None, CLSCTX_INPROC_SERVER)
+            else {
+                return false;
+            };
+            // Only Explorer may take the focus from the panel.
+            explorer != 0
+                && permit()
+                && AllowSetForegroundWindow(explorer) != 0
+                && shell.ShutdownWindows().is_ok()
+        }
     }
 
     pub fn open(target: &OsStr) -> bool {
