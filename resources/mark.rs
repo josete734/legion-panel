@@ -23,6 +23,18 @@ fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
 fn glyph(name: &str, x: f32, y: f32) -> (f32, Color) {
     let white = [255., 255., 255.];
     match name {
+        "instalar" => {
+            let shaft = rounded(x, y + 0.097, 0.052, 0.188, 0.025);
+            let head = rounded(
+                (x.abs() + y - 0.134) * 0.707,
+                (x.abs() - y - 0.045) * 0.707,
+                0.050,
+                0.162,
+                0.024,
+            );
+            let line = rounded(x, y - 0.264, 0.264, 0.042, 0.032);
+            (shaft.min(head).min(line), white)
+        }
         "rescate" => {
             let ring = (x.hypot(y) - 0.235).abs() - 0.083;
             let gap = (x.abs() - y.abs()).abs() - 0.055;
@@ -76,6 +88,7 @@ fn sample(name: &str, x: f32, y: f32, n: u32) -> Option<Color> {
     }
     let [light, middle, base] = match name {
         "practicar" => MINT,
+        "instalar" => [[134., 115., 248.], [75., 58., 195.], [40., 24., 105.]],
         "escritorio" => SKY,
         "rescate" => CORAL,
         "bandeja" => AMBER,

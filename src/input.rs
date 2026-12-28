@@ -105,6 +105,33 @@ impl Profile {
     }
 }
 
+/// Probe only when the owning window is in the foreground.
+#[cfg(windows)]
+pub fn read_pad(selected_pad: Option<usize>) -> [Option<Sample>; 4] {
+    use windows_sys::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
+    let mut pads = [None; 4];
+    for (i, p) in pads.iter_mut().enumerate() {
+        if selected_pad.is_some_and(|slot| slot != i) {
+            continue;
+        }
+        let mut raw = XINPUT_STATE::default();
+        if unsafe { XInputGetState(i as u32, &mut raw) } == 0 {
+            let v = raw.Gamepad;
+            *p = Some(Sample {
+                buttons: v.wButtons,
+                x: v.sThumbLX,
+                y: v.sThumbLY,
+                rx: v.sThumbRX,
+                ry: v.sThumbRY,
+                lt: v.bLeftTrigger,
+                rt: v.bRightTrigger,
+            });
+            break;
+        }
+    }
+    pads
+}
+
 #[derive(Default, Copy, Clone, Debug)]
 pub struct Sample {
     pub buttons: u16,

@@ -161,51 +161,9 @@ fn save(path: &Path, report: &str) -> io::Result<()> {
     file.sync_all()
 }
 
-const CONTENTS: [&str; 11] = [
-    "Escritorio.exe",
-    "LABORATORIO.md",
-    "LEEME.txt",
-    "Laboratorio.exe",
-    "Practicar.exe",
-    "legion-panel.exe",
-    "licenses/dependencies.txt",
-    "licenses/llvm-mingw.txt",
-    "licenses/rust-library.html",
-    "scripts/create-shortcut.ps1",
-    "scripts/verify-windows.ps1",
-];
-
-/// Only the built-in inventory can name a file. Parse the entire manifest
-/// before opening any member, so a malformed line cannot widen the read.
-#[cfg(any(windows, test))]
-fn manifest_matches(manifest: &str, mut digest: impl FnMut(&str) -> Option<[u8; 32]>) -> bool {
-    let mut expected = [None; CONTENTS.len()];
-    for line in manifest.lines() {
-        let Some((hex, name)) = line.split_once("  ") else {
-            return false;
-        };
-        let Some(i) = CONTENTS.iter().position(|&s| s == name) else {
-            return false;
-        };
-        if expected[i].is_some() || hex.len() != 64 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
-            return false;
-        }
-        let mut bytes = [0; 32];
-        for (index, byte) in bytes.iter_mut().enumerate() {
-            let at = index * 2;
-            let Ok(value) = u8::from_str_radix(&hex[at..at + 2], 16) else {
-                return false;
-            };
-            *byte = value;
-        }
-        expected[i] = Some(bytes);
-    }
-    expected.iter().all(Option::is_some)
-        && CONTENTS
-            .iter()
-            .zip(expected)
-            .all(|(name, wanted)| digest(name) == wanted)
-}
+use legion_panel::distribution::CONTENTS;
+#[cfg(test)]
+use legion_panel::distribution::manifest_matches;
 
 fn run() -> Result<u8, u8> {
     let mut args = std::env::args_os().skip(1);
@@ -331,97 +289,15 @@ mod platform {
         core::w,
     };
 
-    fn sha256(bytes: &[u8]) -> Option<[u8; 32]> {
-        // Windows 10 and later provide a built-in SHA-256 CNG pseudo-handle.
-        // https://learn.microsoft.com/windows/win32/seccng/cng-algorithm-pseudo-handles
-        use std::ffi::c_void;
-        const SHA256: *mut c_void = 0x41usize as _;
-        #[link(name = "bcrypt")]
-        unsafe extern "system" {
-            fn BCryptHash(
-                algorithm: *mut c_void,
-                key: *const u8,
-                key_len: u32,
-                input: *const u8,
-                len: u32,
-                output: *mut u8,
-                size: u32,
-            ) -> i32;
-        }
-        let mut sum = [0; 32];
-        let len = u32::try_from(bytes.len()).ok()?;
-        // SAFETY: unkeyed operation, no callbacks or retained buffers. The
-        // pseudo-handle is defined by the Windows SDK and must not be closed.
-        let result =
-            unsafe { BCryptHash(SHA256, null(), 0, bytes.as_ptr(), len, sum.as_mut_ptr(), 32) };
-        (result == 0).then_some(sum)
-    }
-
-    fn local_package() -> Option<bool> {
-        use std::{
-            io::Read,
-            os::windows::fs::{MetadataExt, OpenOptionsExt},
-            path::{Component, Prefix},
-        };
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
-            GetDriveTypeW,
-        };
-        let exe = std::env::current_exe().ok()?;
-        let root = exe.parent()?;
-        let Component::Prefix(prefix) = root.components().next()? else {
-            return None;
-        };
-        let Prefix::Disk(letter) = prefix.kind() else {
-            return None;
-        };
-        let drive = [letter as u16, b':' as u16, b'\\' as u16, 0];
-        // SAFETY: drive is a local, NUL-terminated drive root.
-        if !matches!(unsafe { GetDriveTypeW(drive.as_ptr()) }, 2 | 3) {
-            return None;
-        }
-        let directory = |path: &Path| {
-            std::fs::symlink_metadata(path).is_ok_and(|m| {
-                m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
-            })
-        };
-        if !root.ancestors().all(directory)
-            || !directory(&root.join("licenses"))
-            || !directory(&root.join("scripts"))
-        {
-            return None;
-        }
-        let read = |name: &str, limit: u64| {
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(root.join(name))
-                .ok()?;
-            let metadata = file.metadata().ok()?;
-            if !metadata.is_file()
-                || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-                || metadata.len() == 0
-                || metadata.len() > limit
-            {
-                return None;
-            }
-            let mut data = Vec::new();
-            file.take(limit + 1).read_to_end(&mut data).ok()?;
-            (data.len() as u64 == metadata.len()).then_some(data)
-        };
-        let manifest = read("SHA256SUMS.txt", 4096)?;
-        let text = std::str::from_utf8(&manifest).ok()?;
-        Some(manifest_matches(text, |name| {
-            sha256(&read(name, 16 << 20)?)
-        }))
-    }
+    use legion_panel::distribution::current_package;
+    #[cfg(test)]
+    use legion_panel::distribution::sha256;
 
     pub fn package() -> Result<bool, u8> {
         if !legion_panel::desktop::allowed() {
             return Err(10);
         }
-        let result = local_package().unwrap_or(false);
+        let result = current_package();
         legion_panel::desktop::allowed().then_some(result).ok_or(10)
     }
 

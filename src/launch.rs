@@ -68,6 +68,10 @@ pub(crate) enum Folder {
     /// What opens when the user signs in.
     #[cfg(windows)]
     Startup,
+    #[cfg(windows)]
+    UserPrograms,
+    #[cfg(windows)]
+    StartMenuPrograms,
 }
 
 /// What Windows and the applications go on looking for where it was. Explorer
@@ -1035,6 +1039,8 @@ mod os {
             Folder::SavedGames => windows_sys::Win32::UI::Shell::FOLDERID_SavedGames,
             Folder::OneDrive => windows_sys::Win32::UI::Shell::FOLDERID_OneDrive,
             Folder::Startup => windows_sys::Win32::UI::Shell::FOLDERID_Startup,
+            Folder::UserPrograms => windows_sys::Win32::UI::Shell::FOLDERID_UserProgramFiles,
+            Folder::StartMenuPrograms => windows_sys::Win32::UI::Shell::FOLDERID_Programs,
         };
         let mut raw = null_mut();
         // Do not probe a redirected folder while simply building the catalog.

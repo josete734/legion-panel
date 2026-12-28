@@ -2,6 +2,7 @@
 from hashlib import sha256
 from pathlib import Path
 import json
+import os
 import shutil
 import struct
 import subprocess
@@ -51,6 +52,7 @@ def executable(exe: Path, version: str) -> bytes:
     manifest = (ROOT / "resources/panel.manifest").read_bytes()
     identity = exe.name
     variants = {"practicar.exe": (b"LegionPractice", b"Practicar"),
+                "instalar.exe": (b"LegionSetup", b"Instalar"),
                 "escritorio.exe": (b"LegionDesktop", b"Escritorio"),
                 "rescate.exe": (b"LegionRescue", b"Rescate"),
                 "laboratorio.exe": (b"LegionLab", b"Laboratorio"),
@@ -58,6 +60,10 @@ def executable(exe: Path, version: str) -> bytes:
     if identity in variants:
         product, suffix = variants[identity]
         manifest = manifest.replace(b"LegionPanel", product).replace(b"Legion Panel", b"Legion Panel - " + suffix)
+    if identity == "instalar.exe":
+        manifest = manifest.split(b"</assembly>")[0]
+        if b'Microsoft.Windows.Common-Controls" version="6.0.0.0"' not in binary:
+            raise SystemExit("Setup requires version 6 common controls")
     if (manifest not in binary or f'version="{version}.0"'.encode() not in manifest
             or (version + "\0").encode("utf-16le") not in binary
             or (identity + "\0").encode("utf-16le") not in binary):
@@ -127,7 +133,13 @@ def executable(exe: Path, version: str) -> bytes:
                   "MonitorFromWindow", "DwmGetWindowAttribute", "SendMessageTimeoutW", "SafeArrayGetElement"}
         if forbidden & imports or not probes <= imports:
             raise SystemExit("Unexpected capabilities in the lab probe")
+    if identity == "instalar.exe":
+        setup = {"BCryptHash", "TaskDialogIndirect", "CreateMutexW", "SHGetKnownFolderPath",
+                 "GetThreadDesktop", "GetUserObjectInformationW", "SetFileInformationByHandle"}
+        if not setup <= imports:
+            raise SystemExit(f"Missing setup protections: {sorted(setup - imports)}")
     required = {"practicar.exe": input_apis, "escritorio.exe": rescue_apis,
+                "instalar.exe": input_apis | {"GetShellWindow"},
                 "rescate.exe": {"GetShellWindow"},
                 "laboratorio.exe": {"GetShellWindow"},
                 "bandeja.exe": {"GetShellWindow", "Shell_NotifyIconW"},
@@ -173,6 +185,38 @@ def package(exe: Path) -> None:
     write_archive(f"Legion-Panel-{version}-win-x64", files)
     write_archive(f"Legion-Bandeja-{version}-win-x64", tray)
     write_archive(f"Legion-Rescate-{version}-win-x64", rescue)
+    write_setup(exe, version, files)
+
+
+def write_setup(exe: Path, version: str, files: dict[str, bytes]) -> None:
+    """Rebuild only the installer with the verified portable files linked in.
+
+    The compiler tracks include_bytes! as an input. An ordinary cargo build
+    yields an inert setup stub, never a copy with last release's payload.
+    """
+    exe = exe.resolve()
+    if exe.parent.name != "release" or exe.parents[1].name != "x86_64-pc-windows-gnullvm":
+        raise SystemExit("Use the release target from scripts/windows.sh")
+    members = [files["SHA256SUMS.txt"]]
+    members.extend(files[k] for k in sorted(files) if k != "SHA256SUMS.txt")
+    if len(members) != 12 or len(members[0]) > 4096 or any(not 0 < len(b) <= 16 << 20 for b in members):
+        raise SystemExit("Unexpected setup inventory")
+    data = b"LPSET01\0" + b"".join(struct.pack("<I", len(b)) + b for b in members)
+    resource = exe.parent / "legion-panel.payload"
+    if not resource.is_file() or resource.read_bytes() != data:
+        resource.write_bytes(data)
+    subprocess.run(["cargo", "rustc", "--offline", "--locked", "--release", "--target",
+                    exe.parents[1].name, "--bin", "instalar", "--", "--cfg", "bundled_setup"],
+                   env={**os.environ, "LEGION_SETUP_PAYLOAD": str(resource),
+                        "CARGO_TARGET_DIR": str(exe.parents[2])}, cwd=ROOT, check=True)
+    binary = executable(exe.with_name("instalar.exe"), version)
+    if binary.count(data) != 1:
+        raise SystemExit("Expected exactly one copy of the complete verified payload")
+    setup = OUT / f"Legion-Instalar-{version}-win-x64.exe"
+    setup.write_bytes(binary)
+    digest = sha256(binary).hexdigest()
+    setup.with_suffix(".exe.sha256").write_text(f"{digest}  {setup.name}\n")
+    print(f"{setup} ({setup.stat().st_size} bytes)\n{digest}")
 
 
 def write_archive(name: str, files: dict[str, bytes]) -> None:

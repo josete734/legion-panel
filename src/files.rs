@@ -25,7 +25,7 @@ pub use ops::{
     thousands, valid_name,
 };
 #[cfg(windows)]
-pub(crate) use ops::{discard, identity, link_fields, lock_chain};
+pub(crate) use ops::{discard, identity, link_fields, lock_chain, rename};
 
 /// How many of a folder are listed, and how many results a search shows.
 const LIMIT: usize = 20_000;

@@ -1,6 +1,5 @@
 use legion_panel::{
     canvas::Image,
-    input::Sample,
     layout::Rect,
     ui::{Clock, Palette},
 };
@@ -28,7 +27,6 @@ pub use windows_sys::{
             Input::{
                 KeyboardAndMouse::*,
                 Touch::{GESTURECONFIG, SetGestureConfig},
-                XboxController::{XINPUT_STATE, XInputGetState},
             },
             WindowsAndMessaging::*,
         },
@@ -60,29 +58,7 @@ pub fn from_rect(r: RECT) -> Rect {
     Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top)
 }
 
-pub fn read_pad(selected_pad: Option<usize>) -> [Option<Sample>; 4] {
-    let mut pads = [None; 4];
-    for (i, p) in pads.iter_mut().enumerate() {
-        if selected_pad.is_some_and(|slot| slot != i) {
-            continue;
-        }
-        let mut raw = XINPUT_STATE::default();
-        if unsafe { XInputGetState(i as u32, &mut raw) } == 0 {
-            let v = raw.Gamepad;
-            *p = Some(Sample {
-                buttons: v.wButtons,
-                x: v.sThumbLX,
-                y: v.sThumbLY,
-                rx: v.sThumbRX,
-                ry: v.sThumbRY,
-                lt: v.bLeftTrigger,
-                rt: v.bRightTrigger,
-            });
-            break;
-        }
-    }
-    pads
-}
+pub use legion_panel::input::read_pad;
 
 pub fn clock() -> Clock {
     let mut t = SYSTEMTIME::default();

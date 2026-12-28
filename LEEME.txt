@@ -1,4 +1,4 @@
-LEGION PANEL 0.16.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
+LEGION PANEL 0.17.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
 
 Candidata local. Mantén Explorer como escritorio de Windows. La copia
 portátil se abre a mano. Solo se añade al inicio si eliges esa opción.

@@ -108,6 +108,8 @@ fn only_a_shortcut_to_this_copy_counts_and_any_other_is_told_apart() {
 
 #[cfg(windows)]
 pub use native::{UNREAD, settle};
+#[cfg(windows)]
+pub(crate) use native::{shortcut, shortcut_fields};
 
 #[cfg(windows)]
 mod native {
@@ -168,6 +170,17 @@ mod native {
     // Use the bytes from the open file. Looking the path up again through
     // Explorer would let the checked link and the one we change differ.
     fn inspect(bytes: &[u8], launcher: &str, stopped: bool) -> Option<Startup> {
+        let [description, path, args] = shortcut_fields(bytes)?;
+        Some(judge(
+            &path,
+            &description,
+            !args.is_empty(),
+            launcher,
+            stopped,
+        ))
+    }
+
+    pub(crate) fn shortcut_fields(bytes: &[u8]) -> Option<[String; 3]> {
         with_link(|link| {
             let mut description = [0; 1024];
             // SAFETY: bounded input, writable buffers, no Resolve or execution.
@@ -178,22 +191,13 @@ mod native {
             }
             let n = description.iter().position(|&c| c == 0)?;
             let description = String::from_utf16(&description[..n]).ok()?;
-            if description != MARKER {
-                return Some(Startup::Taken);
-            }
             let [path, args] = link_fields(&link)?;
-            Some(judge(
-                &path,
-                &description,
-                !args.is_empty(),
-                launcher,
-                stopped,
-            ))
+            Some([description, path, args])
         })
     }
 
     // Let Windows build the complete shortcut in memory before changing a file.
-    fn shortcut(launcher: &str, description: &str) -> Option<Vec<u8>> {
+    pub(crate) fn shortcut(launcher: &str, description: &str) -> Option<Vec<u8>> {
         with_link(|link| {
             let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
             let (path, description) = (wide(launcher), wide(description));

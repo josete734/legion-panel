@@ -1,6 +1,6 @@
 [package]
 name = "legion-panel"
-version = "0.16.0"
+version = "0.17.0"
 edition = "2024"
 publish = false
 default-run = "legion-panel"
@@ -26,6 +26,10 @@ path = "src/lab.rs"
 [[bin]]
 name = "bandeja"
 path = "src/tray_lab.rs"
+
+[[bin]]
+name = "instalar"
+path = "src/install_main.rs"
 
 [profile.release]
 opt-level = 3

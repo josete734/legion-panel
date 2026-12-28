@@ -2015,7 +2015,7 @@ pub(crate) use bin::fields as link_fields;
 #[cfg(windows)]
 pub(super) use os::pin_directory;
 #[cfg(windows)]
-pub(crate) use os::{discard, identity, lock_chain};
+pub(crate) use os::{discard, identity, lock_chain, rename};
 #[cfg(windows)]
 mod os {
     use super::*;

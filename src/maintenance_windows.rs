@@ -120,7 +120,7 @@ pub(crate) fn ordinary(path: &Path, deleting: bool) -> Option<File> {
 
 /// One unnamed, ordinary data stream only. A second stream could hold
 /// unrelated data even when the file's visible bytes are identical.
-fn allocation(file: &File, length: u64) -> Option<u64> {
+pub(crate) fn allocation(file: &File, length: u64) -> Option<u64> {
     let mut words = [0u64; 64];
     let ptr = words.as_mut_ptr().cast::<FILE_STREAM_INFO>();
     // SAFETY: 8-byte aligned storage is larger than the fixed header and

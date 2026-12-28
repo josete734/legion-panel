@@ -4,6 +4,7 @@ mod mark;
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(bundled_setup)");
     println!("cargo:rerun-if-changed=resources");
     println!("cargo:rerun-if-env-changed=WINDRES");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
@@ -17,6 +18,7 @@ fn main() {
         "rescate",
         "laboratorio",
         "bandeja",
+        "instalar",
     ] {
         let dir = out.join(name);
         fs::create_dir_all(&dir).unwrap();
@@ -29,6 +31,7 @@ fn main() {
                 "rescate" => ("LegionRescue", "Legion Panel - Rescate"),
                 "laboratorio" => ("LegionLab", "Legion Panel - Laboratorio"),
                 "bandeja" => ("LegionTrayLab", "Legion Panel - Bandeja"),
+                "instalar" => ("LegionSetup", "Legion Panel - Instalar"),
                 _ => unreachable!(),
             };
             rc = rc
@@ -37,6 +40,18 @@ fn main() {
             manifest = manifest
                 .replace("LegionPanel", identity)
                 .replace("Legion Panel", description);
+        }
+        if name == "instalar" {
+            manifest = manifest.replace(
+                "</assembly>",
+                r#"  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0"
+        processorArchitecture="amd64" publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
+</assembly>"#,
+            );
         }
         fs::write(dir.join("panel.rc"), rc).unwrap();
         fs::write(dir.join("panel.manifest"), manifest).unwrap();
