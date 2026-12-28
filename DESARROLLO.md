@@ -19,12 +19,14 @@ Los ocho ejecutables de prueba de Windows se compilaron sin adaptaciones. A Wine
 
 La prueba de plegado recorre cinco cambios de altura con la barra de Windows visible y oculta en cuatro tamaños de pantalla, incluida la orientación vertical. Comprueba que se mantienen tanto el área de Inicio como el espacio para los iconos aunque Windows tarde en actualizar su área de trabajo.
 
+**Cómo interpretar el diagnóstico.** En el entorno de Wine, `Laboratorio.exe equipo` devolvió 0 porque el sistema declaraba Windows 11 Pro x64, compilación 22000, y Explorer. El [diagnóstico de sesión](LABORATORIO.md) con `base` devolvió 10. Solo se puede dar por comprobada la sesión al repetir la secuencia `base`, `ensayo`, `base` en la consola y comprobar la interacción.
+
 ### Casos para repetir en Windows
 
 1. **Barra y atajos.** Plegar y desplegar con una aplicación anclada y abierta. Debe conservar una sola entrada. Comprobar que Inicio y sus iconos quedan quietos mientras las otras ventanas recuperan el espacio de la barra. Pulsar y soltar rápidamente Ctrl y Mayús en Archivos. Comprobar el brillo al abrir, subir el volumen desde silencio y verificar la salida de emergencia con Ctrl + Mayús + F11.
 2. **Carpetas.** Cambiar el nombre de la carpeta visible desde otra ventana y eliminar una carpeta vacía de prueba. Verificar «Carpeta no disponible» y «Actualizar carpeta». Se vigilan los [cambios de contenido](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirstchangenotificationw) y los nombres de las carpetas del nivel superior. La vigilancia de una carpeta vacía se renueva a los cuatro segundos porque Windows puede [aplazar el borrado hasta cerrar el último identificador](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-removedirectoryw).
 3. **Copias y ZIP.** Cancelar durante la preparación, durante la escritura y al 99 %. Verificar los originales, el aviso y la ausencia del nombre definitivo en el destino. Comparar cada archivo recuperable con su entrada del ZIP. El panel [descarta por identificador](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileinformationbyhandle) el archivo cancelado a medio escribir. Repetir con una tarjeta extraíble y comprobar el aviso de operación en curso al intentar salir.
-4. **Accesos directos.** Revisar destino y [argumentos de un acceso](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishelllinkw-getarguments) antes de confirmar. Si el acceso cambia durante la confirmación o los argumentos no se pueden leer, el panel debe impedir la apertura.
+4. **Accesos directos.** Revisar destino y [argumentos de un acceso](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishelllinkw-getarguments) antes de confirmar. Si el destino o los argumentos cambian durante la confirmación, o si no se pueden leer, el panel debe impedir la apertura.
 
 ## Estado de 0.14.1
 
