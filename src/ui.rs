@@ -2749,7 +2749,12 @@ impl<'a> Pen<'a> {
         } else {
             format!("{name}, {place}")
         };
-        self.reading(CARD, format!(". {heading} {label}. {percent}. {target}"));
+        let progress = if percent.is_empty() {
+            String::new()
+        } else {
+            format!(" {percent}.")
+        };
+        self.reading(CARD, format!(". {heading} {label}.{progress} {target}"));
         self.legend(s, bottom)
     }
 
@@ -6024,6 +6029,12 @@ pub(crate) mod tests {
                 assert_eq!(f.target(CARD + 1).is_some(), running);
                 if running {
                     assert!(f.target(CARD).unwrap().name.starts_with("Volver"));
+                    let label = f.target(CARD).unwrap().label();
+                    assert!(!label.contains(". ."), "{label}");
+                    assert_eq!(
+                        label.contains(" %."),
+                        matches!(phase, CopyStage::Copying(_))
+                    );
                 }
                 assert_eq!(hints(&s).last(), Some(&("B", "Volver")));
                 if phase == CopyStage::Copying(37) {
@@ -6076,6 +6087,7 @@ pub(crate) mod tests {
                 check(&f, "extracting");
                 let label = f.target(CARD).unwrap().label();
                 assert!(label.contains(doing), "{label}");
+                assert!(!label.contains(". ."), "{label}");
                 assert_eq!(f.target(CARD + 1).unwrap().name, "Cancelar extracción");
             }
             s.nav.back();
