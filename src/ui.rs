@@ -425,7 +425,6 @@ impl State {
             menu.entries.retain(|entry| *entry != Task::Paste);
         }
         if !self.files.selecting()
-            && self.work.transfer.is_none()
             && self
                 .work
                 .undo
@@ -434,8 +433,9 @@ impl State {
         {
             // The pad opens the row menu when a folder isn't empty.
             // Keep the first action on the row about the row itself.
-            // «Abrir» and «Abrir con…» stay together.
-            let at = menu.entries.iter().position(|&e| e == Task::OpenWith);
+            // «Abrir» and «Abrir con…» stay together, as pasting and not.
+            let pair = |e: &Task| matches!(e, Task::OpenWith | Task::CancelTransfer);
+            let at = menu.entries.iter().rposition(pair);
             let at = at.map_or(usize::from(index.is_some()), |i| i + 1);
             menu.entries.insert(at, Task::Undo);
         }
@@ -2713,7 +2713,7 @@ impl<'a> Pen<'a> {
             y + self.px(2.34),
             width,
             self.p.dim,
-            &format!("La {what} sigue aunque cierres el panel."),
+            &format!("La {what} sigue aunque ocultes el panel."),
         );
         let bottom = y + well.h + self.px(GUTTER);
         if !s.can_cancel_copy() {
@@ -4831,21 +4831,19 @@ pub(crate) fn thumbs(
     }
 }
 
+/// Lines of a notice, at most: a batch of thousands and why it stopped.
+const NOTICE: usize = 3;
+
 fn toast(p: &Palette, l: &Layout, text: &str) -> Sheet {
     let u = l.unit as f32;
     let size = 0.27 * u;
     let max = (l.w - 2 * l.margin) as f32 - 1.3 * u;
-    let lines = wrap(Semi, size, text, max.min(9. * u), 2);
+    let lines = wrap(Semi, size, text, max.min(9. * u), NOTICE);
     let wide = lines
         .iter()
         .map(|s| measure(Semi, size, s))
         .fold(0., f32::max);
-    let h = l.pill
-        + if lines.len() > 1 {
-            (0.36 * u) as i32
-        } else {
-            0
-        };
+    let h = l.pill + (0.36 * u) as i32 * (lines.len() as i32 - 1).max(0);
     let mut face = Image::new((wide + 1.16 * u).ceil() as i32, h, p.island);
     let mut pen = Pen::new(&mut face, p, u);
     let cy = h as f32 / 2.;
@@ -6470,12 +6468,13 @@ pub(crate) mod tests {
         let l = Layout::build(1280, 800, false);
         let max = (9. * l.unit as f32).min((l.w - 2 * l.margin) as f32 - 1.3 * l.unit as f32);
         for notice in [
-            "Se copiaron 12 de 2048. «Itinerario de dicie…sto.pdf»: Copia sin terminar. Revisa «Copia incompleta» en el destino.",
-            "Cancelado. Se copiaron 1999 de 2048. Revisa «Copia incompleta».",
-            "No se envió nada a la Papelera. «Itinerario de dicie…sto.pdf»: No cabe en la Papelera o está desactivada. No se borró.",
-            "Se enviaron a la Papelera 1999 de 2048. «Itinerario de dicie…sto.pdf»: El elemento cambió. Actualiza la carpeta.",
+            "Se copiaron 19.998 de 20.000. «Itinerario de dicie…sto.pdf»: Copia sin terminar. Revisa «Copia incompleta» en el destino.",
+            "Se copiaron 19.998 de 20.000. «Itinerario de dicie…sto.pdf»: Pasa de 4 GB, y en esa unidad no caben archivos tan grandes.",
+            "Se enviaron a la Papelera 19.998 de 20.000. «Itinerario de dicie…sto.pdf»: No cabe en la Papelera o está desactivada. No se borró.",
+            "Se enviaron a la Papelera 19.998 de 20.000. «Itinerario de dicie…sto.pdf»: Acceso denegado. Comprueba los permisos o si está en uso.",
+            "Se enviaron a la Papelera 19.998 de 20.000. «Itinerario de dicie…sto.pdf»: No se pudo confirmar. Comprueba la carpeta y la Papelera.",
         ] {
-            let lines = wrap(Semi, 0.27 * l.unit as f32, notice, max, 2);
+            let lines = wrap(Semi, 0.27 * l.unit as f32, notice, max, NOTICE);
             assert!(!lines.last().unwrap().ends_with('…'), "{lines:?}");
         }
     }

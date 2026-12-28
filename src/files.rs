@@ -595,9 +595,10 @@ impl Browser {
             self.marks = None;
             return;
         }
+        // The date of a folder changes with what goes in or out of it.
         let same = |e: &Entry, was: &Entry| {
-            (e.directory, e.bytes, e.created, e.modified)
-                == (was.directory, was.bytes, was.created, was.modified)
+            (e.directory, e.created) == (was.directory, was.created)
+                && (e.directory || (e.bytes, e.modified) == (was.bytes, was.modified))
         };
         let mut kept = HashMap::with_capacity(marks.len());
         for entry in &self.list.entries {
@@ -1429,10 +1430,12 @@ impl Location {
         Some(path)
     }
     /// The folder and what tells that it has changed, since before it is read.
-    /// Nothing is held in what can be taken out, that has to be free to leave.
+    /// Nothing is held in what can be taken out, that has to be free to leave,
+    /// nor in what is still being copied, that has to take its final name.
     #[cfg(windows)]
     pub fn follow(&self, permitted: &dyn Fn() -> bool) -> (Option<Listing>, Option<Changes>) {
-        let follows = self.stays() && self.searched().is_none();
+        let unfinished = self.folders().iter().any(|e| ops::is_incomplete(&e.name));
+        let follows = self.stays() && self.searched().is_none() && !unfinished;
         let folder = (permitted() && follows).then(|| self.resolve());
         let changes = folder.flatten().and_then(|path| Changes::watch(&path));
         (self.read(permitted), changes)
@@ -1928,6 +1931,25 @@ mod tests {
         tabs.resume(&mut b);
         read(&mut b, 2);
         assert!(!b.selecting() && b.count() > 0);
+    }
+
+    #[test]
+    fn a_marked_folder_stays_so_when_something_goes_into_it() {
+        let mut b = Browser::default();
+        assert!(b.enter(1));
+        b.finish(Some(Listing::sample_documents()), None);
+        let [folder, file] =
+            [true, false].map(|kind| (0..b.count()).find(|&i| b.at(i).unwrap().directory == kind));
+        assert!(b.select() && b.toggle_mark(folder.unwrap()) && b.toggle_mark(file.unwrap()));
+        let marked = b.at(folder.unwrap()).unwrap().label();
+        let mut listing = Listing::sample_documents();
+        for entry in &mut listing.entries {
+            entry.modified = Some(SystemTime::now());
+        }
+        b.refresh(listing, 0);
+        // The file is another one now.
+        let kept: Vec<_> = b.marked_items().iter().map(Item::label).collect();
+        assert_eq!(kept, [marked]);
     }
 
     #[test]

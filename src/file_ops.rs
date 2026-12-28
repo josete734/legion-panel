@@ -1687,7 +1687,12 @@ fn incomplete(dest: &Path, what: &str) -> CopyResult<PathBuf> {
     let nonce = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_err(|_| STALE)?;
-    Ok(dest.join(format!("{what} incompleta - {:x}", nonce.as_nanos())))
+    Ok(dest.join(format!("{what}{INCOMPLETE_NAME}{:x}", nonce.as_nanos())))
+}
+const INCOMPLETE_NAME: &str = " incompleta - ";
+#[cfg(windows)]
+pub(super) fn is_incomplete(name: &std::ffi::OsStr) -> bool {
+    name.to_string_lossy().contains(INCOMPLETE_NAME)
 }
 
 /// Shutting down or losing power kills the copier halfway, so the final name
@@ -2820,6 +2825,55 @@ mod tests {
         fs::rename(&aside, &bin).unwrap();
         assert_eq!(undo().unwrap(), "list.txt");
         assert_eq!(fs::read(&path).unwrap(), b"one");
+    }
+
+    #[test]
+    fn what_was_deleted_is_offered_back_with_something_still_to_paste() {
+        use crate::{panel::Page, tasks::Command::*, ui::State};
+        let dir = Fixture::new();
+        fs::create_dir(dir.0.join("A")).unwrap();
+        for name in ["b.txt", "c.txt"] {
+            fs::write(dir.0.join(name), name).unwrap();
+        }
+        let mut s = State::default();
+        s.nav.push(Page::Files);
+        s.files = dir.browser();
+        s.work.transfer = Some(Operation::Copy(s.files.item(0).unwrap()));
+        let op = Operation::Trash(s.files.item(2).unwrap());
+        s.work.undo = s.files.location.change(op, &|| true).unwrap().undo;
+        refresh(&mut s.files);
+        // After what the row or the transfer is about, never in between.
+        for (row, before) in [
+            (None, CancelTransfer),
+            (Some(0), CancelTransfer),
+            (Some(1), OpenWith),
+        ] {
+            let menu = s.file_actions(row).unwrap().entries;
+            let at = menu.iter().position(|&e| e == Undo).unwrap();
+            assert_eq!(menu[at - 1], before, "{row:?}: {menu:?}");
+        }
+    }
+
+    /// Windows does not rename a folder with anything open below it.
+    #[cfg(windows)]
+    #[test]
+    fn what_is_being_copied_can_take_its_name_while_it_is_on_screen() {
+        let dir = Fixture::new();
+        let stage = incomplete(&dir.0, "Copia").unwrap();
+        fs::create_dir_all(stage.join("Dentro")).unwrap();
+        let mut b = dir.browser();
+        assert!(b.location.follow(&|| true).1.is_some());
+        let mut held = Vec::new();
+        for name in ["Copia incompleta", "Dentro"] {
+            let at = (0..b.count()).find(|&i| b.at(i).unwrap().label().starts_with(name));
+            assert!(b.enter(at.unwrap()));
+            let (listing, changes) = b.location.follow(&|| true);
+            b.finish(listing, None);
+            held.push(changes);
+        }
+        assert!(held.iter().all(Option::is_none));
+        let output = os::source(&stage, true).unwrap();
+        os::rename(&output, &stage, &dir.0.join("Viaje")).unwrap();
     }
 
     #[test]
@@ -4407,6 +4461,8 @@ mod tests {
     #[test]
     fn only_a_zip_offers_to_come_out_and_with_a_free_name() {
         let dir = Fixture::new();
+        // As it is: the short way to CON.x.zip leads to the console.
+        let whole = fs::canonicalize(&dir.0).unwrap();
         for (name, expected) in [
             ("Viaje.zip", Some("Viaje (3)")),
             ("a.b.ZIP", Some("a.b")),
@@ -4417,7 +4473,7 @@ mod tests {
             ("a.zip.exe", None),
             ("a.7z", None),
         ] {
-            fs::write(dir.0.join(name), []).unwrap();
+            fs::write(whole.join(name), []).unwrap();
             for taken in ["VIAJE", "viaje (2)", "carpeta.zip"] {
                 let _ = fs::create_dir(dir.0.join(taken));
             }
