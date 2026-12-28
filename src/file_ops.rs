@@ -69,9 +69,11 @@ const SCRIPTS: &[&str] = &[
     "pyw",
     "reg",
     "scr",
+    "settingcontent-ms",
     "vbe",
     "vbs",
     "ws",
+    "wsc",
     "wsf",
     "wsh",
 ];
@@ -143,7 +145,13 @@ fn script(ext: &str) -> bool {
 /// read before confirming, so nothing that cannot be shown gets through.
 fn follow(url: bool, target: &str, options: &str) -> Option<String> {
     use crate::launch::{flight_app, is_game_link, local_path};
-    let shown = format!("{target} {options}").trim().to_owned();
+    // Keep the boundary of the two fields in what is reviewed. In a
+    // local target a quote cannot itself be part of the name.
+    let shown = if options.is_empty() {
+        target.to_owned()
+    } else {
+        format!("\"{target}\" {options}")
+    };
     let clear = crate::canvas::can_review(&shown) && crate::ui::reads_whole(&shown);
     if flight_app(&shown) || !clear {
         return None;
@@ -979,21 +987,34 @@ impl Item {
         let _quiet = super::media::Quiet::begin().ok_or(STALE)?;
         let (_parent, path, _file) = self.locked(false)?;
         let path = self.parent.shell_path(path).ok_or(STALE)?;
+        self.destination(&path).map(Some).ok_or(UNFOLLOWED)
+    }
+
+    fn destination(&self, path: &Path) -> Option<String> {
         #[cfg(windows)]
-        let read = bin::link(&path);
+        let read = bin::link(path);
         #[cfg(not(windows))]
         let read = None::<[String; 2]>.filter(|_| path.exists());
         let url = self.extension().is_some_and(|ext| ext == "url");
         read.and_then(|[target, options]| follow(url, &target, &options))
-            .map(Some)
-            .ok_or(UNFOLLOWED)
+    }
+
+    // The metadata the listing knows about is not the destination that
+    // the user reviewed. Read that again with the shortcut pinned.
+    #[cfg(windows)]
+    fn reviewed(&self, path: &Path, expected: Option<&str>) -> bool {
+        if self.opening() == Some(Opening::Shortcut) {
+            expected.is_some_and(|shown| self.destination(path).as_deref() == Some(shown))
+        } else {
+            expected.is_none()
+        }
     }
 
     /// Invoke only in response to an explicit confirmation. The argument is an
     /// ordinary local file, with a fixed verb and no parameters. `choose` asks
     /// Windows to ask with which application.
     #[cfg(windows)]
-    pub fn open(&self, choose: bool, permitted: impl Fn() -> bool) -> bool {
+    pub fn open(&self, choose: bool, expected: Option<&str>, permitted: impl Fn() -> bool) -> bool {
         use std::ptr::null;
         use windows_sys::{
             Win32::UI::{
@@ -1020,6 +1041,9 @@ impl Item {
         let Some(path) = self.parent.shell_path(path) else {
             return false;
         };
+        if !self.reviewed(&path, expected) {
+            return false;
+        }
         let target = os::wide(&path);
         if choose {
             return permitted() && bin::choose(target);
@@ -2270,16 +2294,17 @@ mod bin {
     use std::os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle};
     use windows::{
         Win32::{
-            Foundation::ERROR_CANCELLED,
+            Foundation::{ERROR_CANCELLED, MAX_PATH},
             Storage::EnhancedStorage::{
                 PKEY_Link_Arguments, PKEY_Link_TargetParsingPath, PKEY_Link_TargetUrl,
             },
             System::Com::{
-                COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READ,
             },
             UI::Shell::*,
         },
-        core::{HRESULT, PCWSTR, Result as Shell},
+        core::{HRESULT, Interface, PCWSTR, PWSTR, Result as Shell},
     };
     use windows_sys::Win32::{
         Storage::FileSystem::*, UI::WindowsAndMessaging::GetForegroundWindow,
@@ -2327,31 +2352,83 @@ mod bin {
 
     /// Where a shortcut leads and with which options, as Windows reads it.
     pub fn link(path: &Path) -> Option<[String; 2]> {
-        let target = if path.extension()?.eq_ignore_ascii_case("url") {
-            &PKEY_Link_TargetUrl
-        } else {
-            &PKEY_Link_TargetParsingPath
-        };
+        let url = path.extension()?.eq_ignore_ascii_case("url");
         let name = os::wide(path);
+        let name = PCWSTR(name.as_ptr());
         // SAFETY: balanced by the guard, which outlives the interface.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
             .ok()
             .ok()?;
         let _apartment = Apartment;
         // SAFETY: the name is NUL-terminated and outlives the call.
-        let item: IShellItem2 =
-            unsafe { SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None) }.ok()?;
+        let item: Option<IShellItem2> = unsafe { SHCreateItemFromParsingName(name, None) }.ok();
         // SAFETY: each string is ours, read once and then freed.
-        let text = |key| unsafe {
-            let raw = item.GetString(key).ok()?;
+        let take = |raw: PWSTR| unsafe {
+            if raw.is_null() {
+                return None;
+            }
             let text = raw.to_string().ok();
             CoTaskMemFree(Some(raw.0.cast()));
             text
         };
-        Some([
-            text(target)?,
-            text(&PKEY_Link_Arguments).unwrap_or_default(),
-        ])
+        let text = |key| take(unsafe { item.as_ref()?.GetString(key) }.ok()?);
+        if url {
+            let target = text(&PKEY_Link_TargetUrl).or_else(|| {
+                // SAFETY: the name remains live. Read the URL without
+                // invoking it, even if the property handler is absent.
+                unsafe {
+                    let link: IUniformResourceLocatorW =
+                        CoCreateInstance(&CLSID_InternetShortcut, None, CLSCTX_INPROC_SERVER)
+                            .ok()?;
+                    link.cast::<IPersistFile>()
+                        .ok()?
+                        .Load(name, STGM_READ)
+                        .ok()?;
+                    take(link.GetURL().ok()?)
+                }
+            })?;
+            return Some([target, String::new()]);
+        }
+        // Prefer the full property strings. An unread argument list is
+        // different from an empty one. Ask the shortcut itself if necessary.
+        if let (Some(target), Some(args)) = (
+            text(&PKEY_Link_TargetParsingPath),
+            text(&PKEY_Link_Arguments),
+        ) {
+            return Some([target, args]);
+        }
+        // SAFETY: the input lives through Load. Neither Resolve nor an
+        // invocation is needed to read the stored path and arguments.
+        let link: IShellLinkW = unsafe {
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+            link.cast::<IPersistFile>()
+                .ok()?
+                .Load(name, STGM_READ)
+                .ok()?;
+            link
+        };
+        fields(&link)
+    }
+
+    pub fn fields(link: &IShellLinkW) -> Option<[String; 2]> {
+        let mut path = [0; MAX_PATH as usize];
+        let mut args = [0; 2048];
+        // SAFETY: both buffers are writable. Reject even a possibly truncated
+        // result, including one whose terminator occupies the final slot.
+        unsafe {
+            link.GetPath(&mut path, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)
+                .ok()?;
+            link.GetArguments(&mut args).ok()?;
+        }
+        let complete = |buf: &[u16]| {
+            let n = buf.iter().position(|&c| c == 0)?;
+            if n + 1 == buf.len() {
+                return None;
+            }
+            String::from_utf16(&buf[..n]).ok()
+        };
+        Some([complete(&path)?, complete(&args)?])
     }
 
     /// The «Open with» dialog of Windows, which opens the file with what is
@@ -3331,6 +3408,8 @@ mod tests {
             ("a.vbs", None, false),
             ("a.js", None, false),
             ("a.scr", None, false),
+            ("a.wsc", None, false),
+            ("a.SettingContent-ms", None, false),
             ("a.com", None, false),
             ("a.reg", None, false),
             ("a.hta", None, false),
@@ -3357,7 +3436,7 @@ mod tests {
         let opens = |url, target, options| follow(url, target, options);
         for (target, options, shown) in [
             (r"C:\Juegos\Demo.exe", "", r"C:\Juegos\Demo.exe"),
-            (r"C:\a\b.exe", "-x 1", r"C:\a\b.exe -x 1"),
+            (r"C:\a\b.exe", "-x 1", r#""C:\a\b.exe" -x 1"#),
             (r"D:\Notas\nota.txt", "", r"D:\Notas\nota.txt"),
             (
                 r"C:\Windows\System32\cmd.exe",
@@ -3375,6 +3454,8 @@ mod tests {
             ("https://example.com", ""),
             (r"C:\a\run.ps1", ""),
             (r"C:\a\run.cmd", ""),
+            (r"C:\a\run.wsc", ""),
+            (r"C:\a\run.settingcontent-ms", ""),
             (r"C:\Windows\System32\CMD.EXE", "/c echo"),
             (r"C:\a\powershell.exe", "-enc AAAA"),
             (r"C:\a\Cometa.exe", ""),
@@ -3453,14 +3534,28 @@ mod tests {
         };
         let notepad = format!(r"{system}\notepad.exe").to_lowercase();
         assert_eq!(leads(0), Ok(Some(notepad.clone())));
-        assert_eq!(leads(1), Ok(Some(format!(r"{notepad} c:\con espacio.txt"))));
+        assert_eq!(
+            leads(1),
+            Ok(Some(format!(r#""{notepad}" c:\con espacio.txt"#)))
+        );
         assert_eq!(leads(2), Err(UNFOLLOWED));
         assert_eq!(leads(3), Ok(Some("https://example.com/a?b=1".into())));
         assert_eq!(leads(4), Ok(Some("steam://rungameid/730".into())));
         assert_eq!(leads(5), Err(UNFOLLOWED));
         assert_eq!(leads(6), Err(UNFOLLOWED));
         assert_eq!(leads(7), Ok(None));
-        // More than the list knows about.
+        let note = b.item(0).unwrap();
+        let with_args = b.item(1).unwrap();
+        let expected = note.leads_to().unwrap().unwrap();
+        assert!(note.reviewed(&f.0.join("a.lnk"), Some(&expected)));
+        assert!(!note.reviewed(&f.0.join("a.lnk"), None));
+        assert!(!with_args.reviewed(&f.0.join("b.lnk"), Some(&expected)));
+        assert!(!note.reviewed(&f.0.join("c.lnk"), Some(&expected)));
+        let site = b.item(3).unwrap();
+        let url = site.leads_to().unwrap().unwrap();
+        assert!(!site.reviewed(&f.0.join("e.url"), Some(&url)));
+        assert!(!site.reviewed(&f.0.join("g.url"), Some(&url)));
+        // These stay blocked even if the system has no association for them.
         assert!(script("wsc") && script("settingcontent-ms") && !script("txt"));
         // SAFETY: balances the call above, with no interface left.
         unsafe { CoUninitialize() };
@@ -3897,7 +3992,7 @@ mod tests {
                 )
             );
             #[cfg(windows)]
-            assert!(!item.open(false, || false) && !item.open(true, || false));
+            assert!(!item.open(false, None, || false) && !item.open(true, None, || false));
         }
     }
 

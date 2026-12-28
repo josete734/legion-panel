@@ -2158,8 +2158,10 @@ impl Shell {
         let Some(request) = self.s.work.request.clone() else {
             return;
         };
-        let choose = matches!(request, Request::OpenWith(_));
-        let game = matches!(&request, Request::Open(_, Some(to)) if launch::is_game_link(to));
+        let reviewed = match &request {
+            Request::Open(_, to) => to.as_deref(),
+            _ => None,
+        };
         match request {
             Request::Rehearse => {
                 if self.copy_holds_exit() {
@@ -2168,12 +2170,15 @@ impl Shell {
                 self.start_rehearsal = !self.s.rehearsal;
                 self.exit = true;
             }
-            Request::Open(item, _) | Request::OpenWith(item) => {
+            Request::Open(ref item, _) | Request::OpenWith(ref item) => {
+                let choose = matches!(request, Request::OpenWith(_));
+                let game =
+                    reviewed.is_some_and(|to| launch::is_game_link(&to.to_ascii_lowercase()));
                 if game && !self.s.rehearsal && self.copy_holds_exit() {
                     return;
                 }
                 self.cancel_jobs();
-                if item.open(choose, || self.may_write()) {
+                if item.open(choose, reviewed, || self.may_write()) {
                     self.hide();
                     if game {
                         self.leave_for_game();
