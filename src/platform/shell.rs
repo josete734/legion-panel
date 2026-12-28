@@ -814,6 +814,12 @@ impl Shell {
                 .find(|app| app.exe.eq_ignore_ascii_case(&w.exe))
                 .map_or_else(|| stem(&w.exe), |app| app.name.as_str());
             let mut label = name.to_string();
+            let favorite = self.s.favorites.iter().take(3).copied().find(|&id| {
+                self.s.icons.get(id).is_some_and(Option::is_some)
+                    && self.s.catalog.get(id).is_some_and(|app| {
+                        !app.exe.is_empty() && app.exe.eq_ignore_ascii_case(&w.exe)
+                    })
+            });
             if self
                 .running
                 .iter()
@@ -832,6 +838,7 @@ impl Shell {
                 legion_panel::dock::Running {
                     icon,
                     active: self.running_front == hwnd,
+                    favorite,
                 },
             )
         })
@@ -3816,6 +3823,26 @@ mod tests {
         assert!(shell.refresh_pins(None));
         assert_eq!(shell.s.icons.len(), shell.s.catalog.len());
         assert!(!shell.refresh_pins(None));
+    }
+
+    #[test]
+    fn a_favorite_becomes_reachable_as_soon_as_its_icon_arrives() {
+        let mut shell = Shell::new(null_mut(), false);
+        shell.s.catalog[0].exe = "T3 Code.exe".into();
+        shell.s.favorites = vec![0];
+        shell.s.icons = vec![None];
+        shell.running.push(Window {
+            hwnd: 1,
+            pid: 7,
+            exe: "t3 code.EXE".into(),
+            title: String::new(),
+        });
+        let favorite = |shell: &Shell| shell.running_items().next().unwrap().1.favorite;
+        assert_eq!(favorite(&shell), None);
+        shell.s.icons[0] = Some(std::rc::Rc::new(legion_panel::canvas::Image::new(8, 8, 0)));
+        assert_eq!(favorite(&shell), Some(0));
+        shell.s.favorites.clear();
+        assert_eq!(favorite(&shell), None);
     }
 
     #[test]

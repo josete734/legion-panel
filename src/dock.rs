@@ -27,6 +27,8 @@ pub enum Shortcut {
 pub struct Running {
     pub icon: Option<std::rc::Rc<Image>>,
     pub active: bool,
+    /// The catalog entry that would already reach this window if drawn.
+    pub favorite: Option<usize>,
 }
 
 impl Shortcut {
@@ -435,11 +437,16 @@ impl Status {
             gap = ((self.width - content) / gaps).max(0);
             w = content + gaps * gap;
         }
+        // A pin can arrive between two window snapshots. Filter against
+        // this frame's pins, preserving the original index for every tap.
+        let windows = running.iter().enumerate().filter_map(|(index, window)| {
+            (!kept.iter().any(|pin| Some(pin.0) == window.favorite)).then_some(index)
+        });
+        let wanted = windows.clone().take(3).count() as i32;
         // Keep the existing pins and full-sized touch areas. On intermediate
         // widths the folder can give up its caption before we drop a window.
         let mut visible = 0;
-        if !self.folded && !desktop && !running.is_empty() {
-            let wanted = running.len().min(3) as i32;
+        if !self.folded && !desktop && wanted > 0 {
             let at = buttons
                 .iter()
                 .position(|b| !matches!(b.0, Home | Favorite(_) | Open(Page::Windows | Page::Apps)))
@@ -458,14 +465,14 @@ impl Status {
             visible = ((self.width - w - gap) / h).clamp(0, wanted);
             if visible > 0 {
                 w += gap + visible * h;
-                let active = running.iter().position(|entry| entry.active);
-                for position in 0..visible as usize {
+                let active = windows.clone().find(|&index| running[index].active);
+                for (position, index) in windows.take(visible as usize).enumerate() {
                     // The slot still refers to the source list, even when the
                     // foreground window displaces the last visible one.
                     let index = if position + 1 == visible as usize {
-                        active.unwrap_or(position).max(position)
+                        active.unwrap_or(index).max(index)
                     } else {
-                        position
+                        index
                     };
                     buttons.insert(
                         at + position,
@@ -665,6 +672,61 @@ mod tests {
     }
 
     #[test]
+    fn a_late_pin_replaces_its_running_icon_without_retargeting_the_next_one() {
+        let icon = std::rc::Rc::new(Image::new(8, 8, 0xff55_aa66));
+        let status = Status {
+            width: 2560,
+            height: 1600,
+            palette: DARK,
+            clock: Clock::default(),
+            battery: None,
+            signals: Default::default(),
+            folded: false,
+            copy: None,
+        };
+        let running = [
+            Running {
+                favorite: Some(7),
+                ..Running::default()
+            },
+            Running {
+                active: true,
+                ..Running::default()
+            },
+            Running::default(),
+        ];
+        let pins = [(7, icon)];
+        let ready = status.draw_with_running(None, &pins, &running);
+        let pinned = Shortcut::Favorite(7);
+        let actions = |bar: &Strip| {
+            bar.targets
+                .iter()
+                .map(|(_, action)| *action)
+                .collect::<Vec<_>>()
+        };
+        assert!(actions(&ready).contains(&pinned));
+        assert!(!actions(&ready).contains(&Shortcut::Running(0)));
+        for i in [1, 2] {
+            let action = Shortcut::Running(i);
+            let (r, _) = ready.targets.iter().find(|(_, a)| *a == action).unwrap();
+            assert_eq!(ready.hit(r.x + r.w / 2, r.h / 2), Some(action));
+        }
+        let fresh = status.draw_with_running(None, &pins, &running[1..]);
+        assert_eq!(ready.image, fresh.image);
+        // As long as the icon is missing, or favorites are disabled, the
+        // running window must remain reachable.
+        let mut hidden = Modules::default();
+        hidden.toggle(Modules::FAVORITES);
+        for strip in [
+            status.draw_with_running(None, &[], &running),
+            status.render(None, &pins, true, &running, false, hidden),
+        ] {
+            assert!(actions(&strip).contains(&Shortcut::Running(0)));
+            assert!(!actions(&strip).contains(&pinned));
+        }
+    }
+
+    #[test]
     fn favorites_out_of_sight_still_count_as_pinned() {
         let icon = std::rc::Rc::new(Image::new(8, 8, 0xff55_aa66));
         let pins = [7, 3, 1, 5].map(|i| (i, icon.clone()));
@@ -746,6 +808,7 @@ mod tests {
         let windows = [0, 1, 2, 3, 4].map(|i| Running {
             icon: (i % 2 == 0).then(|| icon.clone()),
             active: i == 4,
+            favorite: None,
         });
         for (width, height) in crate::layout::SCREENS.into_iter().chain([
             (320, 900),
@@ -911,6 +974,7 @@ mod tests {
             let list = [0, 1, 2].map(|i| Running {
                 icon: None,
                 active: Some(i) == active,
+                favorite: None,
             });
             status.draw_with_running(None, &[], &list)
         };
@@ -947,7 +1011,10 @@ mod tests {
             clock: Clock::default(),
             copy: None,
         };
-        let running = [false, true].map(|active| Running { icon: None, active });
+        let running = [false, true].map(|active| Running {
+            active,
+            ..Running::default()
+        });
         let strip = status.draw_with_running(None, &[], &running);
         let targets: Vec<_> = strip
             .targets
