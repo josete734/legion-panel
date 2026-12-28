@@ -827,7 +827,7 @@ impl Home {
             WM_KEYDOWN if self.active() => {
                 self.input.rearm();
                 let key = match msg.wParam as u16 {
-                    VK_TAB if unsafe { GetKeyState(VK_SHIFT as i32) } < 0 => Some(Key::PrevTab),
+                    VK_TAB if super::down(VK_SHIFT) => Some(Key::PrevTab),
                     VK_TAB => Some(Key::NextTab),
                     VK_HOME => {
                         if let Some(&first) = self.buttons.first() {

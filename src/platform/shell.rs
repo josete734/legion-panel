@@ -1,6 +1,6 @@
 //! Turns input into actions on the desktop, and what is known into frames.
 use super::{
-    INPUT_TIMER, NEWS, SESSION, VERIFY_TIMER, down,
+    INPUT_TIMER, NEWS, SESSION, VERIFY_TIMER,
     icons::{self, Icons, Source},
     keyboard,
     view::View,
@@ -3555,7 +3555,8 @@ impl Shell {
             return false;
         }
         if self.chord_held {
-            if down(VK_CONTROL) || down(VK_SHIFT) || down(VK_F10) {
+            let pressed = |key: u16| unsafe { GetAsyncKeyState(key as i32) } < 0;
+            if pressed(VK_CONTROL) || pressed(VK_SHIFT) || pressed(VK_F10) {
                 return false;
             }
             self.chord_held = false;

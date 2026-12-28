@@ -51,8 +51,11 @@ const INPUT_TIMER: usize = 11;
 const VERIFY_TIMER: usize = 12;
 const TITLE: *const u16 = w!("Legion Panel");
 
+/// Whether a key was down when the message in hand was sent. A remapped pad
+/// button presses and releases a whole shortcut before its first message is
+/// handled, so the live state would miss it.
 fn down(v: u16) -> bool {
-    unsafe { GetAsyncKeyState(v as i32) < 0 }
+    unsafe { GetKeyState(v as i32) < 0 }
 }
 fn key(v: u16) -> Option<Action> {
     Some(match v {
@@ -803,6 +806,16 @@ mod session_tests {
         DARK_SCREEN.set(true);
         assert!(!origin.still_relevant(null_mut()));
         DARK_SCREEN.set(false);
+    }
+
+    #[test]
+    fn a_shortcut_sent_at_once_still_counts() {
+        // This thread has read the press. The real key is already up.
+        let mut keys = [0; 256];
+        keys[VK_CONTROL as usize] = 0x80;
+        assert_ne!(unsafe { SetKeyboardState(keys.as_ptr()) }, 0);
+        assert!(down(VK_CONTROL) && !down(VK_SHIFT));
+        assert!(unsafe { GetAsyncKeyState(VK_CONTROL as i32) } >= 0);
     }
 
     #[test]
