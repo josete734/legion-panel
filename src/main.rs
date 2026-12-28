@@ -31,6 +31,15 @@ fn main() {
     if !interactive() || !legion_panel::desktop::allowed() {
         return;
     }
+    let first_run = match legion_panel::onboarding::windows::first_run() {
+        Ok(welcome) => welcome,
+        Err(problem) => {
+            if legion_panel::rescue::windows::active_desktop() && legion_panel::desktop::allowed() {
+                platform::warn(problem);
+            }
+            return;
+        }
+    };
     if mode.as_deref() == Some(std::ffi::OsStr::new("--panel-escritorio")) {
         let Some(owner) = args
             .next()
@@ -58,7 +67,7 @@ fn main() {
         return;
     }
     if mode.as_deref() == Some(std::ffi::OsStr::new("--escritorio"))
-        || platform::run::<false>(None, setup)
+        || platform::run::<false>(None, setup || first_run)
     {
         if !permitted() {
             return platform::warn("Cierra Cometa y abre el ensayo sin permisos de administrador.");

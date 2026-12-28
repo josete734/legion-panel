@@ -405,8 +405,28 @@ impl View {
     /// Two file snapshots can have the same pixels and labels. Commands
     /// already queued for the first must not reach the second.
     pub(super) fn invalidate_commands(&mut self) {
+        self.clear_tab();
         self.cancel_press();
         advance_generation();
+    }
+
+    /// An owner-drawn child can be reused for a different command. Return
+    /// focus to this window only if we still own it, never across apps.
+    pub(super) fn clear_tab(&mut self) {
+        if !std::mem::take(&mut self.tabbing) {
+            return;
+        }
+        unsafe {
+            let focus = GetFocus();
+            if !focus.is_null()
+                && self.children.contains(&focus)
+                && GetForegroundWindow() == self.hwnd
+                && IsChild(self.hwnd, focus) != 0
+            {
+                SetFocus(self.hwnd);
+            }
+        }
+        self.mark();
     }
 
     fn cancel_press(&mut self) {

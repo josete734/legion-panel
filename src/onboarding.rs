@@ -461,6 +461,16 @@ impl Guide {
         }
     }
 
+    /// Tab moves the same selection as the D-pad. It cannot run a command
+    /// or provide evidence that a physical input was tried.
+    pub fn focus(&mut self, id: usize) -> bool {
+        if let Some(i) = id.checked_sub(CARD).filter(|&i| i < self.commands().len()) {
+            self.selected = i;
+            return true;
+        }
+        false
+    }
+
     pub fn pointer(&mut self, id: usize, touch: bool) -> Effect {
         if self.practicing {
             if self.practice.press_from(id, touch) {
@@ -780,6 +790,28 @@ mod tests {
             assert_eq!(g.step, Step::Sound);
             assert_eq!(g.sound, Sound::Idle);
         }
+    }
+
+    #[test]
+    fn tab_then_arrow_or_pad_move_one_selection_and_leave_voice_explicit() {
+        let mut g = started();
+        g.command(Command::Next);
+        g.command(Command::Next);
+        assert_eq!(g.step, Step::Sound);
+        assert!(g.focus(CARD + 1));
+        assert_eq!(g.selected(), Some(Command::Listen));
+        assert_eq!(g.sound, Sound::Idle);
+        for id in [0, CARD - 1, CARD + g.commands().len(), usize::MAX] {
+            assert!(!g.focus(id));
+        }
+        assert_eq!(g.act(Action::Left), Effect::Refresh);
+        assert_eq!(g.selected(), Some(Command::Next));
+        assert_eq!(g.act(Action::Confirm), Effect::Refresh);
+        assert_eq!(g.step, Step::Summary);
+        assert_eq!(g.selected(), Some(Command::Finish));
+        assert!(g.link.is_none());
+        assert_eq!(g.microphone, Check::Pending);
+        assert_eq!(g.speaker, Check::Pending);
     }
 
     #[test]

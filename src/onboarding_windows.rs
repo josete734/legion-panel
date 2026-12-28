@@ -42,16 +42,18 @@ fn seen(root: &Path, disk: u8) -> bool {
         && buffer == DISMISSED
 }
 
-pub fn first_run() -> bool {
-    installer::windows::installed()
+pub fn first_run() -> Result<bool, &'static str> {
+    Ok(installer::windows::installed()?
         && !local::local_root()
             .zip(local::system_disk())
-            .is_some_and(|(path, disk)| seen(&path, disk))
+            .is_some_and(|(path, disk)| seen(&path, disk)))
 }
 
 pub fn dismiss(permitted: &dyn Fn() -> bool) -> bool {
-    if !installer::windows::installed() {
-        return true;
+    match installer::windows::installed() {
+        Ok(false) => return true,
+        Err(_) => return false,
+        Ok(true) => {}
     }
     local::local_root()
         .zip(local::system_disk())
@@ -206,7 +208,11 @@ pub fn scan(permitted: &dyn Fn() -> bool) -> Option<Equipment> {
     if !permitted() {
         return None;
     }
-    let package = distribution::current_package();
+    let package = match installer::windows::installed() {
+        Ok(true) => true,
+        Ok(false) => distribution::current_package(),
+        Err(_) => false,
+    };
     if !permitted() {
         return None;
     }

@@ -259,6 +259,11 @@ impl Shell {
             return false;
         }
         if parent && msg.message == WM_HOTKEY {
+            // Only the panel toggle may hide the guide. Never redirect a
+            // keyboard or desktop shortcut while the guide owns the card.
+            if msg.wParam != super::super::HOTKEY as usize {
+                return true;
+            }
             if self
                 .assistant
                 .as_ref()
@@ -282,6 +287,7 @@ impl Shell {
             return true;
         };
         a.contact(msg);
+        let selection = a.guide.selected;
         let screen = (
             a.guide.step,
             a.guide.practicing,
@@ -343,6 +349,11 @@ impl Shell {
                 a.guide.rearm();
                 if v == VK_TAB {
                     self.view.tab(down(VK_SHIFT));
+                    if let Some(id) = self.view.focused()
+                        && a.guide.focus(id)
+                    {
+                        self.render();
+                    }
                     return true;
                 }
                 if v == VK_ESCAPE {
@@ -401,8 +412,62 @@ impl Shell {
             a.scan_after = 0;
             a.dirty = false;
             self.view.invalidate_commands();
+        } else if selection != a.guide.selected {
+            self.view.clear_tab();
         }
         self.render();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use legion_panel::onboarding::{Scan, Sound, Step};
+
+    #[test]
+    fn settings_can_reopen_a_clean_guide_without_an_automatic_job() {
+        let mut shell = Shell::new(null_mut(), true);
+        shell.s.nav.tab(Page::Controls.tab());
+        shell.s.nav.select(7);
+        shell.s.nav.push(Page::Settings);
+        shell.s.prefs.no_pad = true;
+        shell.keyboard_key = false;
+        let item = legion_panel::settings::HUB.len();
+        assert_eq!(shell.s.items(), item + 1);
+        shell.choose(item);
+        let assistant = shell.assistant.as_mut().unwrap();
+        assert!(assistant.guide.devices.panel_key);
+        assert!(assistant.guide.devices.controller_disabled);
+        assert!(!assistant.guide.devices.keyboard_key);
+        assert!(assistant.scan.is_none() && assistant.auth.is_none());
+        assert!(assistant.mic.is_none() && assistant.speech.is_none());
+        assert_eq!(assistant.guide.step, Step::Welcome);
+        assert_eq!(assistant.guide.scan, Scan::Idle);
+        assistant.guide.phrase = "only this visit".into();
+        assistant.guide.reported = true;
+        assistant.guide.sound = Sound::Review;
+        shell.hide();
+        assert!(shell.assistant.is_none());
+        shell.start_assistant();
+        let guide = &shell.assistant.as_ref().unwrap().guide;
+        assert!(guide.phrase.is_empty() && !guide.reported);
+        assert_eq!(guide.sound, Sound::Idle);
+        assert!(!shell.exit);
+    }
+
+    #[test]
+    fn first_run_waits_for_existing_work_or_a_text_review() {
+        let mut shell = Shell::new(null_mut(), true);
+        shell.s.work.busy = true;
+        shell.start_assistant();
+        assert!(shell.assistant.is_none());
+        shell.s.work.busy = false;
+        shell.s.board = Some(kb::Keyboard::new(kb::Field::Question, "untouched"));
+        shell.start_assistant();
+        assert!(shell.assistant.is_none() && shell.s.board.is_some());
+        shell.s.board = None;
+        shell.start_assistant();
+        assert!(shell.assistant.is_some());
     }
 }

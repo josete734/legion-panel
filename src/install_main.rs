@@ -55,7 +55,11 @@ mod ui {
         Win32::{
             Foundation::HWND,
             System::SystemInformation::GetTickCount64,
-            UI::{Controls::*, Input::KeyboardAndMouse::GetFocus, WindowsAndMessaging::*},
+            UI::{
+                Controls::*,
+                Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled},
+                WindowsAndMessaging::*,
+            },
         },
         core::w,
     };
@@ -65,6 +69,7 @@ mod ui {
 
     struct Pad {
         dialog: HWND,
+        choices: usize,
         timer: usize,
         input: Input,
         focus: HWND,
@@ -72,11 +77,37 @@ mod ui {
         scan: u64,
     }
 
+    fn activation(action: Action, focused: i32, choices: usize) -> Option<i32> {
+        let close = if choices == 0 { IDOK } else { IDCANCEL };
+        match action {
+            Action::Back => Some(close),
+            Action::Confirm if focused == close => Some(close),
+            Action::Confirm if (FIRST..FIRST + choices as i32).contains(&focused) => Some(focused),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn only_a_focused_visible_choice_or_the_close_button_can_fire() {
+        for choices in 0..=3 {
+            let close = if choices == 0 { IDOK } else { IDCANCEL };
+            for id in -1..=FIRST + 4 {
+                let expected = id == close || (FIRST..FIRST + choices as i32).contains(&id);
+                assert_eq!(
+                    activation(Action::Confirm, id, choices),
+                    expected.then_some(id)
+                );
+                assert_eq!(activation(Action::Back, id, choices), Some(close));
+                assert_eq!(activation(Action::Right, id, choices), None);
+            }
+        }
+    }
+
     /// The small dialog pump uses the same neutral/release rules as the
     /// panel. Only dispatch to a button in this foreground task dialog,
     /// never to the OS input queue or to another window.
     unsafe extern "system" fn tick(_: HWND, _: u32, id: usize, _: u32) {
-        let Some((hwnd, action, focus)) = GAMEPAD.with_borrow_mut(|state| {
+        let Some((hwnd, action, focus, choices)) = GAMEPAD.with_borrow_mut(|state| {
             let pad = state.as_mut()?;
             if pad.timer != id {
                 return None;
@@ -94,7 +125,7 @@ mod ui {
             }
             if time >= pad.check {
                 if !desktop::allowed() || !rescue::active_desktop() {
-                    return Some((front, Action::Back, focus));
+                    return Some((front, Action::Back, focus, pad.choices));
                 }
                 pad.check = time + 350;
             }
@@ -105,7 +136,7 @@ mod ui {
             if pads.iter().all(Option::is_none) {
                 pad.scan = time + 450;
             }
-            Some((front, pad.input.poll(time, pads)?, focus))
+            Some((front, pad.input.poll(time, pads)?, focus, pad.choices))
         }) else {
             return;
         };
@@ -116,13 +147,13 @@ mod ui {
                 return;
             }
             match action {
-                Action::Back => {
-                    SendMessageW(hwnd, TDM_CLICK_BUTTON as u32, IDCANCEL as usize, 0);
-                }
-                Action::Confirm if IsChild(hwnd, focus) != 0 => {
-                    let button = GetDlgCtrlID(focus);
-                    if (button == IDCANCEL || (FIRST..FIRST + 3).contains(&button))
-                        && GetDlgItem(hwnd, button) == focus
+                Action::Back | Action::Confirm => {
+                    if let Some(button) = activation(action, GetDlgCtrlID(focus), choices)
+                        && (action == Action::Back
+                            || (IsChild(hwnd, focus) != 0
+                                && GetDlgItem(hwnd, button) == focus
+                                && IsWindowVisible(focus) != 0
+                                && IsWindowEnabled(focus) != 0))
                     {
                         SendMessageW(hwnd, TDM_CLICK_BUTTON as u32, button as usize, 0);
                     }
@@ -141,7 +172,7 @@ mod ui {
         message: u32,
         _: usize,
         _: isize,
-        _: isize,
+        data: isize,
     ) -> i32 {
         match message as i32 {
             TDN_CREATED => {
@@ -151,6 +182,7 @@ mod ui {
                 if timer != 0 {
                     GAMEPAD.set(Some(Pad {
                         dialog: hwnd,
+                        choices: data as usize,
                         timer,
                         input: Input::default(),
                         focus: null_mut(),
@@ -209,6 +241,7 @@ mod ui {
             nDefaultButton: if choices.is_empty() { IDOK } else { IDCANCEL },
             pszFooter: w!("Cruceta para moverte    ·    A para elegir    ·    B para cerrar"),
             pfCallback: Some(events),
+            lpCallbackData: choices.len() as isize,
             cxWidth: 305,
             ..Default::default()
         };
@@ -317,9 +350,16 @@ mod ui {
     }
 
     pub fn run(payload: Option<Bundle<'_>>) -> u8 {
-        let result=payload.as_ref().ok_or("Faltan datos o los archivos del instalador no coinciden. Verifica la copia original.").and_then(ask);
+        let result = payload.as_ref()
+            .ok_or("Faltan datos o los archivos del instalador no coinciden. Verifica la copia original.")
+            .and_then(ask);
         if let Err(message) = result {
-            if rescue::active_desktop() && desktop::allowed() {
+            if rescue::active_desktop()
+                && desktop::allowed()
+                && dialog("Revisa la instalación", message, &[]).is_err()
+                && rescue::active_desktop()
+                && desktop::allowed()
+            {
                 let text: Vec<_> = message.encode_utf16().chain([0]).collect();
                 // SAFETY: both UTF-16 buffers live until the message box returns.
                 unsafe {

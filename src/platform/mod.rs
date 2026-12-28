@@ -265,8 +265,7 @@ fn message_loop(
     let mut floating: Option<floating::Floating> = None;
     let mut shell = Shell::new(hwnd, hotkey);
     shell.keyboard_key = keyboard_key;
-    shell.welcome_requested =
-        guardian.is_none() && (setup || legion_panel::onboarding::windows::first_run());
+    shell.welcome_requested = guardian.is_none() && setup;
     // The guest desktop has its own strip. Never register the client
     // with an alternate shell or in the isolated practice mode.
     let mut icon = guardian.is_none().then(|| notification::Icon::new(hwnd));

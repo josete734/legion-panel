@@ -49,6 +49,7 @@ const WRITE: &str = "Windows no pudo escribir y comprobar la copia. Revisa el es
 const CHANGE: &str = "Windows no pudo actualizar el acceso de Inicio. Vuelve a abrir el instalador para comprobarlo.";
 const PARTIAL: &str =
     "Quedan archivos de esta versión. Conserva su carpeta y revísala antes de volver a instalar.";
+const UNPUBLISHED: &str = "No se pudo completar la instalación. Revisa la carpeta .new en Programas. Se han conservado los archivos que no se pudieron verificar.";
 pub const BLOCKED: &str = "Cierra Cometa y el panel. Ejecuta el instalador sin permisos de administrador, con el escritorio de Windows activo.";
 type Result<T> = std::result::Result<T, &'static str>;
 type Id = (u64, u128);
@@ -322,16 +323,26 @@ impl Link {
                 }
                 return Err(CHANGE);
             }
-            if let Some((saved, _)) = old {
-                files::discard(&saved, &backup);
-            }
             Ok(())
         };
-        let result = publish();
-        if result.is_err() {
-            files::discard(&file, &temp);
+        if let Err(e) = publish() {
+            if !files::discard(&file, &temp) {
+                return Err(
+                    "Queda un archivo .new en la carpeta de programas de Inicio. Revisa sus accesos antes de continuar.",
+                );
+            }
+            return Err(e);
         }
-        result
+        // After publication this handle designates the live link. Never run
+        // the failed-staging cleanup against it, even if the backup remains.
+        if let Some((saved, _)) = old
+            && !files::discard(&saved, &backup)
+        {
+            return Err(
+                "Inicio ya apunta a la versión elegida. Queda una copia .old del acceso anterior en la carpeta de programas de Inicio.",
+            );
+        }
+        Ok(())
     }
 }
 
@@ -356,12 +367,23 @@ impl Tree {
         complete.then_some(()).ok_or(PARTIAL)
     }
 
-    fn finish(mut self, dest: &Path) -> Result<()> {
+    fn finish(mut self, dest: &Path, id: Id, receipt: &Receipt) -> Result<()> {
         // Close children before the directory rename. The old path stays
         // pinned until the kernel publishes it without replacing anything.
         self.0.truncate(1);
         let (temp, dir) = self.0.pop().ok_or(WRITE)?;
-        files::rename(&dir, &temp, dest).map_err(|_| WRITE)
+        if files::rename(&dir, &temp, dest).is_ok() {
+            return Ok(());
+        }
+        drop(dir);
+        // A late destination collision must not strand the staged copies.
+        // Reacquire and recheck all entries after closing the child handles.
+        let verified = inspect(&temp, &receipt.owner.number, true).map_err(|_| UNPUBLISHED)?;
+        if verified.id != id || verified.receipt != *receipt {
+            return Err(UNPUBLISHED);
+        }
+        verified.tree.remove().map_err(|_| UNPUBLISHED)?;
+        Err(WRITE)
     }
 }
 
@@ -485,7 +507,7 @@ fn stage(
         tree.remove()?;
         return Err(e);
     }
-    tree.finish(&dest)?;
+    tree.finish(&dest, id, receipt)?;
     let ready = inspect(&dest, payload.release(), false)?;
     if ready.receipt != *receipt || ready.id != id {
         return Err(INVALID);
@@ -695,28 +717,34 @@ impl<'a> Setup<'a> {
     }
 }
 
-/// Portable copies never opt into automatic onboarding. Even a copied
-/// receipt must agree with the canonical path and the manifest on disk.
-pub fn installed() -> bool {
-    let Ok(paths) = Paths::discover() else {
-        return false;
+/// Only the exact managed path opts into automatic onboarding. Once it
+/// matches, a missing receipt must never turn a broken installation into
+/// a portable copy. Verify the pinned content before opening any panel UI.
+fn installed_at(programs: &Path, exe: &Path, disk: Option<u8>) -> Result<bool> {
+    let folder = programs.join(format!("Legion Panel {VERSION}"));
+    let expected = folder.join(PANEL);
+    let Some(actual) = exe.to_str() else {
+        return Ok(false);
     };
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    if exe != paths.panel(VERSION) {
-        return false;
+    let plain = actual.strip_prefix(r"\\?\").unwrap_or(actual);
+    if !expected
+        .to_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case(plain))
+    {
+        return Ok(false);
     }
-    let folder = paths.folder(VERSION);
-    let Some(_pins) = local::pin(&folder, paths.disk) else {
-        return false;
+    let _pins = local::pin(programs, disk.ok_or(LOCAL)?).ok_or(LOCAL)?;
+    inspect(&folder, VERSION, false)?;
+    Ok(true)
+}
+
+pub(crate) fn installed() -> Result<bool> {
+    let exe = std::env::current_exe().map_err(|_| LOCAL)?;
+    let Some(programs) = known_folder(Folder::UserPrograms) else {
+        // A portable copy can be used without a configured Programs folder.
+        return Ok(false);
     };
-    let read_item = |name: &str| read(&local::ordinary(&folder.join(name), false)?, 4096);
-    let Some(receipt) = read_item(RECEIPT).as_deref().and_then(Receipt::decode) else {
-        return false;
-    };
-    receipt.owner.number == VERSION
-        && read_item(MANIFEST).as_deref().and_then(sha256) == Some(receipt.owner.manifest)
+    installed_at(&programs, &exe, local::system_disk())
 }
 
 #[cfg(test)]
@@ -863,6 +891,77 @@ mod tests {
             assert_eq!(home.count(&home.paths.startup), 0);
             home.run(&app, Choice::Remove);
             home.empty();
+        }
+    }
+
+    #[test]
+    fn managed_location_requires_an_intact_receipt_manifest_and_payload_even_after_first_run() {
+        let home = Sandbox::new();
+        let data = payload();
+        let bundle = parse(&data, VERSION);
+        home.run(&bundle, Choice::Install);
+        let dir = home.paths.folder(VERSION);
+        let exe = home.paths.panel(VERSION);
+        let check = |file: &Path| installed_at(&home.paths.programs, file, Some(home.paths.disk));
+        assert_eq!(check(&exe), Ok(true));
+        assert_eq!(
+            check(Path::new(&exe.to_str().unwrap().to_ascii_uppercase())),
+            Ok(true)
+        );
+        assert_eq!(
+            check(Path::new(&format!(r"\\?\{}", exe.display()))),
+            Ok(true)
+        );
+        assert_eq!(check(&home.root.join(PANEL)), Ok(false));
+        assert_eq!(check(&home.paths.panel("1.2.3")), Ok(false));
+        assert_eq!(check(&dir.join("Practicar.exe")), Ok(false));
+        for file in [
+            RECEIPT,
+            MANIFEST,
+            "LEEME.txt",
+            "scripts/verify-windows.ps1",
+            PANEL,
+        ] {
+            let item = dir.join(file);
+            let saved = fs::read(&item).unwrap();
+            fs::remove_file(&item).unwrap();
+            assert!(check(&exe).is_err());
+            fs::write(&item, b"wrong version").unwrap();
+            assert!(check(&exe).is_err());
+            fs::write(&item, saved).unwrap();
+            assert_eq!(check(&exe), Ok(true));
+        }
+        home.run(&bundle, Choice::Remove);
+        home.empty();
+    }
+
+    #[test]
+    fn a_late_rename_failure_reclaims_only_a_complete_and_unchanged_stage() {
+        let home = Sandbox::new();
+        let bytes = fake(VERSION);
+        let app = parse(&bytes, VERSION);
+        let dest = home.paths.programs.join("already-used");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("keep"), b"unrelated").unwrap();
+        for changed in [false, true] {
+            home.run(&app, Choice::Install);
+            let folder = home.paths.folder(VERSION);
+            let item = inspect(&folder, VERSION, true).unwrap();
+            if changed {
+                fs::write(folder.join("mine"), b"mine").unwrap();
+            }
+            let result = item.tree.finish(&dest, item.id, &item.receipt);
+            assert_eq!(fs::read(dest.join("keep")).unwrap(), b"unrelated");
+            if changed {
+                assert_eq!(result, Err(UNPUBLISHED));
+                assert_eq!(fs::read(folder.join("mine")).unwrap(), b"mine");
+                fs::remove_file(folder.join("mine")).unwrap();
+                home.run(&app, Choice::Remove);
+            } else {
+                assert_eq!(result, Err(WRITE));
+                assert!(absent(&folder));
+                fs::remove_file(home.paths.menu.join(LINK)).unwrap();
+            }
         }
     }
 

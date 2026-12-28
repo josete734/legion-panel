@@ -863,32 +863,26 @@ impl Pen<'_> {
             g.touch(),
             announcement,
         );
-        let mic = if g.microphone == Check::Passed {
-            "Sí"
-        } else if g.microphone == Check::Attention {
-            "Revisar"
-        } else {
-            "Sin probar"
-        };
-        let out = if g.speaker == Check::Passed {
-            "Sí"
-        } else if g.speaker == Check::Attention {
-            "Revisar"
-        } else {
-            "Sin probar"
-        };
-        let audio = if g.microphone == Check::Passed && g.speaker == Check::Passed {
-            Check::Passed
-        } else if [g.microphone, g.speaker].contains(&Check::Attention) {
-            Check::Attention
-        } else {
-            Check::Pending
+        let (sound, audio) = match (g.microphone, g.speaker) {
+            (Check::Passed, Check::Passed) => ("Ambos confirmados", Check::Passed),
+            (Check::Attention, Check::Attention) => ("Revisa ambos dispositivos", Check::Attention),
+            (Check::Attention, Check::Passed) => {
+                ("Revisa el micro · Salida correcta", Check::Attention)
+            }
+            (Check::Passed, Check::Attention) => {
+                ("Micro correcto · Revisa la salida", Check::Attention)
+            }
+            (Check::Attention, _) => ("Revisa el micro · Salida pendiente", Check::Attention),
+            (_, Check::Attention) => ("Micro pendiente · Revisa la salida", Check::Attention),
+            (Check::Passed, _) => ("Micro correcto · Salida pendiente", Check::Pending),
+            (_, Check::Passed) => ("Micro pendiente · Salida correcta", Check::Pending),
+            _ => ("Sin probar", Check::Pending),
         };
         self.assistant_row(
             5.77,
             icons::VOLUME_2,
             "Micro y salida",
-            &format!("{mic}  ·  {out}"),
+            sound,
             audio,
             announcement,
         );
