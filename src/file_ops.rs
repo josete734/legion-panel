@@ -1842,6 +1842,9 @@ fn extract(
     let (mut bytes, mut items, mut all_in) = (0_u128, 0, true);
     let mut before = Vec::new();
     for member in archive.members() {
+        if !permitted() {
+            return Err(CANCELLED);
+        }
         let member = member?;
         // As deep as anyone goes on purpose. More would not fit in a path.
         if member.path.len() > 128 {
@@ -1862,6 +1865,9 @@ fn extract(
         return Err(EMPTY);
     }
     room.holds(taken)?;
+    if !confirm() {
+        return Err(CANCELLED);
+    }
     let stage = incomplete(parent, "Extracción")?;
     fs::create_dir(&stage).map_err(error)?;
     let output = os::source(&stage, true).map_err(|_| UNFINISHED)?;
@@ -1891,7 +1897,7 @@ fn extract(
                 if let Some(zone) = zone {
                     os::mark(&path, zone).map_err(error)?;
                 }
-                archive.read(&member, &mut |piece| {
+                let result = archive.read(&member, &mut |piece| {
                     if !permitted() {
                         return Err(CANCELLED);
                     }
@@ -1899,7 +1905,14 @@ fn extract(
                     count.finished += piece.len() as u128;
                     count.update(0);
                     Ok(())
-                })?;
+                });
+                // A cancelled member may be empty or cut mid-block. Discard
+                // only our open output, never a later occupant of this name.
+                // Keep damaged-archive recovery separate from cancellation.
+                if result == Err(CANCELLED) && !os::discard(&file, &path) {
+                    return Err(UNFINISHED);
+                }
+                result?;
                 if let Some(time) = member.modified {
                     // The file is good without its date.
                     let _ = file.set_modified(time);
@@ -1921,6 +1934,7 @@ fn extract(
             }
             CANCELLED
         }
+        Err(UNFINISHED) => return Err(UNFINISHED),
         Err(why) => why,
     };
     drop(output);
@@ -1950,8 +1964,20 @@ fn create(folder: &Path, name: &str) -> io::Result<(PathBuf, fs::File)> {
         _ => (name, ""),
     };
     let mut path = folder.join(name);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_GENERIC_WRITE, FILE_SHARE_READ,
+        };
+        options
+            .access_mode(FILE_GENERIC_WRITE | DELETE)
+            .share_mode(FILE_SHARE_READ);
+    }
     for n in 2..100 {
-        match fs::File::create_new(&path) {
+        match options.open(&path) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 path = folder.join(format!("{stem} ({n}){extension}"));
             }
@@ -4533,7 +4559,7 @@ mod tests {
         for (members, stop, why) in [
             (&damaged[..], false, BROKEN_OFF),
             (&many, true, CANCELLED_OFF),
-            (&[long], true, CANCELLED_OFF),
+            (&[long], true, CANCELLED),
             (&file_and_folder, false, HALTED_OFF),
         ] {
             let (dir, folder, op) = zipped(&zip::made::zip(members, false));
@@ -4547,10 +4573,15 @@ mod tests {
             let done = folder.change_with_progress(op, &permit, &progress);
             assert_eq!(done.unwrap_err(), why);
             assert_eq!(names(&dir.0), ["Viaje.zip"]);
+            if why == CANCELLED {
+                // Stopped within the very first file. Nothing complete yet.
+                assert!(pretend::BIN.with_borrow(Vec::is_empty));
+                continue;
+            }
             let bin = pretend::BIN.with_borrow(|all| all[0].clone());
             if stop {
                 assert!(names(&bin).len() < many.len());
-                assert!(fs::metadata(bin.join("0")).unwrap().len() < 1 << 27);
+                assert_eq!(fs::metadata(bin.join("0")).unwrap().len(), 0);
             } else if why == HALTED_OFF {
                 assert_eq!(names(&bin), ["a"]);
             } else {
@@ -4560,6 +4591,91 @@ mod tests {
                 assert_eq!(progress.current(), CopyStage::Copying(68));
             }
         }
+    }
+
+    #[test]
+    fn cancelling_inside_a_zip_member_keeps_only_the_finished_files() {
+        let bytes = zip::made::zip(
+            &[
+                member("ready.txt", "keep"),
+                member("unfinished.txt", "x".repeat(1 << 20)),
+                member("later.txt", "later"),
+            ],
+            false,
+        );
+        for removable in [false, true] {
+            let (dir, _, _) = zipped(&bytes);
+            let browser = dir.drive(b'E', removable);
+            let op = browser.extract(browser.item(0).unwrap()).unwrap();
+            let progress = CopyProgress::default();
+            let permit = || !matches!(progress.current(), CopyStage::Copying(1..));
+            let done = browser
+                .location
+                .change_with_progress(op, &permit, &progress);
+            let why = if removable { UNFINISHED } else { CANCELLED_OFF };
+            assert_eq!(done.unwrap_err(), why);
+            assert_eq!(fs::read(dir.0.join("Viaje.zip")).unwrap(), bytes);
+            assert!(!dir.0.join("Viaje").exists());
+            let recovered = if removable {
+                let name = names(&dir.0)
+                    .into_iter()
+                    .find(|n| n.starts_with(STAGE))
+                    .unwrap();
+                dir.0.join(name)
+            } else {
+                pretend::BIN.with_borrow(|all| all[0].clone())
+            };
+            assert_eq!(names(&recovered), ["ready.txt"]);
+            assert_eq!(fs::read(recovered.join("ready.txt")).unwrap(), b"keep");
+        }
+    }
+
+    #[test]
+    fn cancelling_a_zip_member_cannot_discard_a_replacement() {
+        let (dir, folder, op) = zipped(&zip::made::zip(&[member("a", "x")], false));
+        let stage = || names(&dir.0).into_iter().find(|n| n.starts_with(STAGE));
+        let attempted = Cell::new(false);
+        let permit = || {
+            let Some(name) = stage() else { return true };
+            let output = dir.0.join(name).join("a");
+            if !output.exists() {
+                return true;
+            }
+            attempted.set(true);
+            let replaced = fs::rename(&output, dir.0.join("old"));
+            if cfg!(windows) {
+                assert!(replaced.is_err());
+            } else {
+                replaced.unwrap();
+                fs::write(&output, "somebody else").unwrap();
+            }
+            false
+        };
+        let result = folder.apply(op, &permit);
+        assert!(attempted.get());
+        if cfg!(windows) {
+            assert_eq!(result, Err(CANCELLED));
+            assert_eq!(names(&dir.0), ["Viaje.zip"]);
+        } else {
+            assert_eq!(result, Err(UNFINISHED));
+            let path = dir.0.join(stage().unwrap()).join("a");
+            assert_eq!(fs::read(path).unwrap(), b"somebody else");
+        }
+        assert!(pretend::BIN.with_borrow(Vec::is_empty));
+    }
+
+    #[test]
+    fn cancelling_while_checking_a_zip_index_creates_nothing() {
+        let (dir, folder, op) = zipped(&zip::made::zip(&[member("a", "x")], false));
+        let progress = CopyProgress::default();
+        let permit = || {
+            assert_eq!(names(&dir.0), ["Viaje.zip"]);
+            false
+        };
+        let done = folder.change_checked(op, &|| true, &permit, &progress);
+        assert_eq!(done.unwrap_err(), CANCELLED);
+        assert_eq!(progress.current(), CopyStage::Preparing);
+        assert!(pretend::BIN.with_borrow(Vec::is_empty));
     }
 
     #[test]
