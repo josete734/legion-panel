@@ -158,6 +158,15 @@ fn exclusions(mut mutex: impl FnMut() -> Flight, snapshot: impl FnOnce() -> Flig
     first.max(snapshot()).max(mutex())
 }
 
+// An unreadable pass says nothing about the flight app, and most callers
+// close the desktop over it. Only a pass that stays unreadable is an answer.
+fn insist(mut look: impl FnMut() -> Flight) -> Flight {
+    (0..3)
+        .map(|_| look())
+        .find(|flight| *flight != Flight::Unknown)
+        .unwrap_or(Flight::Unknown)
+}
+
 #[cfg(windows)]
 pub(crate) use native::session_executable;
 #[cfg(windows)]
@@ -262,7 +271,7 @@ mod native {
     }
 
     pub fn flight() -> Flight {
-        exclusions(mutex, snapshot)
+        insist(|| exclusions(mutex, snapshot))
     }
 
     /// False also covers inaccessible mutexes and incomplete process scans.
@@ -695,6 +704,26 @@ mod tests {
         let mut scans = [Clear, Running].into_iter();
         assert_eq!(exclusions(|| scans.next().unwrap(), || Clear), Running);
         assert_eq!(exclusions(|| Clear, || Clear), Clear);
+    }
+
+    #[test]
+    fn one_unreadable_pass_is_not_an_answer() {
+        use Flight::*;
+        for (passes, answer, read) in [
+            ([Clear, Running, Running], Clear, 1),
+            ([Running, Clear, Clear], Running, 1),
+            ([Unknown, Clear, Running], Clear, 2),
+            ([Unknown, Running, Clear], Running, 2),
+            ([Unknown, Unknown, Running], Running, 3),
+            ([Unknown; 3], Unknown, 3),
+        ] {
+            let mut seen = 0;
+            let found = insist(|| {
+                seen += 1;
+                passes[seen - 1]
+            });
+            assert_eq!((found, seen), (answer, read), "{passes:?}");
+        }
     }
 
     #[test]
