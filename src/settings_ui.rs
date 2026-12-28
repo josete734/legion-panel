@@ -73,7 +73,9 @@ impl Pen<'_> {
             ),
         };
         let pad = self.px(PAD);
-        let card = Shape::new(pad, y, self.w - 2. * pad, self.px(4.29), self.px(ROUND));
+        let compact = phase == Phase::Idle;
+        let height = if compact { 3.64 } else { 4.29 };
+        let card = Shape::new(pad, y, self.w - 2. * pad, self.px(height), self.px(ROUND));
         self.plate(card, self.p.inner);
         let mid = self.w / 2.;
         let max = card.w - self.px(0.52);
@@ -108,7 +110,8 @@ impl Pen<'_> {
         );
         let (lines, size, spacing) =
             keyboard_ui::review_layout(text, self.u, max - 3., self.px(4.74));
-        let top = y + self.px(2.77) - (lines.len() as f32 - 1.) * spacing / 2.;
+        let top = y + self.px(if compact { 2.52 } else { 2.77 })
+            - (lines.len() as f32 - 1.) * spacing / 2.;
         for (index, line) in lines.iter().enumerate() {
             self.middle(
                 Medium,
@@ -133,6 +136,7 @@ impl Pen<'_> {
                 ),
                 self.value(icons::KEYBOARD, "Escribir", ""),
                 self.toggle(icons::VOLUME_2, "Leer respuestas en voz alta", c.read_aloud),
+                self.toggle(icons::GAMEPAD_2, "Hablar al mantener R3", s.prefs.neo_r3),
             ],
             Phase::Listening => vec![self.value(icons::SQUARE, "Parar y descartar", "")],
             Phase::Review => vec![
@@ -183,6 +187,12 @@ impl Pen<'_> {
             format!("Respuesta del mini en {:.1} s", ms as f32 / 1000.)
         } else if phase == Phase::Review && c.linked {
             "El mini puede guardar esta consulta.".into()
+        } else if phase == Phase::Idle && (s.prefs.neo_r3 || s.nav.selected() == 3) {
+            if s.prefs.no_pad {
+                "Activa Leer el mando en Panel y barra.".into()
+            } else {
+                "Con el panel delante, mantén R3 un segundo y suelta.".into()
+            }
         } else if !c.linked {
             "Nada sale de la Legion.".into()
         } else if phase == Phase::Idle {

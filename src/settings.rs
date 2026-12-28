@@ -148,19 +148,27 @@ impl Preferences {
             p.swap_banks as u8,
             self.lightweight as u8,
             self.neo_read_aloud as u8,
+            self.neo_r3 as u8,
         ];
-        let mut out = "s2 ".to_owned();
+        let mut out = "s3 ".to_owned();
         out.extend(values.map(|d| char::from(b'0' + d)));
         out
     }
     pub fn read_extension<'a>(&mut self, mut words: impl Iterator<Item = &'a str>) -> Option<()> {
-        if words.next()? != "s2" {
+        let mut bytes = [b'0'; 17];
+        let prefix = match words.next()? {
+            "s2" => &mut bytes[..16],
+            "s3" => &mut bytes[..],
+            _ => return None,
+        };
+        let value = words.next()?.as_bytes();
+        if value.len() != prefix.len()
+            || !value.iter().all(u8::is_ascii_digit)
+            || words.next().is_some()
+        {
             return None;
         }
-        let bytes: &[u8; 16] = words.next()?.as_bytes().try_into().ok()?;
-        if !bytes.iter().all(u8::is_ascii_digit) {
-            return None;
-        }
+        prefix.copy_from_slice(value);
         let v = bytes.map(|b| (b - b'0') as usize);
         let bit = |i: usize| [false, true].get(v[i]).copied();
         let next = Self {
@@ -184,6 +192,7 @@ impl Preferences {
             },
             lightweight: bit(14)?,
             neo_read_aloud: bit(15)?,
+            neo_r3: bit(16)?,
             ..self.clone()
         };
         *self = next;
@@ -393,6 +402,7 @@ mod tests {
             density: Density::Thumbs,
             lightweight: true,
             neo_read_aloud: false,
+            neo_r3: true,
             ..Default::default()
         };
         p.style = Style {
@@ -427,6 +437,16 @@ mod tests {
         let mut other = Preferences::default();
         other.read_extension(text.split_whitespace()).unwrap();
         assert_eq!(other, p);
+        let mut old = String::from("s2 ");
+        old.push_str(&text[3..text.len() - 1]);
+        other.read_extension(old.split_whitespace()).unwrap();
+        assert_eq!(other, Preferences { neo_r3: false, ..p });
+        assert!(
+            other
+                .read_extension(format!("{text} extra").split_whitespace())
+                .is_none()
+        );
+        assert!(!other.neo_r3);
     }
 
     #[test]

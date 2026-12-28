@@ -103,6 +103,7 @@ pub struct Preferences {
     pub flip_sides: bool,
     pub lightweight: bool,
     pub neo_read_aloud: bool,
+    pub neo_r3: bool,
     pub start_split: bool,
     pub folder_hints: bool,
     pub compact_files: bool,
@@ -128,6 +129,7 @@ impl Default for Preferences {
             flip_sides: false,
             lightweight: false,
             neo_read_aloud: true,
+            neo_r3: false,
             start_split: false,
             folder_hints: false,
             compact_files: false,
@@ -358,6 +360,19 @@ pub struct State {
 }
 
 impl State {
+    /// Only start a voice shortcut on a main tab or Neo's idle page.
+    /// The host additionally requires a live, foreground, allowed session.
+    pub fn voice_shortcut(&self) -> bool {
+        self.prefs.neo_r3
+            && !self.prefs.no_pad
+            && !self.typing
+            && !self.keys
+            && self.board.is_none()
+            && !self.work.busy
+            && self.neo.phase() == crate::neo::Phase::Idle
+            && (crate::panel::TABS.contains(&self.nav.page()) || self.nav.page() == Page::Neo)
+    }
+
     pub fn file_window(&self) -> bool {
         self.nav.page() == Page::Files
             && !self.typing
@@ -7140,6 +7155,43 @@ pub(crate) mod tests {
         }
     }
     #[test]
+    fn voice_shortcut_is_opt_in_and_never_steals_the_keyboard_or_a_review() {
+        for page in crate::panel::TABS.into_iter().chain([Page::Neo]) {
+            let mut s = state(page, 1);
+            assert!(!s.voice_shortcut());
+            s.prefs.neo_r3 = true;
+            assert!(s.voice_shortcut(), "{page:?}");
+            s.keys = true;
+            assert!(!s.voice_shortcut());
+            s.keys = false;
+            s.typing = true;
+            assert!(!s.voice_shortcut());
+            s.typing = false;
+            s.prefs.no_pad = true;
+            assert!(!s.voice_shortcut());
+            s.prefs.no_pad = false;
+            s.neo.review("Texto pendiente", 100);
+            assert!(!s.voice_shortcut());
+        }
+        for page in [
+            Page::PadTest,
+            Page::Settings,
+            Page::Files,
+            Page::Confirm,
+            Page::Cleanup,
+            Page::Controller,
+            Page::CleanConfirm,
+            Page::Actions,
+            Page::Name,
+        ] {
+            let mut s = state(Page::Controls, 1);
+            s.nav.push(page);
+            s.prefs.neo_r3 = true;
+            assert!(!s.voice_shortcut(), "{page:?}");
+        }
+    }
+
+    #[test]
     fn neo_never_exposes_text_in_control_names_and_every_phase_has_an_exit() {
         use crate::neo::{Issue, Phase};
         for pad in [Pad::Ready, Pad::Missing] {
@@ -7159,6 +7211,13 @@ pub(crate) mod tests {
                     assert!(!hints(s).iter().any(|&(key, _)| key == "Y"));
                 };
                 check_step(&s, Phase::Idle);
+                s.prefs.neo_r3 = true;
+                s.nav.select(3);
+                check_step(&s, Phase::Idle);
+                s.neo.linked = false;
+                check_step(&s, Phase::Idle);
+                s.nav.select(0);
+                s.neo.linked = true;
                 s.neo.listen().unwrap();
                 check_step(&s, Phase::Listening);
                 s.neo.review(&format!("Privado{}", "W".repeat(113)), 1);

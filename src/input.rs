@@ -18,6 +18,9 @@ const A: u16 = 0x1000;
 const B: u16 = 0x2000;
 const X: u16 = 0x4000;
 const Y: u16 = 0x8000;
+const R3: u16 = 0x0080;
+const VOICE_HOLD_MS: u64 = 650;
+const VOICE_LIMIT_MS: u64 = 3_000;
 
 /// Only independent, reversible pairs can be reassigned. Confirm, Back,
 /// directions and the system buttons keep their meanings.
@@ -424,12 +427,21 @@ enum State {
     NeutralSince(u64),
     Idle,
     PendingRelease(Action),
+    VoiceSince(u64),
     Squeezing(Action),
     UntilIdle,
     Moving {
         action: Action,
         next_ms: u64,
     },
+}
+
+/// The microphone gesture is not a navigation action. It cannot be
+/// synthesized by keyboard navigation, remapped buttons or a page command.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Press {
+    Navigate(Action),
+    Speak,
 }
 
 #[derive(Default)]
@@ -499,11 +511,23 @@ impl Input {
 
     /// Use a monotonic clock. Start sampling only after the opening chord is up.
     pub fn poll(&mut self, now_ms: u64, pads: [Option<Sample>; 4]) -> Option<Action> {
-        let profile = self.profile;
-        self.sample(now_ms, pads).map(|a| profile.mapped(a))
+        match self.poll_panel(now_ms, pads, false)? {
+            Press::Navigate(action) => Some(action),
+            Press::Speak => None,
+        }
     }
 
-    fn sample(&mut self, now_ms: u64, pads: [Option<Sample>; 4]) -> Option<Action> {
+    /// Only the active main panel can opt in. A long isolated click must
+    /// begin after neutral and finish on the same controller. Never open
+    /// the microphone while the button is still down or stuck.
+    pub fn poll_panel(
+        &mut self,
+        now_ms: u64,
+        pads: [Option<Sample>; 4],
+        allow_voice: bool,
+    ) -> Option<Press> {
+        let profile = self.profile;
+        let nav = |action| Press::Navigate(profile.mapped(action));
         if self.sampled_at.is_some_and(|last| {
             now_ms
                 .checked_sub(last)
@@ -533,10 +557,27 @@ impl Input {
         }
 
         match self.state {
+            State::VoiceSince(since) => {
+                let elapsed = now_ms.saturating_sub(since);
+                if pad.idle() {
+                    self.state = State::Idle;
+                    if allow_voice && (VOICE_HOLD_MS..=VOICE_LIMIT_MS).contains(&elapsed) {
+                        self.rearm();
+                        return Some(Press::Speak);
+                    }
+                } else if !allow_voice
+                    || elapsed >= VOICE_LIMIT_MS
+                    || pad.buttons != R3
+                    || !pad.analog_idle()
+                {
+                    self.state = State::UntilIdle;
+                }
+                return None;
+            }
             State::PendingRelease(action) => {
                 if pad.idle() {
                     self.state = State::Idle;
-                    return Some(action);
+                    return Some(nav(action));
                 }
                 if pad.button() != Some(action) {
                     self.state = State::UntilIdle;
@@ -548,7 +589,7 @@ impl Input {
                     self.state = State::Idle;
                     return None;
                 }
-                return self.trigger(pad, Some(side));
+                return self.trigger(pad, Some(side)).map(nav);
             }
             State::UntilIdle => {
                 if pad.idle() {
@@ -560,9 +601,17 @@ impl Input {
         }
 
         if pad.lt > TRIGGER_REST || pad.rt > TRIGGER_REST {
-            return self.trigger(pad, None);
+            return self.trigger(pad, None).map(nav);
         }
         if pad.buttons & !DPAD != 0 {
+            if allow_voice
+                && matches!(self.state, State::Idle)
+                && pad.buttons == R3
+                && pad.analog_idle()
+            {
+                self.state = State::VoiceSince(now_ms);
+                return None;
+            }
             self.state = State::UntilIdle;
             // Do not turn a mixed direction + face-button chord into a later tap.
             let action = pad.button()?;
@@ -570,7 +619,7 @@ impl Input {
                 self.state = State::PendingRelease(action);
                 return None;
             }
-            return Some(action);
+            return Some(nav(action));
         }
 
         let previous = match self.state {
@@ -607,7 +656,7 @@ impl Input {
             action,
             next_ms: now_ms.saturating_add(delay),
         };
-        Some(action)
+        Some(nav(action))
     }
 }
 
@@ -824,6 +873,120 @@ mod tests {
         assert_eq!(input.poll(120, pad(key(0))), None);
         assert!(input.ready());
         input
+    }
+
+    #[test]
+    fn only_a_deliberate_isolated_r3_hold_can_request_voice_on_release() {
+        for mask in 0..=u16::MAX {
+            let mut input = armed();
+            for t in [250, 500, 750] {
+                assert_ne!(
+                    input.poll_panel(t, pad(key(mask)), true),
+                    Some(Press::Speak)
+                );
+            }
+            assert_eq!(
+                input.poll_panel(900, pad(key(0)), true) == Some(Press::Speak),
+                mask == R3,
+                "mask {mask:#06x}",
+            );
+            assert_eq!(input.poll_panel(916, pad(key(0)), true), None);
+        }
+        for elapsed in [1, 200, 649, 650, 1000, 2999, 3000, 3001, 5000] {
+            let mut input = armed();
+            for t in (0..elapsed).step_by(100) {
+                assert_eq!(input.poll_panel(200 + t, pad(key(R3)), true), None);
+            }
+            assert_eq!(
+                input.poll_panel(200 + elapsed, pad(key(0)), true),
+                (650..=3000).contains(&elapsed).then_some(Press::Speak)
+            );
+        }
+    }
+
+    #[test]
+    fn a_voice_hold_never_crosses_focus_mode_slot_sample_or_chord_changes() {
+        for interruption in 0..13 {
+            let mut input = armed();
+            assert_eq!(input.poll_panel(180, pad(key(R3)), true), None);
+            match interruption {
+                0 => input.rearm(),
+                1 => input.reset(),
+                2 => {
+                    assert_eq!(input.poll_panel(360, pad(key(R3)), false), None);
+                }
+                3 => {
+                    assert_eq!(input.poll_panel(360, [None; 4], true), None);
+                }
+                4 => {
+                    assert_eq!(
+                        input.poll_panel(360, [None, Some(key(R3)), None, None], true),
+                        None
+                    );
+                }
+                5 => {
+                    assert_eq!(input.poll_panel(360, pad(key(R3 | A)), true), None);
+                }
+                6 => {
+                    assert_eq!(
+                        input.poll_panel(360, pad(Sample { rt: 31, ..key(R3) }), true),
+                        None
+                    );
+                }
+                7 => {
+                    assert_eq!(
+                        input.poll_panel(
+                            360,
+                            pad(Sample {
+                                rx: -9700,
+                                ..key(R3)
+                            }),
+                            true
+                        ),
+                        None
+                    );
+                }
+                8 => {
+                    assert_eq!(
+                        input.poll_panel(
+                            360,
+                            pad(Sample {
+                                y: i16::MIN,
+                                ..key(R3)
+                            }),
+                            true
+                        ),
+                        None
+                    );
+                }
+                9 => {
+                    assert_eq!(input.poll_panel(179, pad(key(R3)), true), None);
+                }
+                10 => {
+                    assert_eq!(input.poll(360, pad(key(R3))), None);
+                }
+                11 => input.configure(Profile {
+                    swap_xy: true,
+                    ..Default::default()
+                }),
+                _ => {} // A sample gap alone invalidates the release.
+            }
+            for t in [580, 820] {
+                assert_eq!(input.poll_panel(t, pad(key(R3)), true), None);
+            }
+            assert_eq!(
+                input.poll_panel(900, pad(key(0)), true),
+                None,
+                "case {interruption}"
+            );
+        }
+        // Do not turn a held button at activation into a command.
+        let mut input = armed();
+        assert_eq!(input.poll(200, pad(key(R3))), None);
+        for t in [400, 600, 800] {
+            assert_eq!(input.poll_panel(t, pad(key(R3)), true), None);
+        }
+        assert_eq!(input.poll_panel(1000, pad(key(0)), true), None);
     }
 
     #[test]

@@ -101,7 +101,7 @@ impl Conversation {
     }
     pub fn controls(&self) -> usize {
         match self.phase {
-            Phase::Idle => 3,
+            Phase::Idle => 4,
             Phase::Listening | Phase::Pending | Phase::Stopping => 1,
             Phase::Review => 3,
             Phase::Answer | Phase::Speaking => 2 + usize::from(self.pages().len() > 1),

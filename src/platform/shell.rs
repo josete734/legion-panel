@@ -15,7 +15,7 @@ use legion_panel::{
         Browser, Change, Changes, CopyProgress, CopyStage, Item, Listing, Location, NO_BIN,
         Operation, Preview, thousands,
     },
-    input::{Action, Input},
+    input::{Action, Input, Press},
     keyboard::{self as kb, Cap},
     launch::{self, App, FavoriteEditor},
     maintenance::{self, Scan},
@@ -3209,6 +3209,12 @@ impl Shell {
                 self.save();
                 return;
             }
+            (Phase::Idle, 3) => {
+                self.s.prefs.neo_r3 ^= true;
+                self.rearm_pad();
+                self.save();
+                return;
+            }
             (Phase::Review, 2) if !self.s.neo.linked => {
                 if !self.s.neo.local_reading(now()) {
                     return;
@@ -4242,7 +4248,9 @@ impl Shell {
             self.s.prefs.profile
         };
         self.input.configure(profile);
-        let action = self.input.poll(sampled, pads);
+        let event = self
+            .input
+            .poll_panel(sampled, pads, self.s.voice_shortcut());
         self.slot = self.input.slot();
         self.next_scan = sampled + if self.slot.is_none() { 600 } else { 1 };
         if self.s.nav.page() == Page::Controller && self.s.diagnostic.slot() != self.slot {
@@ -4262,8 +4270,23 @@ impl Shell {
         let changed = std::mem::replace(&mut self.s.pad, pad) != pad;
         // The touch keyboard follows the pad as well: here B only closes it.
         let ours = |a: &Action| !self.s.keys || *a == Action::Back;
-        let Some(action) = action.filter(ours) else {
-            return changed;
+        let action = match event {
+            Some(Press::Speak) => {
+                if self.s.voice_shortcut() && self.may_write() {
+                    if self.s.nav.page() != Page::Neo {
+                        self.open_neo();
+                    }
+                    // Recheck after resolving the local pairing. A focus
+                    // change must not let an old release start a recording.
+                    if self.active() && self.s.voice_shortcut() {
+                        self.neo_action(0);
+                    }
+                    return true;
+                }
+                return changed;
+            }
+            Some(Press::Navigate(action)) if ours(&action) => action,
+            _ => return changed,
         };
         unsafe {
             SetFocus(self.hwnd);
