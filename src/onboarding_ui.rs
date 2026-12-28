@@ -96,6 +96,12 @@ fn device(value: Endpoint) -> &'static str {
     }
 }
 
+/// Keep every character on screen, even for long unbroken words. The
+/// review is local and never enters a native notification or target label.
+fn trial_lines(text: &str, u: f32, width: f32) -> (Vec<&str>, f32, f32) {
+    keyboard_ui::review_layout(text, u, width - 2., 5.34 * u)
+}
+
 fn summary(g: &Guide) -> (&'static str, String) {
     use Step::{Controls, Equipment, Summary, Welcome};
     let d = g.equipment().unwrap_or_default();
@@ -736,6 +742,22 @@ impl Pen<'_> {
             );
             self.icon(glyph, 0.84, self.w / 2., 4.22 * u, p.blue);
             let w = self.w - (2. * EDGE + 0.68) * u;
+            if g.sound == Sound::Review {
+                let (lines, size, spacing) = trial_lines(&text, u, w);
+                let top = 6.38 * u - (lines.len() as f32 - 1.) * spacing / 2.;
+                for (i, line) in lines.iter().enumerate() {
+                    self.middle(
+                        Medium,
+                        size,
+                        self.w / 2.,
+                        top + i as f32 * spacing,
+                        w,
+                        p.text,
+                        line,
+                    );
+                }
+                return;
+            }
             let size = if wide { 0.39 } else { 0.32 };
             let lines = wrap(Semi, size * u, &text, w, 6);
             let dy = if wide { 0.50 } else { 0.435 };
@@ -743,9 +765,7 @@ impl Pen<'_> {
                 let at = 6.38 + (i as f32 - (lines.len() as f32 - 1.) / 2.) * dy;
                 self.middle(Semi, size, self.w / 2., at * u, w, p.text, line);
             }
-            if g.sound != Sound::Review {
-                announcement.push_str(&format!(" {text}."));
-            }
+            announcement.push_str(&format!(" {text}."));
             return;
         }
         let mic = match g.microphone {
@@ -905,5 +925,49 @@ impl Pen<'_> {
             Step::Summary => self.summary_rows(g, announcement),
         }
         self.step_footer(g);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        input::Action,
+        onboarding::{Equipment, Guide},
+    };
+
+    #[test]
+    fn local_review_shows_the_whole_phrase_but_never_exposes_it_to_target_names_or_announcements() {
+        let mut g = Guide::default();
+        g.command(Command::Check);
+        g.scanned(Some(Equipment {
+            package: true,
+            ..Default::default()
+        }));
+        g.command(Command::Next);
+        g.command(Command::Next);
+        for phrase in [
+            "W".repeat(120),
+            "WÉ WÁ ".repeat(20),
+            "Hola, ¿puedes oírme?".into(),
+        ] {
+            g.command(Command::Listen);
+            g.heard(Ok(phrase.clone()));
+            assert_eq!(g.sound, Sound::Review);
+            let text = format!("«{phrase}»");
+            for (w, h) in [(320, 240), (720, 1280), (1280, 800), (1600, 2560)] {
+                let frame = g.frame(DARK, w, h);
+                let u = frame.unit as f32;
+                let width = ((w as f32 - 0.8 * u).min(WIDTH * u) - (2. * EDGE + 0.68) * u).floor();
+                let (lines, size, spacing) = trial_lines(&text, u, width);
+                assert_eq!(lines.concat(), text);
+                assert!(lines.len() as f32 * spacing <= 2.95 * u);
+                assert!(lines.iter().all(|l| fit(Medium, size * u, l, width) == *l));
+                assert!(frame.targets.iter().all(|t| !t.name.contains(&phrase)));
+                assert!(!frame.announcement.unwrap().1.contains(&phrase));
+            }
+            g.act(Action::Back);
+            assert!(g.phrase.is_empty());
+        }
     }
 }
