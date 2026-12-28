@@ -10,9 +10,9 @@ La interfaz está escrita en Rust. El mismo código calcula el diseño, dibuja c
 
 | Comprobación | Resultado |
 |---|---|
-| Rust 1.100.1 y Apple Silicon | 464 pruebas superadas en ocho ejecutables, incluidas 17 de integración y dos mediciones de dibujo |
+| Rust 1.100.1 y Apple Silicon | 465 pruebas superadas en ocho ejecutables, incluidas 18 de integración y dos mediciones de dibujo |
 | Formato y análisis estático | rustfmt y Clippy sin avisos en macOS y para Windows x64 |
-| Windows 11 Pro x64 en la Legion Go | 589 de 589 pruebas superadas en ocho ejecutables. Se cotejaron las 569 ordinarias y las 20 opcionales por nombre y ejecutable |
+| Windows 11 Pro x64 en la Legion Go | 590 de 590 pruebas superadas en ocho ejecutables. Se cotejaron las 570 ordinarias y las 20 opcionales por nombre y ejecutable |
 | Paquetes portátiles | 11 archivos del panel y cinco de la bandeja contrastados con sus manifiestos, más las dos sumas de los ZIP. `Laboratorio.exe verificar` detectó el cambio de un byte en una copia de la guía y aceptó la copia restaurada |
 
 Las pruebas de vista previa y orientación EXIF que fallaban en Wine por falta de clases WinRT pasaron en Windows. También pasaron las ocho comprobaciones que requerían Windows real, incluidas las de brillo, estado de bloqueo, menú Inicio, Papelera y bandeja en un escritorio aislado. La prueba de bloqueo solo consulta el estado de la sesión.
@@ -154,11 +154,11 @@ Después de corregir las lecturas de accesibilidad se repitieron los recorridos 
 - **Cancelar una extracción.** Se canceló una segunda extracción de 20.000 textos durante la escritura. El último progreso leído antes de pulsar fue del 25 %. Los 7.919 archivos enviados a la Papelera coincidieron con los de la extracción completa en ruta relativa, SHA-256 y fecha de modificación. Ninguno estaba vacío. Se comprobó que el ZIP de entrada seguía intacto y que el destino definitivo no existía.
 - **Salida normal.** «Salir del escritorio» devolvió el foco a la ventana inicial y la barra a Explorer. La comprobación `base` devolvió 0. No se modificaron las preferencias ni el inicio de sesión. Windows detectó un mando XInput. No se pulsaron sus botones.
 
-En la última compilación se comprobó también la salida durante una copia.
+Tras corregir la pérdida de posición se comprobó también la salida durante una copia.
 
 - **Copia en curso.** Se empezó a duplicar la carpeta de 20.000 textos. Esc volvió a la lista con la copia al 5 %. «Salir del escritorio» mostró «Hay una copia en curso. Espera o cancélala antes.» y mantuvo la sesión. Al volver a Archivos se eligió otra fila. El progreso indicaba un 35 % antes de pulsar «Cancelar copia». La fila elegida se conservó al recargar la lista. Los 7.616 archivos de la copia incompleta coincidieron con los originales por ruta, SHA-256 y fecha. El destino definitivo no llegó a crearse. El siguiente intento de salida funcionó y `base` devolvió 0.
 - **Panel independiente.** Al ocultarlo con Ctrl + Mayús + F10 y volver a abrir el ejecutable, la segunda instancia salió en 108 ms con código 0 y la primera recuperó el foco con el mismo proceso. «Salir del panel» lo cerró con un solo clic, sin abrir el menú de salida del escritorio.
-- **Práctica.** El estado indicaba «Mando 1». Con el ratón se marcaron las seis tarjetas, se repitió la tercera y se pulsaron los cuatro botones laterales. El borrado devolvió las seis tarjetas al estado inicial. En esta ronda el árbol de Windows aún no indicaba qué laterales estaban marcados ni el total de zonas.
+- **Práctica.** El estado indicaba «Mando 1». Con el ratón se marcaron las seis tarjetas, se repitió la tercera y se pulsaron los cuatro botones laterales. El borrado devolvió las seis tarjetas al estado inicial. En esta primera ronda el árbol de Windows omitía las marcas de los laterales y el total de zonas.
 
 #### Variante de inicio manual `next`
 
@@ -168,7 +168,11 @@ En la última compilación se comprobó también la salida durante una copia.
 - **Archivos.** En la raíz de la unidad de Windows, «Volver» expuso el aviso de solo lectura. Tras pulsar la flecha abajo, «Fila actual» pasó a la fila siguiente y desapareció de la primera.
 - **Posición tras extraer.** En la primera prueba con un ZIP cifrado, Archivos volvió a la primera página tras el aviso de contraseña. Una [prueba de regresión](src/platform/shell.rs) reprodujo el salto al reordenar una lista. Tras la corrección, el ZIP quedó seleccionado en la tercera página en dos intentos, sin crear carpeta. Entre ambos se extrajo otro ZIP. La selección pasó a la carpeta nueva «Solo (2)» en la segunda página y se mantuvo al entrar y volver con Esc. Se comprobaron los nombres y los contenidos de los dos archivos de la carpeta original y de la nueva.
 
-Quedan por probar los mandos y el tacto físicos, una barra de Windows sin personalizar, una tarjeta de prueba y el inicio de sesión real. Para probar la recuperación sin Explorer se necesita una cuenta aislada.
+#### Práctica en las dos variantes
+
+- **Contador de Tacto.** En la versión manual se observaron las zonas 1 a 5 marcadas tras tocar la pantalla. En sesiones nuevas con el ratón, el contador que anuncia Windows avanzó de 0 a 10 en las dos variantes al pulsar las seis tarjetas y los cuatro laterales. Repetir una pulsación no sumó otra marca. «Borrar las marcas» restableció el contador y las diez zonas. En la versión manual también se marcó solo «Elegir». Al pasar a Mando se ocultaron las marcas y al volver a Tacto se conservó esa única selección. `Laboratorio.exe verificar` y `base` devolvieron 0 antes y después en ambas variantes.
+
+Falta recorrer las diez zonas con los dedos y probar los mandos físicos, una barra de Windows sin personalizar, una tarjeta de prueba y el inicio de sesión real. Para probar la recuperación sin Explorer se necesita una cuenta aislada.
 
 ### 0.14.1 · Pruebas en pantalla
 
