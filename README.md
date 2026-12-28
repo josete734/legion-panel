@@ -19,7 +19,7 @@
 
 [![Inicio con el tema Cobalto, cuatro favoritos y barra plegable](assets/desktop.webp)](https://github.com/josete734/legion-panel/releases/tag/v0.14.1)
 
-> **0.15.0 en pruebas.** La rama `daily` incluye el arranque opcional al iniciar sesión y el menú «Salir o apagar». La descarga, la demo y la suma de comprobación de esta página corresponden a la 0.14.1. Consulta los [resultados y las pruebas pendientes](DESARROLLO.md#estado-de-0150).
+> **0.16.0 en pruebas.** Esta guía describe la candidata local. La descarga pública, la demo y su suma de comprobación corresponden a la 0.14.1. Consulta [qué se ha comprobado en la Legion y qué queda pendiente](DESARROLLO.md#estado-de-0160).
 
 **Versión de prueba portátil** para la Legion Go 8APU1 con Windows 11 y procesador x86-64-v3. Conserva Explorer y no cambia el escritorio de tu cuenta. Los ejecutables carecen de firma. Consulta las [pruebas en una Legion Go real](DESARROLLO.md#pruebas-en-la-legion-go) y los límites del ensayo.
 
@@ -28,7 +28,7 @@
 1. Cierra Cometa si la usas, incluido el modo demo. Descarga el [ZIP del panel](https://github.com/josete734/legion-panel/releases/download/v0.14.1/Legion-Panel-0.14.1-win-x64.zip) y compara su [SHA-256](https://github.com/josete734/legion-panel/releases/download/v0.14.1/Legion-Panel-0.14.1-win-x64.zip.sha256) antes de extraerlo en una carpeta nueva. Mantén activas las protecciones de Windows.
 2. Con ambos mandos conectados y el modo FPS desactivado, abre `Practicar.exe`. Comprueba los controles y las zonas táctiles. Sal con Esc.
 3. Abre `legion-panel.exe` sin elevar permisos. Mueve la selección con la cruceta, pulsa **A** para entrar y **B** para volver. También puedes tocar la pantalla.
-4. En **Ajustes → Preferencias** activa la barra y elige sus accesos. Para ver el escritorio de la portada, entra en **Ajustes → Probar escritorio**. Al terminar elige **Salir o apagar → Salir del escritorio**.
+4. En **Ajustes → Preferencias** activa la barra y elige sus accesos. En la 0.16.0 están en **Panel y barra**. Para ver el escritorio de la portada, entra en **Ajustes → Probar escritorio**. Al terminar, vuelve al escritorio de Windows desde Ajustes.
 
 <details>
 <summary>Verificar la descarga y retirar el panel</summary>
@@ -45,6 +45,13 @@ El panel funciona sin instalador ni servicio, y solo se abre al iniciar sesión 
 </details>
 
 ## Dos carpetas a la vez
+
+En la 0.16.0, **Ventanas → carpeta** abre Archivos en una ventana grande. En horizontal, **Dos paneles** o **F6** deja a la vista el origen y el destino. Con los mandos, cambia de pestaña con izquierda o derecha. Con los dedos, toca **Activar y actualizar** en la otra lista.
+
+| Una lista con accesos laterales | Dos paneles con una copia preparada |
+|---|---|
+| [![Vista de Documentos con el nombre completo del PDF seleccionado](assets/files-wide.webp)](assets/files-wide.webp) | [![Vista de Documentos a la izquierda y Descargas activa a la derecha con Pegar aquí](assets/files-panes.webp)](assets/files-panes.webp) |
+| La cabecera se queda en su sitio aunque cambie el número de archivos. En **Vista de archivos** elige el tamaño de la ventana y la densidad de filas. | La parte atenuada muestra la última lectura de la otra carpeta. Al activarla se vuelve a leer. Antes de confirmar puedes revisar los nombres y rutas completos. |
 
 | Documentos e Imágenes | Vista previa |
 |:---|:---|
@@ -85,6 +92,13 @@ El panel funciona sin instalador ni servicio, y solo se abre al iniciar sesión 
 
 ## A tu manera
 
+La candidata incorpora estas opciones en **Ajustes → Preferencias**.
+
+- **Apariencia** permite probar cinco fondos, cuatro modos de color, seis acentos y tres tamaños de texto de lista. Aplica la combinación o descártala con B.
+- **Mando** permite cambiar la zona muerta, la repetición y dos pares de botones. Prueba los controles antes de guardar. En **Controles táctiles**, elige el lado de la acción principal y la altura de cada pulgar.
+- **Espacio y rendimiento** muestra el consumo del panel y el espacio disponible. **Modo ligero** reduce su trabajo con un toque. La limpieza de temporales requiere elegir duplicados antiguos de la configuración y confirmar su eliminación. La limpieza general se revisa en Windows.
+- **Hablar con Neo** permite preguntar por voz o teclado al OpenClaw del Mac mini. Si activas el botón directo, mantén R3 un segundo y suelta desde una pestaña principal del panel. Revisa la frase y pulsa **Consultar a Neo**. Solo se transmite el texto confirmado. El mini puede conservarlo y usar su modelo, búsquedas o memoria. El reconocimiento y la lectura se hacen en Windows. Consulta los [requisitos y límites](DESARROLLO.md#neo-en-el-mac-mini).
+
 | Biblioteca | Archivos |
 |:---|:---|
 | [![Biblioteca de aplicaciones con cuadrícula de tres columnas](assets/library.webp)](assets/library.webp) | [![Carpeta Documentos con tamaños y acciones por archivo](assets/files.webp)](assets/files.webp) |
@@ -119,6 +133,8 @@ Las imágenes y la [demo completa](https://github.com/josete734/legion-panel/rel
 | Abrir o cerrar el teclado flotante | Ctrl + Mayús + F8 |
 | Abrir Archivos durante el ensayo | Ctrl + Mayús + F7 |
 | Cambiar de carpeta con la lista activa | Ctrl + Tab o ← / → |
+| Alternar una y dos listas en la vista grande horizontal | F6 |
+| Dictar una pregunta con el panel delante, si lo activas | Mantén R3 un segundo y suelta |
 | Cerrar una de las dos pestañas de Archivos | Ctrl + W |
 | Preparar una copia, un traslado o el pegado interno | Ctrl + C, Ctrl + X o Ctrl + V |
 | Marcar varios elementos o todos los de la lista | Ctrl + Espacio o Ctrl + A |
@@ -138,7 +154,7 @@ Los atajos globales dependen de que estén libres. Si no se puede reservar el de
 
 En **Ajustes → Probar escritorio** aparecen Inicio, favoritos, ventanas abiertas, barra, teclado, bandeja y Archivos. El acceso a «Explorador» y las carpetas de la biblioteca se resuelven dentro del panel. Desde **Ventanas → Acciones** elige la mitad izquierda o derecha, incluso en una ventana maximizada con marco. En vertical aparecen las mitades superior e inferior. Las aplicaciones y los archivos son reales.
 
-Una ventana del panel tapa la barra de tareas de Windows y la barra del panel ocupa su sitio. Explorer sigue activo debajo. Si quieres verla, activa **Ajustes → Preferencias → Ver la barra de Windows**. Al abrir un juego, el panel se oculta y el escritorio sigue ahí al salir.
+Una ventana del panel tapa la barra de tareas de Windows y la barra del panel ocupa su sitio. Explorer sigue activo debajo. Si quieres verla, activa **Preferencias → Panel y barra → Ver la barra de Windows**. Al abrir un juego, el panel se oculta y el escritorio sigue ahí al salir.
 
 | Estado del escritorio | Copia en curso |
 |:---|:---|
@@ -149,7 +165,7 @@ Una ventana del panel tapa la barra de tareas de Windows y la barra del panel oc
 
 **Aún necesitas Explorer.** Queda pendiente comprobar un inicio de sesión real sin él y la recuperación tras fallos. El receptor permite volver a ventanas existentes. Faltan menús de terceros, aplicaciones que solo tienen icono y avisos emergentes. Archivos no borra para siempre ni gestiona rutas de red. Consulta los [límites de Archivos](LEEME.txt) y el [protocolo de recuperación](LABORATORIO.md).
 
-**No configures el panel como único escritorio de la cuenta.** El paquete no cambia el shell de Windows ni crea servicios. Solo se abre al iniciar sesión si lo activas, con un acceso directo en tu carpeta Inicio que quitas desde el panel o desde Windows. Para apagar o reiniciar abre el diálogo de Windows: no lo hace por su cuenta.
+**No configures el panel como único escritorio de la cuenta.** El paquete no cambia el shell de Windows ni crea servicios. Solo se abre al iniciar sesión si lo activas, con un acceso directo en tu carpeta Inicio que quitas desde el panel o desde Windows. Apagar o reiniciar requiere usar el diálogo de Windows. La 0.16.0 incluye una [herramienta de rescate separada](RESCATE.md) para una sesión de prueba.
 
 ---
 

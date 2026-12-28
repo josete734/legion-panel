@@ -1,8 +1,54 @@
 # Desarrollo y pruebas de Legion Panel
 
-[Volver al proyecto](README.md) · [Guía de uso](LEEME.txt) · [Bandeja experimental](BANDEJA.md)
+[Volver al proyecto](README.md) · [Guía de uso](LEEME.txt) · [Bandeja experimental](BANDEJA.md) · [Rescate](RESCATE.md)
 
 La interfaz está escrita en Rust. El mismo código calcula el diseño, dibuja cada pantalla y determina sus zonas táctiles en la aplicación, la demo y las pruebas. Windows se encarga de las ventanas, el audio, las miniaturas en vivo y los controles nativos.
+
+## Estado de 0.16.0
+
+**Candidata portátil con Explorer.** La apertura normal es manual. El acceso directo de inicio de sesión sigue siendo opcional. En la cuenta habitual se conserva el escritorio de Windows. La [guía del laboratorio](LABORATORIO.md) especifica cómo ensayar una sustitución en un sistema aislado y comprobar la vuelta.
+
+### Verificación del 28 de diciembre de 2026
+
+Se comprobó la revisión `2b69cc6` en el Mac mini y en una Legion Go con Windows 11 Pro x64, compilación 26300. La pantalla de la consola permaneció bloqueada. Las pruebas nativas se ejecutaron fuera del escritorio interactivo. Las cifras cuentan ejecuciones por binario. El panel y Práctica comparten parte de la batería.
+
+| Comprobación | Resultado |
+|---|---|
+| Rust optimizado en la Legion | 664 de 664, incluidas 23 opcionales y 19 de integración. Se comparó cada nombre con la lista de su ejecutable. Sin fallos, filtros ni omisiones. |
+| Rust en Apple Silicon | 519 de 519, incluidas 18 de integración y las mediciones opcionales. Formato y Clippy en ambos destinos sin avisos. |
+| Protección de archivos | 50 repeticiones de cuatro casos con archivos temporales en NTFS. Pasaron las 200. El lector por lotes y el de compatibilidad coincidieron en 1.101 entradas. |
+| Enlace de voz | Siete pruebas de Node en cada máquina y cinco de Python en el mini. SAPI reconoció tres palabras sintetizadas en memoria. Una consulta real de texto en una sesión aislada devolvió la respuesta esperada. Se volvió a autenticar el ejecutable entregado sin hacer otra consulta. |
+| Distribución | Dos empaquetados idénticos. Tres ZIP verificados en Windows, con 11, 5 y 5 archivos respectivamente, además de sus manifiestos. Los seis ejecutables declaran 0.16.0. El verificador rechazó tanto una guía ausente como otra modificada. |
+| Cuenta y recuperación | `Laboratorio.exe equipo` confirmó Explorer. Tanto Escritorio como Rescate devolvieron 10 con `--comprobar` en sesión no interactiva. El simulador de bandeja aceptó siete mensajes. No se inició un ensayo de escritorio. |
+
+En Archivos se midieron 100 aperturas por modo tras una ronda de calentamiento. El directorio contenía 512 archivos vacíos reales creados para la prueba. El fondo y los instantes de refresco se simularon a 2560 × 1600. El percentil 95 hasta preparar el primer fotograma fue de 6,32 ms a 60 Hz, 6,66 ms a 144 Hz y 8,55 ms a 144 Hz con modo ligero. Este último dibuja directamente la vista utilizable. Con animación, la primera fila admitía pulsaciones a los 133 o 125 ms del reloj simulado. Falta medir presentación, percepción táctil y consumo en la sesión interactiva.
+
+El panel y Rescate quedaron en carpetas independientes. Se verificaron también las dos copias anteriores. No se añadió ningún acceso de arranque. La distribución es local y no está firmada.
+
+### Archivos, tacto y preferencias
+
+- [Archivos](src/files_ui.rs) usa una ventana grande, con accesos laterales y dos pestañas. En horizontal admite dos listas. Solo la activa admite operaciones. La otra muestra su última lectura y se vuelve a leer al activarla. El filtro normaliza una vez las etiquetas de la lista activa. La caché se invalida con cambios de carpeta, contenido, pestaña u orden. La pista opcional de recuento espera 320 ms y excluye unidades y ubicaciones redirigidas o de nube.
+- En las pruebas de la compilación optimizada, una carpeta sustituida durante una búsqueda pasó una comprobación basada en nombre y fecha. Ahora se conserva el volumen y el identificador de cada objeto. El [lector](src/file_ids.rs) pide los identificadores por lotes con [FILE_ID_EXTD_DIR_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_extd_dir_info). Si el sistema de archivos no ofrece esa consulta se utiliza una lectura de atributos. Se contrasta el identificador al descender, al conservar marcas y al operar con el objeto abierto, siguiendo [FILE_ID_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info). El nombre visible nunca se transforma en una ruta para ejecutar una operación.
+- [Revisión de nombres](src/file_review.rs) permite leer por páginas los elementos de un lote y sus rutas. Los caracteres sin glifo tienen indicación Unicode. El paso final de lectura vuelve a la decisión. Un aviso bloquea la pulsación que queda debajo y un cambio de lista invalida las pulsaciones pendientes.
+- [Apariencia y perfiles](src/settings.rs) conservan el prefijo `v1`. La extensión `s3` añade el botón de voz, apagado de forma predeterminada. Se lee también `s2`. Los perfiles de mando solo aplican cambios después de probar los controles afectados. Las copias portátiles comparten preferencias de usuario. Guardarlas desde una versión anterior puede descartar las opciones nuevas.
+- [Mantenimiento](src/maintenance_windows.rs) mide memoria privada, CPU del proceso y espacio de la unidad del sistema. Solo permite retirar duplicados idénticos de configuración, favoritos y biblioteca de más de siete días en la carpeta local del panel. Revalida el objeto y la copia vigente antes de borrar. La variación de espacio libre puede incluir escrituras ajenas. El modo ligero reduce el trabajo del panel. Falta medir el consumo de batería.
+
+### Neo en el Mac mini
+
+El [reconocedor y la voz de Windows](src/platform/voice.rs) usan SAPI local. El atajo R3 es opcional, solo funciona en primer plano y descarta combinaciones, desconexiones, cambios de mando y esperas demasiado largas. No registra una tecla global. La [conversación](src/neo.rs) permite descartar, editar o enviar una pregunta de hasta 120 caracteres. La única salida al agente se produce tras la revisión y una nueva confirmación. Se conserva la respuesta en la pantalla actual, con un máximo de 720 caracteres.
+
+El [enlace de Windows](src/neo_link.rs) lanza el [cliente](src/neo-client.mjs) con el Node de Program Files, sin instalar paquetes ni mantener procesos en espera. Se ha probado con Node 26 en Windows y con OpenClaw 2026.12.22 en el mini por [Tailscale Serve](https://docs.openclaw.ai/gateway/tailscale). Cada consulta usa una sesión distinta de [Talk](https://docs.openclaw.ai/nodes/talk) con el agente principal. No se repite al reconectar. Al cancelar, el panel distingue el acuse del mini de una interrupción local. Perder la conexión no garantiza que el agente se haya detenido.
+
+El dispositivo tiene el rol `operator` con los [permisos](https://docs.openclaw.ai/gateway/operator-scopes) `operator.read` y `operator.talk`. La pasarela puede consultar información, web y memoria de lectura, usar el modelo configurado y conservar el turno. El panel no necesita la credencial de propietario. Los datos del dispositivo quedan en `%LOCALAPPDATA%\LegionPanel\neo.dat`, protegidos con DPAPI para la cuenta de Windows. No se incluyen en el ZIP.
+
+Desde el mini, [pair-neo.py](scripts/pair-neo.py) compara el ZIP y el ejecutable de la misma versión en la Legion antes de actuar. `status` comprueba la presencia del vínculo y `check` autentica sin enviar una pregunta. `pair` crea un dispositivo y requiere autorización previa. `probe` crea una consulta de prueba real. El programa de compilación solo ejecuta las pruebas con datos ficticios. Eliminar la carpeta del panel no revoca el dispositivo en el mini.
+
+### Comprobaciones pendientes con la consola delante
+
+1. Cierra Cometa, incluso en demo. Acopla los mandos y deja FPS en OFF. En `Practicar.exe` completa 24/24 sin combinar botones. En Tacto comprueba 10/10 **con el dedo**. El ratón y el lápiz solo dejan marcas. Comprueba reconexión y repetición.
+2. Desde `legion-panel.exe`, prueba aplicar y descartar un tema, los dos tamaños de la ventana de Archivos, una copia entre carpetas de prueba y su cancelación. Gira la consola, comprueba los avisos, el foco y los bordes. Repite 20 veces las acciones táctiles frecuentes y registra los fallos.
+3. En **Hablar con Neo**, revisa una frase sin enviarla. Después prueba una pregunta neutra, la lectura y B. Activa R3 solo si lo quieres. Comprueba la interrupción de voz, bloqueo, pérdida de red y vuelta sin reproducir respuestas tardías.
+4. Con Explorer presente, ejecuta la secuencia `base → ensayo → base`. Comprueba la barra, la bandeja de otras aplicaciones, el teclado, diez reanudaciones, cinco minutos en reposo y las tasas de refresco físicas. El inicio de sesión, la retirada de Explorer y los fallos del supervisor se ensayan solo con una cuenta de laboratorio y vía independiente de retorno.
 
 ## Estado de 0.15.0
 
@@ -62,15 +108,16 @@ En macOS con Apple Silicon se utilizan Rust estable con rustup, rustfmt, Clippy,
 
 En las siguientes ejecuciones basta con `./scripts/windows.sh`. El script compila para `x86_64-pc-windows-gnullvm` con `target-cpu=x86-64-v3`. Los programas se ejecutan sin elevar permisos. El empaquetado excluye las rutas de compilación del usuario y fija las marcas de tiempo de los ZIP.
 
-- [windows.sh](scripts/windows.sh) comprueba formato, pruebas y Clippy. Compila las pruebas para Windows sin ejecutarlas y genera los cinco binarios de producción.
-- [package.py](scripts/package.py) comprueba la arquitectura PE, el subsistema, las versiones, los iconos en diez tamaños, las API importadas y los manifiestos. Genera dos distribuciones en `dist`. Cada una tiene su suma SHA-256 externa y una lista de comprobación interna. La distribución principal incluye [Laboratorio.exe](LABORATORIO.md), que permite comprobar la integridad de sus once archivos con la [función de hash de Windows](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcrypthash).
+- [windows.sh](scripts/windows.sh) comprueba formato, pruebas y Clippy. Si hay Node, incluye las pruebas del cliente de Neo. El emparejamiento tiene pruebas locales en Python 3.12. Compila las pruebas para Windows sin ejecutarlas y genera seis binarios de producción.
+- [package.py](scripts/package.py) comprueba la arquitectura PE, el subsistema, las versiones, los iconos en diez tamaños, las API importadas y los manifiestos. Genera tres distribuciones en `dist` para el panel, la bandeja de prueba y el rescate independiente. Cada una tiene su suma SHA-256 externa y una lista de comprobación interna. La distribución principal incluye [Laboratorio.exe](LABORATORIO.md), que permite comprobar la integridad de sus once archivos con la [función de hash de Windows](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcrypthash).
 - [verify-windows.ps1](scripts/verify-windows.ps1) comprueba la distribución principal una vez extraída. Es opcional y no modifica la política de ejecución. [create-shortcut.ps1](scripts/create-shortcut.ps1) solo se utiliza si se desea crear o retirar un acceso directo.
 
-Para ejecutar las pruebas portátiles, incluidas las dos mediciones de dibujo, usa el primer comando. El segundo mide la composición a 2560 × 1600 con optimizaciones. Los tiempos dependen del equipo.
+En macOS, el primer comando incluye las mediciones de dibujo y apertura. El segundo mide la composición a 2560 × 1600 con optimizaciones. El tercero crea y retira una carpeta temporal con 512 archivos vacíos y mide aperturas simuladas de Archivos. Los tiempos dependen del equipo.
 
 ```sh
 cargo test --locked --all-targets -- --include-ignored
 cargo test --release --locked --lib -- --ignored --nocapture time_to_draw
+cargo test --release --locked --lib -- --ignored --nocapture file_window_open_cost
 ```
 
 Si la configuración global de Cargo comparte el `build-dir`, los árboles de trabajo del mismo repositorio mezclan sus artefactos. Antes de cualquier orden de Cargo, desde la raíz de cada árbol, dale uno propio.
@@ -83,14 +130,15 @@ En Windows x64, la ruta de desarrollo con Visual Studio, el SDK de Windows y `rc
 
 ## Imágenes y vídeo
 
-El [ejemplo de vista previa](examples/preview.rs) funciona en el Mac con FFmpeg en el PATH. Las dos modalidades siguientes crean sus propios datos, iconos y paisajes. No necesitan una grabación de pantalla, un dispositivo de audio ni una biblioteca de aplicaciones real.
+El [ejemplo de vista previa](examples/preview.rs) funciona en el Mac con FFmpeg en el PATH. Las tres modalidades siguientes crean sus propios datos, iconos y paisajes. No necesitan una grabación de pantalla, un dispositivo de audio ni una biblioteca de aplicaciones real.
 
 ```sh
 cargo run --locked --release --example preview -- --gallery target/gallery
+cargo run --locked --release --example preview -- --workspace target/workspace
 cargo run --locked --release --example preview -- --demo target/demo
 ```
 
-La galería incluye el teclado sin mando, la posición vertical, el alto contraste, la revisión de frases largas y los pasos para renombrar, pegar y mover una foto. El vídeo recorre las transiciones de la interfaz. Para la portada se convirtieron las imágenes a WebP y se extrajo una secuencia corta de búsqueda. El icono del proyecto se genera a partir del mismo [dibujo](resources/mark.rs) que el de Windows. La [imagen de la bandeja de prueba](assets/tray-windows.png) procede de la salida BMP de `Bandeja.exe ver --vista` en la Legion.
+La opción `--workspace` crea las vistas de Archivos, preferencias, pruebas del mando, espacio y Neo con datos de ejemplo. La galería incluye el teclado sin mando, la posición vertical, el alto contraste, la revisión de frases largas y los pasos para renombrar, pegar y mover una foto. El vídeo recorre las transiciones de la interfaz. Para la portada se convirtieron las imágenes a WebP y se extrajo una secuencia corta de búsqueda. El icono del proyecto se genera a partir del mismo [dibujo](resources/mark.rs) que el de Windows. La [imagen de la bandeja de prueba](assets/tray-windows.png) procede de la salida BMP de `Bandeja.exe ver --vista` en la Legion.
 
 ## Dónde está cada función
 
@@ -273,6 +321,8 @@ Si el escritorio no responde, intenta primero **Ctrl + Mayús + F11**. Como vía
 **La sustitución del escritorio de la cuenta sigue fuera de la versión publicada.** Antes de plantearla faltan pruebas en un entorno Windows separado con una cuenta de rescate independiente. Deben cubrir ausencia del ejecutable, caída, bloqueo, pérdida del supervisor, salida de emergencia y reversión del inicio de sesión tras reiniciar. Un código 0 por sí solo no demuestra que Inicio y Archivos funcionen. La [prueba de bandeja](BANDEJA.md) no cubre ese recorrido. El [protocolo del laboratorio](LABORATORIO.md) separa las pruebas con Explorer de las de inicio alternativo y reversión.
 
 ## Referencias y avisos
+
+Se estudiaron el filtrado y la navegación de [Glint](https://github.com/shadijhade/glint), el retorno al escritorio y la bandeja de [WinRust](https://github.com/HuhDept/WinRust), la personalización de [Smooth](https://github.com/fursonek/smooth), la barra de [Muelle](https://github.com/crafter-station/Muelle) y el muestreo de [Argus](https://github.com/Ray-lea/Argus). El panel implementa estos comportamientos en su propio motor sin incorporar código ni recursos de esos proyectos.
 
 El [vídeo de Solis](https://x.com/solisapp1/status/2136934203098812480) y su [repositorio](https://github.com/canraenn9/solis) inspiraron la selección de módulos, la búsqueda desde la barra y el acceso al volumen por aplicación. [Smooth](https://github.com/fursonek/smooth) fue una referencia para las transiciones y la convivencia con Explorer. El diseño y la implementación del panel son independientes.
 

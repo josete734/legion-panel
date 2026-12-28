@@ -1,9 +1,10 @@
-LEGION PANEL 0.15.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
+LEGION PANEL 0.16.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
 
-Candidata local · daily. El inicio automático es opcional.
-Pruebas en Legion Go con Windows 11 y Explorer activo. Quedan por
-comprobar el tacto, los mandos físicos y la apertura automática
-al iniciar sesión en Windows.
+Candidata local. Mantén Explorer como escritorio de Windows. La copia
+portátil se abre a mano. Solo se añade al inicio si eliges esa opción.
+Usa una versión del panel cada vez. Comparte las preferencias de tu
+cuenta con otras versiones. La prueba física de esta versión sigue
+pendiente.
 
 ANTES DE EMPEZAR
 
@@ -15,11 +16,14 @@ Si Windows bloquea un archivo, revisa su procedencia y la suma del ZIP.
 Mantén activas las protecciones de Windows.
 
 1. Abre Practicar.exe con los dos mandos acoplados y FPS en OFF.
-   • Mando muestra los sticks, los gatillos y los botones que pulsas.
-     Suelta los controles al empezar.
+   • Mando muestra los sticks, los gatillos y los botones. Suelta todo
+     al empezar. Para llegar a 24/24 pulsa y suelta cada control por
+     separado. Prueba las cuatro direcciones de cada stick, los dos
+     clics de stick, cruceta, A, B, X, Y, LB, RB, LT, RT, Menú y Vista.
+     Para contar B, suéltalo pronto. Si cambias de mando, repite la prueba.
    • Pulsa RB o toca Tacto. Marca las seis tarjetas y los cuatro botones
-     de los lados. El contador mide zonas distintas y también admite el
-     ratón. X borra las marcas. Y abre la ayuda.
+     de los lados con un dedo. Comprueba «10/10 con el dedo». El ratón y
+     el lápiz solo suman marcas. X borra las marcas. Y abre la ayuda.
    • Toca Salir, pulsa Esc o mantén B a solas 1,2 s para cerrar.
      Práctica se cierra al perder el foco. No guarda datos, no registra
      el atajo ni envía órdenes a otras aplicaciones. No bloquea los
@@ -59,7 +63,7 @@ inicio de sesión siguen como estaban.
 
 • Una ventana del panel tapa la barra de tareas de Windows y la barra
   del panel ocupa su sitio. Explorer sigue activo debajo. Para verla,
-  activa «Ver la barra de Windows» en Ajustes → Preferencias. Si la de
+  activa «Ver la barra de Windows» en Preferencias → Panel y barra. Si la de
   Windows se oculta sola o está en otro borde, el panel no la toca.
   Con varias pantallas, Inicio y la barra se quedan en la principal.
 • Inicio aparece en Alt + Tab como una ventana más. Al elegirlo pasa
@@ -78,11 +82,12 @@ inicio de sesión siguen como estaban.
 • Izquierda y derecha recorren una fila. Arriba y abajo cambian de fila.
   Tab y Mayús + Tab o RB y LB recorren todos los botones. Fin lleva a
   «Salir o apagar». X o F2 abre la bandeja. Y o F1 abre la ayuda.
-• En Ajustes → Preferencias toca el icono de imagen o pulsa X o F2.
-  Cada pulsación cambia el tema de Inicio y el color de los controles.
-  Puedes elegir Automático, Cobalto, Jade, Ámbar o Grafito. Automático
-  cambia a las 6, 10, 18 y 21 h locales. Se respeta el alto contraste.
-  El tema elegido se guarda, también durante el ensayo.
+• Abre Ajustes → Preferencias → Apariencia. Prueba los fondos Cobalto,
+  Jade, Ámbar y Grafito o elige Automático, que cambia a las 6, 10, 18
+  y 21 h locales. Para el panel puedes elegir oscuro, claro, claro de
+  7 a 20 h o alto contraste. El contraste de Windows tiene prioridad.
+  Configura el acento, el tamaño del texto de las listas y el movimiento.
+  «Aplicar» guarda la vista previa. «Cancelar» o B la descarta.
 • Con Inicio delante, la barra ofrece Buscar, Música, Bandeja, Ayuda y plegado.
   Los demás accesos están en el escritorio. Al abrir un panel desde
   Inicio, se usa el fondo del tema sin el reloj ni los accesos.
@@ -147,7 +152,7 @@ inicio de sesión siguen como estaban.
 
 BARRA DE ESCRITORIO
 
-En Ajustes → Preferencias activa «Barra de escritorio». Oculta el panel
+En Preferencias → Panel y barra activa «Barra de escritorio». Oculta el panel
 con B o toca fuera. En el modo normal la barra aparece junto a la de
 Windows y empieza apagada si no la habías activado. Durante el ensayo
 ocupa el sitio de la barra de Windows.
@@ -188,7 +193,7 @@ ocupa el sitio de la barra de Windows.
 
 BANDEJA DEL SISTEMA
 
-La prueba «Bandeja sin Explorer» de la versión 0.15.0 se distribuye
+La prueba «Bandeja sin Explorer» de la versión 0.16.0 se distribuye
 por separado en Legion-Bandeja. No hace falta instalarla para usar
 el panel. El receptor de prueba nunca se inicia desde el panel.
 
@@ -243,6 +248,24 @@ ARCHIVOS
 En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
 «Archivos». En el panel normal, «Explorador» abre el de Windows.
 
+• Archivos usa una ventana grande con la cabecera fija. En horizontal
+  hay accesos a la izquierda. En vertical o al escribir se adapta al
+  espacio. Para usar la vista anterior, ve a Ajustes → Preferencias →
+  Vista de archivos y cambia «Ventana» a «Compacta».
+• En la ventana grande horizontal toca «Dos paneles» o pulsa F6. Elige
+  la segunda carpeta. Trabaja sobre la lista activa. La otra es una
+  referencia de su última lectura. Toca «Activar y actualizar» o cambia
+  de pestaña para releerla antes de actuar. Vuelve con F6 o «Una lista».
+  Puedes activar «Iniciar con dos paneles» en Vista de archivos.
+• La densidad automática muestra cinco filas con botones táctiles y
+  seis con el mando. Puedes fijar una densidad. «Contar al enfocar» es
+  opcional y da una pista al detenerte sobre una carpeta local apta.
+  Puede quedar incompleta. Al entrar se lee la carpeta de nuevo.
+• En las confirmaciones, el botón de información o X permite revisar
+  nombres y rutas completos. Un símbolo que falta en la fuente aparece
+  con su código, por ejemplo <U+1F4F7>. Se conserva el nombre real.
+  Si aparece «Revisar», recorre el detalle antes de decidir. Pasar la
+  última página no ejecuta la operación.
 • Elige Descargas, Documentos, Escritorio, Imágenes, Vídeos o Música.
   Toca «Otra carpeta» para abrir una segunda ubicación. Usa las pestañas,
   izquierda o derecha con la lista activa o Ctrl + Tab. Si coinciden los
@@ -443,9 +466,20 @@ MANDOS
   Si el mando deja de responder durante 400 ms o más, vuelve a soltar
   los controles. El panel no identifica el estado de cada mitad.
 • Si Steam Input o el cursor de Game Bar duplican pulsaciones, usa la
-  pantalla para ir a Ajustes, Preferencias, «Leer el mando». Tócalo
+  pantalla para ir a Preferencias → Panel y barra → Leer el mando. Tócalo
   o pulsa Intro para desactivar o recuperar la lectura. A no desactiva
   el propio mando. El tacto y el teclado siguen funcionando.
+• En Ajustes → Preferencias → Mando, prueba la zona muerta de los
+  sticks y la repetición. Puedes intercambiar X con Y y LB/RB con LT/RT.
+  A y B conservan su función. En «Probar mando» sigue la indicación,
+  suelta cada control y mantén B a solas 1,2 s para volver. Si ves
+  «Probar antes», completa lo que se pide con el mismo mando.
+  «Aplicar» guarda el perfil. B sale sin guardar. La flecha circular
+  o X sobre una de las cuatro opciones restablece esa opción. También
+  puedes restablecer todo el mando. Los cambios solo afectan al panel.
+• En «Controles táctiles» ajusta la altura de cada lado por separado,
+  sitúa Elegir a la izquierda si lo prefieres y decide si quieres ver
+  los laterales con el mando conectado.
 
 TRABAJO
 
@@ -494,10 +528,9 @@ TRABAJO
   sus botones − y +. El brillo depende de que Windows identifique un
   único monitor compatible. Si falla, usa Pantalla. Wi-Fi, Bluetooth,
   Pantalla y Sonido abren los ajustes de Windows.
-• Preferencias. Leer el mando, ver el escritorio detrás, las miniaturas
-  de las ventanas, la barra de escritorio y la altura de los botones de
-  los lados. Durante el ensayo, «Ver la barra de Windows» ocupa el sitio
-  de «Barra de escritorio».
+• Preferencias → Panel y barra. Puedes leer el mando, ver el escritorio
+  detrás, mostrar las miniaturas y configurar la barra. Durante el
+  ensayo, «Ver la barra de Windows» ocupa el sitio de «Barra de escritorio».
 • Legion L + B abre el teclado de Windows. En T3 y Edge puedes probar
   Ctrl + Tab y Ctrl + Mayús + Tab para cambiar de hilo o pestaña.
   El dictado propio de cada aplicación sigue disponible.
@@ -506,6 +539,65 @@ TRABAJO
   acción X. F5 actualiza Ventanas o la carpeta abierta. Mayús + Re Pág
   o Av Pág cambia de página. Tab recorre los
   botones. Alt + F4 cierra la aplicación y corta lo que esté copiando.
+
+ESPACIO Y RENDIMIENTO
+
+En Ajustes → Preferencias → Espacio y rendimiento puedes ver el espacio
+de la unidad del sistema, el uso de CPU y la memoria privada del panel.
+Espera a que haya dos muestras para valorar el uso de CPU.
+
+• «Modo ligero» se activa y desactiva con un toque. Reduce animaciones,
+  miniaturas y lecturas en reposo del propio panel. Conserva tus valores
+  al quitarlo. No cierra otras aplicaciones ni cambia el plan de energía.
+• «Revisar temporales» muestra solo copias idénticas a preferencias,
+  favoritos o biblioteca del panel, creadas y modificadas hace más de
+  siete días. Si la revisión es parcial pueden faltar candidatos.
+  Todos los grupos empiezan desmarcados. Selecciona solo los que quieras
+  retirar. Antes de borrar de forma permanente, revisa los grupos y
+  confirma «Eliminar». Se comprueba de nuevo cada copia y se omiten las
+  que han cambiado. La variación de espacio libre incluye lo que otras
+  aplicaciones hayan escrito o liberado mientras tanto.
+• «Limpieza de Windows» abre los ajustes de almacenamiento para que
+  elijas allí. El panel no vacía la Papelera, las descargas ni la SD.
+
+HABLAR CON NEO
+
+Abre Ajustes → Hablar con Neo. Cada consulta comienza de cero.
+
+Si quieres un botón directo, activa «Hablar al mantener R3». Con el
+panel delante, desde Ventanas, Favoritos, Música, Ajustes, Ayuda o la
+página inicial de Neo, presiona el stick derecho sin inclinarlo durante
+un segundo y suéltalo. Habla cuando aparezca «Escuchando». No hace falta
+mantenerlo durante la frase. Si lo sueltas enseguida, lo sujetas más de
+tres segundos o combinas botones, se descarta. El atajo viene apagado.
+No se lee R3 en segundo plano, en un juego ni en mitad de la revisión.
+
+1. Pulsa «Hablar» y di una frase de hasta 15 segundos, o elige
+   «Escribir». Usa una frase breve de hasta 120 caracteres. La escucha
+   termina al reconocerla o al agotarse el tiempo. B la descarta.
+2. Lee el texto y elige «Corregir», «Descartar» o «Consultar a Neo».
+   El botón de envío requiere una nueva pulsación tras la revisión.
+   Solo se envía la frase confirmada. El audio se procesa en Windows.
+3. La respuesta se muestra por páginas, hasta 720 caracteres. Desactiva
+   «Leer respuestas en voz alta» antes de preguntar si prefieres silencio.
+   B para la lectura. Puedes repetirla o iniciar otra pregunta.
+4. Si pulsas B durante la espera, se intenta cancelar en el mini. Si se
+   pierde la conexión, el mini puede seguir trabajando. La aplicación
+   descarta las respuestas tardías y no repite automáticamente la consulta.
+
+«Prueba local» permite comprobar el micrófono y «Leer aquí» sin enviar
+nada. Para consultar a Neo necesitas una vinculación previa, la red
+privada y Node en Windows. El resto del panel funciona sin Neo. No hay
+palabra de activación ni escucha continua. El micrófono del teclado
+es independiente y sirve para preparar texto.
+
+La vinculación se guarda protegida por Windows para esta cuenta en
+%LOCALAPPDATA%\LegionPanel\neo.dat. No la copies ni la compartas.
+Retirar el ZIP no revoca el dispositivo. Para retirarlo, revoca el
+dispositivo «Legion Panel - Neo» desde el OpenClaw del mini.
+El panel no crea un historial de conversación en disco. El mini sí puede
+conservar la consulta, usar su modelo configurado y consultar información
+de lectura, memoria o web. Evita las contraseñas y los datos sensibles.
 
 TECLADO Y DICTADO
 
@@ -561,7 +653,7 @@ LO QUE HAY DETRÁS DE LAS ISLAS ES UNA IMAGEN
 Al abrirse, el panel copia la pantalla para ponerla de fondo. La copia
 está solo en memoria, no se guarda ni se envía y se borra al ocultar el
 panel. Lo de detrás no se mueve hasta que lo cierras. Si prefieres un
-fondo liso, desactiva «Ver el escritorio detrás» en Preferencias.
+fondo liso, desactiva «Ver el escritorio detrás» en Panel y barra.
 
 ANTES DE ABRIR COMETA
 
@@ -577,7 +669,7 @@ ENTREGA Y RETIRADA
 
 Antes de extraer el ZIP, abre PowerShell en la carpeta de la descarga.
 
-    Get-FileHash .\Legion-Panel-0.15.0-win-x64.zip -Algorithm SHA256
+    Get-FileHash .\Legion-Panel-0.16.0-win-x64.zip -Algorithm SHA256
 
 Compara el resultado con el .zip.sha256 externo. Si coincide, extrae el
 paquete completo. Desde la nueva carpeta local puedes comprobar los
@@ -603,11 +695,13 @@ extraída. Los favoritos y las preferencias están en
 el panel cerrado cambia el nombre de library.txt. Se conserva favorites.txt.
 
 Compilado desde macOS para el procesador de la Legion Go (x86-64-v3).
-La 0.15.0 incorpora selección múltiple, búsqueda en subcarpetas,
-extracción de ZIP y escritura en unidades extraíbles. Mejora el plegado
-de la barra, los atajos rápidos y los controles de brillo y sonido.
-Consulta DESARROLLO.md para ver qué se ha probado en cada equipo.
-Quedan por comprobar el tacto y los mandos físicos, la precisión del
-dictado y la recuperación tras iniciar sesión sin Explorer.
+El ZIP independiente Legion-Rescate incluye Rescate.exe y RESCATE.md.
+Conserva esa herramienta fuera de la carpeta del panel. Requiere una
+sesión interactiva y confirmación para abrir Explorer si faltan tanto
+su escritorio como su barra. Ante un estado parcial se detiene.
+No configura el arranque ni sustituye una vía externa de recuperación.
+En el repositorio, DESARROLLO.md recoge las pruebas y los límites.
+Falta validar en pantalla esta versión, los mandos, el tacto, el audio,
+el inicio opcional y la recuperación en una cuenta de laboratorio.
 Guía del modelo 8APU1 de Lenovo
 https://download.lenovo.com/pccbbs/pubs/legion_go_8apu1/user_guide/es/index.html
