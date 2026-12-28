@@ -12,7 +12,7 @@ La interfaz está escrita en Rust. El mismo código calcula el diseño, dibuja c
 |---|---|
 | Rust 1.100.1 y Apple Silicon | 462 pruebas superadas en ocho ejecutables, incluidas 17 de integración y dos mediciones de dibujo |
 | Formato y análisis estático | rustfmt y Clippy sin avisos en macOS y para Windows x64 |
-| Windows 11 Pro x64 en la Legion Go | 581 de 581 pruebas superadas en ocho ejecutables. Las 561 ordinarias y las 20 opcionales se cotejaron por nombre, sin contar dos veces ninguna prueba |
+| Windows 11 Pro x64 en la Legion Go | 583 de 583 pruebas superadas en ocho ejecutables. Se cotejaron las 563 ordinarias y las 20 opcionales por nombre y ejecutable |
 | Paquetes portátiles | 11 archivos del panel y cinco de la bandeja contrastados con sus manifiestos, más las dos sumas de los ZIP. `Laboratorio.exe verificar` detectó el cambio de un byte en una copia de la guía y aceptó la copia restaurada |
 
 Las pruebas de vista previa y orientación EXIF que fallaban en Wine por falta de clases WinRT pasaron en Windows. También pasaron las ocho comprobaciones que requerían Windows real, incluidas las de brillo, estado de bloqueo, menú Inicio, Papelera y bandeja en un escritorio aislado. La prueba de bloqueo solo consulta el estado de la sesión.
@@ -126,13 +126,14 @@ El [estado del teclado](src/keyboard.rs) y las [teclas visibles](src/keyboard_ui
 
 ### 0.15.0 · next · 28 de diciembre de 2026
 
-Windows 11 Pro x64, compilación 26300, con Explorer y StartAllBack. El paquete se abrió desde una carpeta temporal sin cambiar el inicio de sesión. Se usaron el árbol de accesibilidad y medidas de las ventanas y del disco. Las pruebas interactivas se contabilizan aparte de las automáticas.
+Windows 11 Pro x64, compilación 26300, con Explorer y StartAllBack. Se probaron compilaciones sucesivas de la candidata. El paquete se abrió desde una carpeta temporal sin cambiar el inicio de sesión. Se usaron el árbol de accesibilidad y medidas de las ventanas y del disco. Las pruebas interactivas se contabilizan aparte de las automáticas.
 
 - **Paquete.** Se verificaron los dos ZIP y sus 16 archivos. En copias de prueba, `Laboratorio.exe verificar` rechazó una guía modificada o ausente y cuatro manifiestos incorrectos. Aceptó los archivos restaurados. Las seis medidas interactivas devolvieron 10 en la sesión de SSH.
 - **Escritorio.** Las medidas `base`, `bandeja`, `ensayo` y `base` devolvieron 0. El diagnóstico encontró tres botones de aplicaciones. Ctrl + Mayús + F11 devolvió la barra, el área de trabajo y la ventana original. El proceso de Explorer se mantuvo.
 - **Favoritos.** Al pasar tres veces de Inicio a una aplicación anclada que ya estaba en uso, 55 lecturas de la barra con la aplicación delante dieron un solo botón para ella. En 28 lecturas con Inicio delante, el favorito estaba en Inicio. La segunda ventana de la clase `LegionPanel.Strip.v1` es el [fondo](src/platform/cover.rs) que cubre la barra de Windows. Solo la [barra del panel](src/platform/dock.rs) tenía botones.
 - **Entrada simulada.** Se abrió Bandeja con ocho clics y ocho toques inyectados. No se perdió ninguno. Desde que se soltó el botón hasta detectar la ventana visible pasaron de 35 a 53 ms con ratón (mediana de 41,5 ms) y de 35 a 50 ms con toque simulado (mediana de 39 ms). Falta medir la respuesta de la pantalla táctil física y el tiempo hasta el primer fotograma visible.
 - **Archivos.** En la raíz de la unidad de Windows, «Volver» expuso el aviso de solo lectura. Tras pulsar la flecha abajo, «Fila actual» pasó a la fila siguiente y desapareció de la primera.
+- **Posición tras extraer.** En la primera prueba con un ZIP cifrado, Archivos volvió a la primera página tras el aviso de contraseña. Una [prueba de regresión](src/platform/shell.rs) reprodujo el salto al reordenar una lista. Tras la corrección, el ZIP quedó seleccionado en la tercera página en dos intentos, sin crear carpeta. Entre ambos se extrajo otro ZIP. La selección pasó a la carpeta nueva «Solo (2)» en la segunda página y se mantuvo al entrar y volver con Esc. Se comprobaron los nombres y los contenidos de los dos archivos de la carpeta original y de la nueva.
 
 Quedan por probar los mandos y el tacto físicos, una barra de Windows sin personalizar, una tarjeta de prueba y la recuperación sin Explorer en una cuenta aislada.
 
