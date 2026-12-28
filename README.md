@@ -19,11 +19,13 @@
 
 [![Inicio con el tema Cobalto, cuatro favoritos y barra plegable](assets/desktop.webp)](https://github.com/josete734/legion-panel/releases/tag/v0.14.1)
 
-> **0.18.0 en pruebas locales.** La descarga pública y el vídeo de arriba siguen en la 0.14.1. El [informe de la candidata](DESARROLLO.md#estado-de-0180) recoge las pruebas y los límites.
+> **0.18.0 instalada en la Legion de pruebas.** La descarga pública y el vídeo de arriba siguen en la 0.14.1. El [informe de la candidata](DESARROLLO.md#estado-de-0180) recoge las pruebas y los límites.
 
 Para la Legion Go 8APU1 con Windows 11 y procesador x86-64-v3. El panel convive con Explorer. Los ejecutables carecen de firma. Mantén activas las protecciones de Windows y comprueba la procedencia y la suma del archivo antes de abrirlo.
 
 ## Primer uso de la 0.18.0
+
+Si has configurado el panel como escritorio de la cuenta mediante la herramienta de desarrollo, [restaura primero Explorer](DESARROLLO.md#escritorio-de-la-cuenta-instalada) antes de actualizar, cambiar de versión o desinstalar. El instalador convencional mantiene el escritorio de Windows.
 
 Elige entre instalación y portátil. Cierra antes Cometa, incluso en modo demo, y sal de cualquier otra copia desde Ajustes.
 

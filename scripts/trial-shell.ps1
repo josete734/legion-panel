@@ -1,9 +1,10 @@
 #requires -Version 5.1
-# Operator tool for an attended, temporary trial. Never bundled or run by setup.
+# Explicit operator actions for a portable trial or the installed desktop.
+# Never bundled or run by setup. Limited logon checks cannot write the policy.
 # No logoff, process termination, change to HKLM or executable loaded by the timer.
 [CmdletBinding()]
 param(
-    [ValidateSet('Status','Measure','Rehearse','Arm','Restore')]
+    [ValidateSet('Status','Measure','Rehearse','Arm','Restore','EnableInstalled','DisableInstalled','InstalledStatus')]
     [string]$Mode = 'Status',
     [string]$PanelManifest,
     [string]$RescueManifest,
@@ -19,6 +20,10 @@ $cu = [Microsoft.Win32.Registry]::CurrentUser
 $lm = [Microsoft.Win32.Registry]::LocalMachine
 $relative = 'Legion Panel\Legion-Panel-0.18.0-win-x64'
 $panel = Join-Path $profileRoot $relative
+$installed = $Mode -in 'EnableInstalled','DisableInstalled','InstalledStatus'
+if ($installed) {
+    $panel = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\Legion Panel 0.18.0'
+}
 $rescue = Join-Path $profileRoot 'Legion-Rescate-0.18.0-win-x64'
 $expected = '"' + $panel + '\Escritorio.exe"'
 $probe = $Mode -eq 'Rehearse'
@@ -69,13 +74,43 @@ function Find-Timer {
 # This separate user-level action has no registry write access. Never execute a
 # shortcut or replay Run keys. Only honor an enabled, signed Tailscale startup.
 $observerName = "$name-Check"
+$description = 'Legion Panel 0.18.0 temporary session check'
+if ($installed) {
+    $observerName = "LegionPanel-Desktop018-$sid"
+    $description = 'Legion Panel 0.18.0 - comprobar escritorio y recuperar Windows si falta al iniciar sesion'
+}
 $observation = @'
 $ErrorActionPreference='Stop';
-$dir=Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Legion Panel\Legion-Panel-0.18.0-win-x64';
-$lab=Join-Path $dir 'Laboratorio.exe';
-if((Get-FileHash -LiteralPath $lab).Hash -ne 'DIGEST'){exit 70};
 $session=[Diagnostics.Process]::GetCurrentProcess().SessionId;
 function LocalProcess($app){Get-Process $app -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session};
+$dir=Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Legion Panel\Legion-Panel-0.18.0-win-x64';
+$managed=INSTALLED_MODE;
+if($managed){
+$dir=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\Legion Panel 0.18.0';
+function Selected {
+$actual=[Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Policies\System','Shell',$null);
+return $actual -ceq ([string][char]34+$dir+'\Escritorio.exe'+[char]34)
+};
+if(!(Selected)){exit 73};
+if((LocalProcess 'cometa*') -or (LocalProcess 'ally-neo*')){exit 10};
+if(!(LocalProcess 'Escritorio') -and !(LocalProcess 'legion-panel')){
+$rescue=Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Legion-Rescate-0.18.0-win-x64\Rescate.exe';
+function DesktopState {
+if((Get-FileHash -LiteralPath $rescue).Hash -ne 'RESCUE_HASH'){exit 74};
+return (Start-Process -FilePath $rescue -ArgumentList '--comprobar' -Wait -NoNewWindow -PassThru).ExitCode
+};
+$state=DesktopState;
+if($state -eq 0){exit 0};
+if($state -ne 12){exit 75};
+Start-Sleep -Seconds 3;
+if((DesktopState) -ne 12 -or !(Selected) -or (LocalProcess 'Escritorio') -or (LocalProcess 'legion-panel') -or (LocalProcess 'explorer')){exit 76};
+$windows=[Environment]::GetFolderPath('Windows');
+Start-Process -FilePath (Join-Path $windows 'explorer.exe') -WorkingDirectory $windows;
+exit 16
+}
+};
+$lab=Join-Path $dir 'Laboratorio.exe';
+if((Get-FileHash -LiteralPath $lab).Hash -ne 'DIGEST'){exit 70};
 function ApprovedClient {
 $bin=Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Tailscale\tailscale-ipn.exe';
 $link=Join-Path ([Environment]::GetFolderPath('CommonStartup')) 'Tailscale.lnk';
@@ -113,6 +148,7 @@ exit $rc
 function Register-Observer([bool]$live) {
     $labHash = (Get-FileHash -LiteralPath "$panel\Laboratorio.exe").Hash
     $code = $observation.Replace('DIGEST',$labHash).Replace('TRIAL_MODE',('$' + $live)).Replace('CHECK_CLIENT',('$' + $WithTailscale.IsPresent))
+    $code = $code.Replace('INSTALLED_MODE',('$' + $installed)).Replace('RESCUE_HASH',(Get-FileHash -LiteralPath "$rescue\Rescate.exe").Hash)
     $params = '-NoProfile -NonInteractive -WindowStyle Hidden -Command "' + ($code -replace '\r?\n',' ') + '"'
     $job = New-ScheduledTaskAction -Execute $engine -Argument $params -WorkingDirectory ([Environment]::SystemDirectory)
     $user = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited
@@ -122,24 +158,22 @@ function Register-Observer([bool]$live) {
         $atLogin.Delay = 'PT20S'
         $argsForJob.Trigger = $atLogin
     }
-    Register-ScheduledTask -TaskName $observerName -Description 'Legion Panel 0.18.0 temporary session check' -Action $job -Principal $user -Settings $options @argsForJob
+    Register-ScheduledTask -TaskName $observerName -Description $description -Action $job -Principal $user -Settings $options @argsForJob
 }
 
 function Remove-Observer {
     $job = Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -eq $observerName
     if (!$job) { return }
-    if ($job.Description -cne 'Legion Panel 0.18.0 temporary session check' -or
+    if ($job.Description -cne $description -or
         $job.Principal.RunLevel -ne 'Limited' -or $job.Actions[0].Execute -ine $engine) {
         throw 'Unrecognized session check'
     }
     $info = Get-ScheduledTaskInfo -InputObject $job
-    "Session check result=$($info.LastTaskResult) time=$($info.LastRunTime.ToString('s'))"
+    "Session check result=$($info.LastTaskResult) time=$($info.LastRunTime)"
     Unregister-ScheduledTask -InputObject $job -Confirm:$false
 }
 
-function Remove-Trial {
-    $task = Find-Timer
-    if (!$task) { throw 'No matching timer. Check the policy separately.' }
+function Remove-Selection {
     $key = $cu.OpenSubKey($policy,$true)
     if ($key) {
         try {
@@ -150,10 +184,16 @@ function Remove-Trial {
             }
             $empty = !$key.ValueCount -and !$key.SubKeyCount
         } finally { $key.Dispose() }
-        # The trial requires that this key did not exist before we started.
+        # Both modes require that this key did not exist before we started.
         if ($empty) { $cu.DeleteSubKey($policy,$false) }
     }
     if ($null -ne (Read-Setting $cu $policy $value)) { throw 'Restoration failed' }
+}
+
+function Remove-Trial {
+    $task = Find-Timer
+    if (!$task) { throw 'No matching timer. Check the policy separately.' }
+    Remove-Selection
     Unregister-ScheduledTask -InputObject $task -Confirm:$false
     Remove-Observer
     if (Find-Timer) { throw 'Timer cleanup not confirmed' }
@@ -176,9 +216,9 @@ function Assert-Package($dir, $hash, $count) {
     }
 }
 
-if ($Mode -eq 'Status') {
+if ($Mode -in 'Status','InstalledStatus') {
     $s = Read-Setting $cu $policy 'Shell'
-    $state = if ($null -eq $s) { 'absent' } elseif ($s -ceq $expected) { 'trial' } else { 'other' }
+    $state = if ($null -eq $s) { 'absent' } elseif ($s -cne $expected) { 'other' } elseif ($installed) { 'installed' } else { 'trial' }
     "User policy=$state timer=$([bool](Find-Timer))"
     $job = Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -eq $observerName
     if ($job) { "Session check result=$((Get-ScheduledTaskInfo -InputObject $job).LastTaskResult)" }
@@ -191,6 +231,12 @@ if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if ($Mode -eq 'Restore') {
     Remove-Trial
     'User policy absent. Timer removed.'
+    return
+}
+if ($Mode -eq 'DisableInstalled') {
+    if ($null -ne (Read-Setting $cu $policy 'Shell')) { Remove-Selection }
+    Remove-Observer
+    'Default Windows desktop selected for the next sign-in.'
     return
 }
 function Assert-Ready {
@@ -215,6 +261,13 @@ function Assert-Ready {
     }
     Assert-Package $panel $PanelManifest 11
     Assert-Package $rescue $RescueManifest 5
+    if ($installed) {
+        $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Legion Panel.lnk'
+        if (!(Test-Path -LiteralPath $shortcut -PathType Leaf)) { throw 'Missing Start shortcut' }
+        $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+        if ($link.TargetPath -ine "$panel\legion-panel.exe" -or $link.Arguments -or
+            !(Test-Path -LiteralPath "$panel\instalacion.dat" -PathType Leaf)) { throw 'Verify installed version first' }
+    }
 }
 $options = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 1)
 if ($Mode -eq 'Measure') {
@@ -235,8 +288,44 @@ if ($Mode -eq 'Measure') {
     return
 }
 Assert-Ready
-if (Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -like 'LegionPanel-Trial*') {
+if (Get-ScheduledTask -TaskPath '\' | Where-Object { $_.TaskName -like 'LegionPanel-Trial*' -or $_.TaskName -eq $observerName }) {
     throw 'Existing trial task. Review before continuing.'
+}
+if ($Mode -eq 'EnableInstalled') {
+    # This branch never registers a privileged task or an expiry timer.
+    $reader = Register-Observer $true
+    $wrote = $false
+    try {
+        if ($reader.State -ne 'Ready' -or $reader.Principal.RunLevel -ne 'Limited' -or
+            $reader.Triggers.Delay -notcontains 'PT20S') { throw 'Recovery check unavailable' }
+        Assert-Ready
+        $key = $cu.CreateSubKey($policy)
+        try {
+            if ($key.ValueCount -or $key.SubKeyCount) { throw 'Another writer appeared' }
+            $key.SetValue('Shell',$expected,'String')
+            $wrote = $true
+            $key.Flush()
+        } finally { $key.Dispose() }
+        if ((Read-Setting $cu $policy 'Shell') -cne $expected) { throw 'Failed read-back' }
+        # The current desktop must still answer. This tests the same limited
+        # task and independent recovery binary that will run at sign-in.
+        $start = (Get-Date).AddSeconds(-2)
+        Start-ScheduledTask -InputObject $reader
+        do {
+            Start-Sleep -Milliseconds 400
+            $info = Get-ScheduledTaskInfo -InputObject $reader
+            $current = Get-ScheduledTask -TaskPath '\' -TaskName $observerName
+        } while (($info.LastRunTime -lt $start -or $current.State -ne 'Ready') -and (Get-Date) -lt $start.AddSeconds(40))
+        if ($info.LastRunTime -lt $start -or $current.State -ne 'Ready' -or $info.LastTaskResult -ne 0) {
+            throw "Recovery check failed ($($info.LastTaskResult))"
+        }
+        'Installed desktop selected. Limited recovery check passed. Session unchanged.'
+    } catch {
+        if ($wrote) { Remove-Selection }
+        Remove-Observer
+        throw
+    }
+    return
 }
 $runAs = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Highest
 $action = New-ScheduledTaskAction -Execute $engine -Argument $arguments -WorkingDirectory ([Environment]::SystemDirectory)
