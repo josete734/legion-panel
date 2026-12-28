@@ -4373,7 +4373,7 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
         out.push(("Y", "Primero"));
     } else if page == Page::Library || page == Page::Files && s.files.searchable() {
         out.push(("Y", "Buscar"));
-    } else if !s.nav.editing() && page != Page::Help {
+    } else if !s.nav.editing() && !matches!(page, Page::Help | Page::Actions) {
         out.push(("Y", "Ayuda"));
     }
     if s.items() > s.nav.per_page() {
@@ -5882,6 +5882,13 @@ pub(crate) mod tests {
         s.files.end_selection();
         assert_eq!(s.file_tabs.close(&mut s.files), Some(1));
         assert_eq!(way(&s), ("Volver".into(), "Volver"));
+    }
+
+    #[test]
+    fn a_menu_does_not_offer_the_help_it_does_not_give() {
+        let help = |page| hints(&state(page, 1)).contains(&("Y", "Ayuda"));
+        assert!(help(Page::Windows) && help(Page::Controls));
+        assert!(!help(Page::Actions));
     }
 
     #[test]
