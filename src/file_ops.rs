@@ -1255,7 +1255,18 @@ impl Location {
         permitted: &dyn Fn() -> bool,
         progress: &CopyProgress,
     ) -> Result<Change, &'static str> {
-        let permitted = &super::seldom(permitted);
+        self.change_checked(op, &super::seldom(permitted), permitted, progress)
+    }
+
+    // Scanning a tree or a batch can ask thousands of times. Before giving
+    // a copy its final name, always ask again without the 20 ms cache.
+    fn change_checked(
+        &self,
+        op: Operation,
+        permitted: &dyn Fn() -> bool,
+        confirm: &dyn Fn() -> bool,
+        progress: &CopyProgress,
+    ) -> Result<Change, &'static str> {
         if !permitted() {
             return Err(CANCELLED);
         }
@@ -1265,7 +1276,7 @@ impl Location {
             return ticket.perform_all(self, permitted, progress);
         }
         if let Operation::Batch(steps) = op {
-            return Ok(self.change_batch(&steps, permitted, progress));
+            return Ok(self.change_batch(&steps, permitted, confirm, progress));
         }
         if self.read_only()
             || matches!(
@@ -1328,9 +1339,9 @@ impl Location {
                 {
                     return Err(STALE);
                 }
-                let here = || permitted() && item.parent.current() && self.current();
-                let still_here = super::seldom(&here);
-                if !still_here() {
+                let mounted = || item.parent.current() && self.current();
+                let here = || confirm() && mounted();
+                if !permitted() || !mounted() {
                     return Err(CANCELLED);
                 }
                 if matches!(op, Operation::Extract(..)) {
@@ -1338,18 +1349,11 @@ impl Location {
                         return Err(TOO_DEEP);
                     }
                     let same = item.folder_name(1).ok_or(INVALID)?;
-                    extract(&file, &source, self, &target, &same, &still_here, progress)?;
+                    extract(&file, &source, self, &target, &same, &here, progress)?;
                 } else if item.is_dir() {
-                    copy_folder(&source, &file, &target, self.depth(), &still_here, progress)?;
+                    copy_folder(&source, &file, &target, self.depth(), &here, progress)?;
                 } else {
-                    copy_file(
-                        item.entry.bytes,
-                        &file,
-                        &source,
-                        &target,
-                        &still_here,
-                        progress,
-                    )?;
+                    copy_file(item.entry.bytes, &file, &source, &target, &here, progress)?;
                 }
             }
             Operation::Rename(ref item, _) | Operation::Move(ref item) => {
@@ -1406,6 +1410,7 @@ impl Location {
         &self,
         steps: &[Operation],
         permitted: &dyn Fn() -> bool,
+        confirm: &dyn Fn() -> bool,
         progress: &CopyProgress,
     ) -> Change {
         let total = steps.len();
@@ -1416,7 +1421,7 @@ impl Location {
         };
         let stopped = |step: &Operation, done: usize, why, tickets| {
             let name = step.item().map(Item::label).unwrap_or_default();
-            let cancelled = why == CANCELLED || !permitted();
+            let cancelled = why == CANCELLED || !confirm();
             (
                 Change::receipt(tickets),
                 Some(Stop::new(verb, done, total, name, why, cancelled)),
@@ -1438,7 +1443,7 @@ impl Location {
         let mut tickets = Vec::new();
         for (done, step) in steps.iter().enumerate() {
             progress.step(done, total);
-            match self.change_with_progress(step.clone(), permitted, progress) {
+            match self.change_checked(step.clone(), permitted, confirm, progress) {
                 Ok(change) => {
                     if done == 0 {
                         name = change.name;
@@ -1702,17 +1707,31 @@ fn copy_file(
     file: &fs::File,
     source: &Path,
     target: &Path,
-    permitted: &dyn Fn() -> bool,
+    confirm: &dyn Fn() -> bool,
     progress: &CopyProgress,
 ) -> CopyResult<()> {
     let folder = target.parent().ok_or(INVALID)?;
     let room = Room::of(folder)?;
     room.holds(room.takes(bytes)?)?;
     let stage = incomplete(folder, "Copia")?;
-    Counter::new(u128::from(bytes), progress).file(bytes, file, source, &stage, permitted)?;
-    os::source(&stage, true)
-        .and_then(|output| os::rename(&output, &stage, target))
-        .map_err(|_| INCOMPLETE)
+    Counter::new(u128::from(bytes), progress).file(bytes, file, source, &stage, confirm)?;
+    // A native copy may finish without another progress callback. Pin the
+    // completed file and check it before either publishing or discarding it.
+    let output = os::source(&stage, true).map_err(|_| INCOMPLETE)?;
+    let stamp = Stamp::read(&output).map_err(|_| INCOMPLETE)?;
+    if stamp.file.map(|f| f.0) != Some(bytes) {
+        return Err(INCOMPLETE);
+    }
+    if !confirm() {
+        return Err(if os::discard(&output, &stage) {
+            CANCELLED
+        } else {
+            INCOMPLETE
+        });
+    }
+    #[cfg(not(windows))]
+    os::verify(&stage, &output).map_err(|_| INCOMPLETE)?;
+    os::rename(&output, &stage, target).map_err(|_| INCOMPLETE)
 }
 
 fn copy_folder(
@@ -1720,9 +1739,10 @@ fn copy_folder(
     root: &fs::File,
     target: &Path,
     depth: usize,
-    permitted: &dyn Fn() -> bool,
+    confirm: &dyn Fn() -> bool,
     progress: &CopyProgress,
 ) -> CopyResult<()> {
+    let permitted = &super::seldom(confirm);
     let dest = target.parent().ok_or(INVALID)?;
     let directory = os::pin_directory(dest).map_err(error)?;
     // The first level of a disk is hidden, and yet a good place.
@@ -1759,7 +1779,7 @@ fn copy_folder(
         }
         #[cfg(not(windows))]
         os::verify(&stage, &output)?;
-        publish(&output, &stage, target, permitted).ok_or(STALE)
+        publish(&output, &stage, target, confirm).ok_or(STALE)
     };
     copy().map_err(|_| INCOMPLETE)
 }
@@ -1784,9 +1804,10 @@ fn extract(
     place: &Location,
     target: &Path,
     same: &str,
-    permitted: &dyn Fn() -> bool,
+    confirm: &dyn Fn() -> bool,
     progress: &CopyProgress,
 ) -> CopyResult<()> {
+    let permitted = &super::seldom(confirm);
     let zone = os::zone(source).map_err(error)?;
     let archive = zip::Archive::open(file)?;
     let parent = target.parent().ok_or(INVALID)?;
@@ -1867,11 +1888,11 @@ fn extract(
     let why = match write() {
         Ok(()) => {
             progress.publish(CopyStage::Checking);
-            if publish(&output, &stage, target, permitted).is_some() {
+            if publish(&output, &stage, target, confirm).is_some() {
                 return Ok(());
             }
             // Whole, and only its name is missing.
-            if permitted() {
+            if confirm() {
                 return Err(UNFINISHED);
             }
             CANCELLED
@@ -2021,6 +2042,20 @@ mod os {
             .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
             .open(path)
+    }
+
+    pub fn discard(file: &fs::File, _: &Path) -> bool {
+        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: the checked handle has DELETE rights and the fixed-size
+        // structure spans the call. There is no second lookup by name.
+        unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileDispositionInfo,
+                (&raw const info).cast(),
+                size_of_val(&info) as u32,
+            ) != 0
+        }
     }
 
     pub fn rename(file: &fs::File, _: &Path, target: &Path) -> io::Result<()> {
@@ -2550,8 +2585,8 @@ mod os {
     }
 
     pub fn verify(path: &Path, guard: &fs::File) -> CopyResult<()> {
-        check_parents(path)?;
-        if identity(&fs::File::open(path).map_err(error)?)? != identity(guard)? {
+        check_parents(path.parent().unwrap_or(path))?;
+        if identity(&source(path, false).map_err(error)?)? != identity(guard)? {
             return Err(STALE);
         }
         Ok(())
@@ -2601,6 +2636,10 @@ mod os {
             }
         }
         result
+    }
+
+    pub fn discard(file: &fs::File, path: &Path) -> bool {
+        verify(path, file).is_ok() && fs::remove_file(path).is_ok()
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -4171,6 +4210,42 @@ mod tests {
         assert!(staged.get());
         assert!(unfinished(&dir).is_none());
         assert_eq!(fs::read(dir.0.join("B/video.mp4")).unwrap().len(), 200_000);
+    }
+
+    #[test]
+    fn a_last_cancel_at_99_percent_keeps_the_file_out_of_the_destination() {
+        let (dir, _, dest) = folder_pair();
+        let source = dir.0.join("photo.jpg");
+        fs::write(&source, [9; 100]).unwrap();
+        let item = dir.browser().item(2).unwrap();
+        let progress = CopyProgress::default();
+        let result = dest.change_with_progress(
+            Operation::Copy(item),
+            &|| progress.current().percent() < 99,
+            &progress,
+        );
+        assert_eq!(result.unwrap_err(), CANCELLED);
+        assert_eq!(fs::read(&source).unwrap(), [9; 100]);
+        assert!(names(&dir.0.join("B")).is_empty());
+    }
+
+    #[test]
+    fn a_cached_yes_cannot_publish_a_cancelled_batch() {
+        let (dir, b, dest) = marked(3);
+        let progress = CopyProgress::default();
+        let result = dest
+            .change_checked(
+                batch(&b, Operation::Copy),
+                &|| true,
+                &|| progress.at() < 1 || progress.current().percent() < 66,
+                &progress,
+            )
+            .unwrap();
+        let stop = result.stop.unwrap();
+        assert_eq!(stop.done, 1);
+        assert_eq!(stop.notice, "Cancelado. Se copió 1 de 3.");
+        assert_eq!(names(&dir.0.join("B")), ["0"]);
+        intact(&dir.0.join("A"), 3);
     }
 
     #[test]

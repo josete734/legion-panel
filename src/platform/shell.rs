@@ -198,7 +198,8 @@ impl<T: Send + 'static> Job<T> {
     fn background(work: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static) -> Option<Self> {
         Self::spawn(SESSION.id(), None, None, move |current| {
             let _awake = Awake::begin();
-            work(&|| current() && desktop::allowed())
+            // A cancellation can arrive while the process list is being read.
+            work(&|| current() && desktop::allowed() && current())
         })
     }
     fn spawn(
