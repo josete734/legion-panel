@@ -371,6 +371,7 @@ mod mac {
                 Running {
                     icon: s.looks[i].icon.clone(),
                     active: !fold && i == 0,
+                    favorite: None,
                 }
             })
             .collect::<Vec<_>>();
@@ -596,6 +597,7 @@ mod mac {
         let run = [0, 1, 2].map(|i| legion_panel::dock::Running {
             icon: s.looks[i].icon.clone(),
             active: i == 0,
+            favorite: None,
         });
         let bar = status.draw_with_running(None, &pins, &run);
         let (bw, bh) = (bar.image.w as i32, bar.image.h as i32);

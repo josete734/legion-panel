@@ -475,6 +475,7 @@ impl Dock {
             && self.running.len() == running.len()
             && self.running.iter().zip(&running).all(|(a, b)| {
                 a.active == b.active
+                    && a.favorite == b.favorite
                     && match (&a.icon, &b.icon) {
                         (None, None) => true,
                         (Some(a), Some(b)) => std::rc::Rc::ptr_eq(a, b),

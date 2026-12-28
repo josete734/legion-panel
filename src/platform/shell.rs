@@ -204,7 +204,8 @@ impl<T: Send + 'static> Job<T> {
     fn background(work: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static) -> Option<Self> {
         Self::spawn(SESSION.id(), None, None, move |current| {
             let _awake = Awake::begin();
-            work(&|| current() && desktop::allowed())
+            // A cancellation can arrive while the process list is being read.
+            work(&|| current() && desktop::allowed() && current())
         })
     }
     fn spawn(
@@ -827,6 +828,12 @@ impl Shell {
                 .find(|app| app.exe.eq_ignore_ascii_case(&w.exe))
                 .map_or_else(|| stem(&w.exe), |app| app.name.as_str());
             let mut label = name.to_string();
+            let favorite = self.s.favorites.iter().take(3).copied().find(|&id| {
+                self.s.icons.get(id).is_some_and(Option::is_some)
+                    && self.s.catalog.get(id).is_some_and(|app| {
+                        !app.exe.is_empty() && app.exe.eq_ignore_ascii_case(&w.exe)
+                    })
+            });
             if self
                 .running
                 .iter()
@@ -845,6 +852,7 @@ impl Shell {
                 legion_panel::dock::Running {
                     icon,
                     active: self.running_front == hwnd,
+                    favorite,
                 },
             )
         })
@@ -1390,7 +1398,7 @@ impl Shell {
             self.changed = Some((first, time));
         }
         let settled = |(first, last)| time >= last + 400 || time >= first + 2000;
-        if self.changed.is_some_and(settled)
+        if (self.changed.is_some_and(settled) || self.changes.as_ref().is_some_and(Changes::renew))
             && self.s.nav.page() == Page::Files
             && !self.s.files.loading
             && self.folder.is_none()
@@ -1398,8 +1406,11 @@ impl Shell {
             && !self.s.work.busy
             && !matches!(&self.s.copy, Some(copy) if copy.destination.same_folder(&self.s.files.location))
         {
-            self.changed = None;
+            // A notification is an open handle. Drop it before the worker
+            // checks whether the directory still exists.
+            self.changes = None;
             self.folder = self.start_reading();
+            self.changed = self.folder.is_none().then_some((time, time));
         }
     }
 
@@ -2205,8 +2216,10 @@ impl Shell {
         let Some(request) = self.s.work.request.clone() else {
             return;
         };
-        let choose = matches!(request, Request::OpenWith(_));
-        let game = matches!(&request, Request::Open(_, Some(to)) if launch::is_game_link(to));
+        let reviewed = match &request {
+            Request::Open(_, to) => to.as_deref(),
+            _ => None,
+        };
         match request {
             Request::Rehearse => {
                 if self.copy_holds_exit() {
@@ -2215,12 +2228,15 @@ impl Shell {
                 self.start_rehearsal = !self.s.rehearsal;
                 self.exit = true;
             }
-            Request::Open(item, _) | Request::OpenWith(item) => {
+            Request::Open(ref item, _) | Request::OpenWith(ref item) => {
+                let choose = matches!(request, Request::OpenWith(_));
+                let game =
+                    reviewed.is_some_and(|to| launch::is_game_link(&to.to_ascii_lowercase()));
                 if game && !self.s.rehearsal && self.copy_holds_exit() {
                     return;
                 }
                 self.cancel_jobs();
-                if item.open(choose, || self.may_write()) {
+                if item.open(choose, reviewed, || self.may_write()) {
                     self.hide();
                     if game {
                         self.leave_for_game();
@@ -3093,7 +3109,7 @@ impl Shell {
                     self.read_folder(None);
                 }
             }
-            Page::Files if self.s.files.is_drive_list() => self.reload(),
+            Page::Files if self.s.files.is_drive_list() || self.s.files.failed => self.reload(),
             Page::Files if self.s.files.selecting() && !self.s.typing => self.file_menu(None),
             Page::Files if self.s.files.deeper() => self.search_below(),
             Page::Files if !self.s.files.query.is_empty() => self.filter_files(""),
@@ -3498,6 +3514,7 @@ impl Shell {
                 && self.s.nav.page() == Page::Files
                 && !self.s.files.home()
                 && !self.s.files.is_drive_list()
+                && !self.s.files.failed
                 && !self.s.typing
                 && (self.s.files.query.is_empty() || self.s.files.selecting())
             {
@@ -3881,6 +3898,26 @@ mod tests {
         assert!(shell.refresh_pins(None));
         assert_eq!(shell.s.icons.len(), shell.s.catalog.len());
         assert!(!shell.refresh_pins(None));
+    }
+
+    #[test]
+    fn a_favorite_becomes_reachable_as_soon_as_its_icon_arrives() {
+        let mut shell = Shell::new(null_mut(), false);
+        shell.s.catalog[0].exe = "T3 Code.exe".into();
+        shell.s.favorites = vec![0];
+        shell.s.icons = vec![None];
+        shell.running.push(Window {
+            hwnd: 1,
+            pid: 7,
+            exe: "t3 code.EXE".into(),
+            title: String::new(),
+        });
+        let favorite = |shell: &Shell| shell.running_items().next().unwrap().1.favorite;
+        assert_eq!(favorite(&shell), None);
+        shell.s.icons[0] = Some(std::rc::Rc::new(legion_panel::canvas::Image::new(8, 8, 0)));
+        assert_eq!(favorite(&shell), Some(0));
+        shell.s.favorites.clear();
+        assert_eq!(favorite(&shell), None);
     }
 
     #[test]

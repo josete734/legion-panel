@@ -69,9 +69,11 @@ const SCRIPTS: &[&str] = &[
     "pyw",
     "reg",
     "scr",
+    "settingcontent-ms",
     "vbe",
     "vbs",
     "ws",
+    "wsc",
     "wsf",
     "wsh",
 ];
@@ -143,7 +145,13 @@ fn script(ext: &str) -> bool {
 /// read before confirming, so nothing that cannot be shown gets through.
 fn follow(url: bool, target: &str, options: &str) -> Option<String> {
     use crate::launch::{flight_app, is_game_link, local_path};
-    let shown = format!("{target} {options}").trim().to_owned();
+    // Keep the boundary of the two fields in what is reviewed. In a
+    // local target a quote cannot itself be part of the name.
+    let shown = if options.is_empty() {
+        target.to_owned()
+    } else {
+        format!("\"{target}\" {options}")
+    };
     let clear = crate::canvas::can_review(&shown) && crate::ui::reads_whole(&shown);
     if flight_app(&shown) || !clear {
         return None;
@@ -979,21 +987,34 @@ impl Item {
         let _quiet = super::media::Quiet::begin().ok_or(STALE)?;
         let (_parent, path, _file) = self.locked(false)?;
         let path = self.parent.shell_path(path).ok_or(STALE)?;
+        self.destination(&path).map(Some).ok_or(UNFOLLOWED)
+    }
+
+    fn destination(&self, path: &Path) -> Option<String> {
         #[cfg(windows)]
-        let read = bin::link(&path);
+        let read = bin::link(path);
         #[cfg(not(windows))]
         let read = None::<[String; 2]>.filter(|_| path.exists());
         let url = self.extension().is_some_and(|ext| ext == "url");
         read.and_then(|[target, options]| follow(url, &target, &options))
-            .map(Some)
-            .ok_or(UNFOLLOWED)
+    }
+
+    // The metadata the listing knows about is not the destination that
+    // the user reviewed. Read that again with the shortcut pinned.
+    #[cfg(windows)]
+    fn reviewed(&self, path: &Path, expected: Option<&str>) -> bool {
+        if self.opening() == Some(Opening::Shortcut) {
+            expected.is_some_and(|shown| self.destination(path).as_deref() == Some(shown))
+        } else {
+            expected.is_none()
+        }
     }
 
     /// Invoke only in response to an explicit confirmation. The argument is an
     /// ordinary local file, with a fixed verb and no parameters. `choose` asks
     /// Windows to ask with which application.
     #[cfg(windows)]
-    pub fn open(&self, choose: bool, permitted: impl Fn() -> bool) -> bool {
+    pub fn open(&self, choose: bool, expected: Option<&str>, permitted: impl Fn() -> bool) -> bool {
         use std::ptr::null;
         use windows_sys::{
             Win32::UI::{
@@ -1020,6 +1041,9 @@ impl Item {
         let Some(path) = self.parent.shell_path(path) else {
             return false;
         };
+        if !self.reviewed(&path, expected) {
+            return false;
+        }
         let target = os::wide(&path);
         if choose {
             return permitted() && bin::choose(target);
@@ -1255,7 +1279,18 @@ impl Location {
         permitted: &dyn Fn() -> bool,
         progress: &CopyProgress,
     ) -> Result<Change, &'static str> {
-        let permitted = &super::seldom(permitted);
+        self.change_checked(op, &super::seldom(permitted), permitted, progress)
+    }
+
+    // Scanning a tree or a batch can ask thousands of times. Before giving
+    // a copy its final name, always ask again without the 20 ms cache.
+    fn change_checked(
+        &self,
+        op: Operation,
+        permitted: &dyn Fn() -> bool,
+        confirm: &dyn Fn() -> bool,
+        progress: &CopyProgress,
+    ) -> Result<Change, &'static str> {
         if !permitted() {
             return Err(CANCELLED);
         }
@@ -1265,7 +1300,7 @@ impl Location {
             return ticket.perform_all(self, permitted, progress);
         }
         if let Operation::Batch(steps) = op {
-            return Ok(self.change_batch(&steps, permitted, progress));
+            return Ok(self.change_batch(&steps, permitted, confirm, progress));
         }
         if self.read_only()
             || matches!(
@@ -1328,9 +1363,9 @@ impl Location {
                 {
                     return Err(STALE);
                 }
-                let here = || permitted() && item.parent.current() && self.current();
-                let still_here = super::seldom(&here);
-                if !still_here() {
+                let mounted = || item.parent.current() && self.current();
+                let here = || confirm() && mounted();
+                if !permitted() || !mounted() {
                     return Err(CANCELLED);
                 }
                 if matches!(op, Operation::Extract(..)) {
@@ -1338,18 +1373,11 @@ impl Location {
                         return Err(TOO_DEEP);
                     }
                     let same = item.folder_name(1).ok_or(INVALID)?;
-                    extract(&file, &source, self, &target, &same, &still_here, progress)?;
+                    extract(&file, &source, self, &target, &same, &here, progress)?;
                 } else if item.is_dir() {
-                    copy_folder(&source, &file, &target, self.depth(), &still_here, progress)?;
+                    copy_folder(&source, &file, &target, self.depth(), &here, progress)?;
                 } else {
-                    copy_file(
-                        item.entry.bytes,
-                        &file,
-                        &source,
-                        &target,
-                        &still_here,
-                        progress,
-                    )?;
+                    copy_file(item.entry.bytes, &file, &source, &target, &here, progress)?;
                 }
             }
             Operation::Rename(ref item, _) | Operation::Move(ref item) => {
@@ -1406,6 +1434,7 @@ impl Location {
         &self,
         steps: &[Operation],
         permitted: &dyn Fn() -> bool,
+        confirm: &dyn Fn() -> bool,
         progress: &CopyProgress,
     ) -> Change {
         let total = steps.len();
@@ -1416,7 +1445,7 @@ impl Location {
         };
         let stopped = |step: &Operation, done: usize, why, tickets| {
             let name = step.item().map(Item::label).unwrap_or_default();
-            let cancelled = why == CANCELLED || !permitted();
+            let cancelled = why == CANCELLED || !confirm();
             (
                 Change::receipt(tickets),
                 Some(Stop::new(verb, done, total, name, why, cancelled)),
@@ -1438,7 +1467,7 @@ impl Location {
         let mut tickets = Vec::new();
         for (done, step) in steps.iter().enumerate() {
             progress.step(done, total);
-            match self.change_with_progress(step.clone(), permitted, progress) {
+            match self.change_checked(step.clone(), permitted, confirm, progress) {
                 Ok(change) => {
                     if done == 0 {
                         name = change.name;
@@ -1702,17 +1731,31 @@ fn copy_file(
     file: &fs::File,
     source: &Path,
     target: &Path,
-    permitted: &dyn Fn() -> bool,
+    confirm: &dyn Fn() -> bool,
     progress: &CopyProgress,
 ) -> CopyResult<()> {
     let folder = target.parent().ok_or(INVALID)?;
     let room = Room::of(folder)?;
     room.holds(room.takes(bytes)?)?;
     let stage = incomplete(folder, "Copia")?;
-    Counter::new(u128::from(bytes), progress).file(bytes, file, source, &stage, permitted)?;
-    os::source(&stage, true)
-        .and_then(|output| os::rename(&output, &stage, target))
-        .map_err(|_| INCOMPLETE)
+    Counter::new(u128::from(bytes), progress).file(bytes, file, source, &stage, confirm)?;
+    // A native copy may finish without another progress callback. Pin the
+    // completed file and check it before either publishing or discarding it.
+    let output = os::source(&stage, true).map_err(|_| INCOMPLETE)?;
+    let stamp = Stamp::read(&output).map_err(|_| INCOMPLETE)?;
+    if stamp.file.map(|f| f.0) != Some(bytes) {
+        return Err(INCOMPLETE);
+    }
+    if !confirm() {
+        return Err(if os::discard(&output, &stage) {
+            CANCELLED
+        } else {
+            INCOMPLETE
+        });
+    }
+    #[cfg(not(windows))]
+    os::verify(&stage, &output).map_err(|_| INCOMPLETE)?;
+    os::rename(&output, &stage, target).map_err(|_| INCOMPLETE)
 }
 
 fn copy_folder(
@@ -1720,9 +1763,10 @@ fn copy_folder(
     root: &fs::File,
     target: &Path,
     depth: usize,
-    permitted: &dyn Fn() -> bool,
+    confirm: &dyn Fn() -> bool,
     progress: &CopyProgress,
 ) -> CopyResult<()> {
+    let permitted = &super::seldom(confirm);
     let dest = target.parent().ok_or(INVALID)?;
     let directory = os::pin_directory(dest).map_err(error)?;
     // The first level of a disk is hidden, and yet a good place.
@@ -1759,7 +1803,7 @@ fn copy_folder(
         }
         #[cfg(not(windows))]
         os::verify(&stage, &output)?;
-        publish(&output, &stage, target, permitted).ok_or(STALE)
+        publish(&output, &stage, target, confirm).ok_or(STALE)
     };
     copy().map_err(|_| INCOMPLETE)
 }
@@ -1784,9 +1828,10 @@ fn extract(
     place: &Location,
     target: &Path,
     same: &str,
-    permitted: &dyn Fn() -> bool,
+    confirm: &dyn Fn() -> bool,
     progress: &CopyProgress,
 ) -> CopyResult<()> {
+    let permitted = &super::seldom(confirm);
     let zone = os::zone(source).map_err(error)?;
     let archive = zip::Archive::open(file)?;
     let parent = target.parent().ok_or(INVALID)?;
@@ -1867,11 +1912,11 @@ fn extract(
     let why = match write() {
         Ok(()) => {
             progress.publish(CopyStage::Checking);
-            if publish(&output, &stage, target, permitted).is_some() {
+            if publish(&output, &stage, target, confirm).is_some() {
                 return Ok(());
             }
             // Whole, and only its name is missing.
-            if permitted() {
+            if confirm() {
                 return Err(UNFINISHED);
             }
             CANCELLED
@@ -2023,6 +2068,20 @@ mod os {
             .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
             .open(path)
+    }
+
+    pub fn discard(file: &fs::File, _: &Path) -> bool {
+        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: the checked handle has DELETE rights and the fixed-size
+        // structure spans the call. There is no second lookup by name.
+        unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileDispositionInfo,
+                (&raw const info).cast(),
+                size_of_val(&info) as u32,
+            ) != 0
+        }
     }
 
     pub fn rename(file: &fs::File, _: &Path, target: &Path) -> io::Result<()> {
@@ -2237,16 +2296,17 @@ mod bin {
     use std::os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle};
     use windows::{
         Win32::{
-            Foundation::ERROR_CANCELLED,
+            Foundation::{ERROR_CANCELLED, MAX_PATH},
             Storage::EnhancedStorage::{
                 PKEY_Link_Arguments, PKEY_Link_TargetParsingPath, PKEY_Link_TargetUrl,
             },
             System::Com::{
-                COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READ,
             },
             UI::Shell::*,
         },
-        core::{HRESULT, PCWSTR, Result as Shell},
+        core::{HRESULT, Interface, PCWSTR, PWSTR, Result as Shell},
     };
     use windows_sys::Win32::{
         Storage::FileSystem::*, UI::WindowsAndMessaging::GetForegroundWindow,
@@ -2294,31 +2354,83 @@ mod bin {
 
     /// Where a shortcut leads and with which options, as Windows reads it.
     pub fn link(path: &Path) -> Option<[String; 2]> {
-        let target = if path.extension()?.eq_ignore_ascii_case("url") {
-            &PKEY_Link_TargetUrl
-        } else {
-            &PKEY_Link_TargetParsingPath
-        };
+        let url = path.extension()?.eq_ignore_ascii_case("url");
         let name = os::wide(path);
+        let name = PCWSTR(name.as_ptr());
         // SAFETY: balanced by the guard, which outlives the interface.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
             .ok()
             .ok()?;
         let _apartment = Apartment;
         // SAFETY: the name is NUL-terminated and outlives the call.
-        let item: IShellItem2 =
-            unsafe { SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None) }.ok()?;
+        let item: Option<IShellItem2> = unsafe { SHCreateItemFromParsingName(name, None) }.ok();
         // SAFETY: each string is ours, read once and then freed.
-        let text = |key| unsafe {
-            let raw = item.GetString(key).ok()?;
+        let take = |raw: PWSTR| unsafe {
+            if raw.is_null() {
+                return None;
+            }
             let text = raw.to_string().ok();
             CoTaskMemFree(Some(raw.0.cast()));
             text
         };
-        Some([
-            text(target)?,
-            text(&PKEY_Link_Arguments).unwrap_or_default(),
-        ])
+        let text = |key| take(unsafe { item.as_ref()?.GetString(key) }.ok()?);
+        if url {
+            let target = text(&PKEY_Link_TargetUrl).or_else(|| {
+                // SAFETY: the name remains live. Read the URL without
+                // invoking it, even if the property handler is absent.
+                unsafe {
+                    let link: IUniformResourceLocatorW =
+                        CoCreateInstance(&CLSID_InternetShortcut, None, CLSCTX_INPROC_SERVER)
+                            .ok()?;
+                    link.cast::<IPersistFile>()
+                        .ok()?
+                        .Load(name, STGM_READ)
+                        .ok()?;
+                    take(link.GetURL().ok()?)
+                }
+            })?;
+            return Some([target, String::new()]);
+        }
+        // Prefer the full property strings. An unread argument list is
+        // different from an empty one. Ask the shortcut itself if necessary.
+        if let (Some(target), Some(args)) = (
+            text(&PKEY_Link_TargetParsingPath),
+            text(&PKEY_Link_Arguments),
+        ) {
+            return Some([target, args]);
+        }
+        // SAFETY: the input lives through Load. Neither Resolve nor an
+        // invocation is needed to read the stored path and arguments.
+        let link: IShellLinkW = unsafe {
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+            link.cast::<IPersistFile>()
+                .ok()?
+                .Load(name, STGM_READ)
+                .ok()?;
+            link
+        };
+        fields(&link)
+    }
+
+    pub fn fields(link: &IShellLinkW) -> Option<[String; 2]> {
+        let mut path = [0; MAX_PATH as usize];
+        let mut args = [0; 2048];
+        // SAFETY: both buffers are writable. Reject even a possibly truncated
+        // result, including one whose terminator occupies the final slot.
+        unsafe {
+            link.GetPath(&mut path, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)
+                .ok()?;
+            link.GetArguments(&mut args).ok()?;
+        }
+        let complete = |buf: &[u16]| {
+            let n = buf.iter().position(|&c| c == 0)?;
+            if n + 1 == buf.len() {
+                return None;
+            }
+            String::from_utf16(&buf[..n]).ok()
+        };
+        Some([complete(&path)?, complete(&args)?])
     }
 
     /// The «Open with» dialog of Windows, which opens the file with what is
@@ -2552,8 +2664,8 @@ mod os {
     }
 
     pub fn verify(path: &Path, guard: &fs::File) -> CopyResult<()> {
-        check_parents(path)?;
-        if identity(&fs::File::open(path).map_err(error)?)? != identity(guard)? {
+        check_parents(path.parent().unwrap_or(path))?;
+        if identity(&source(path, false).map_err(error)?)? != identity(guard)? {
             return Err(STALE);
         }
         Ok(())
@@ -2603,6 +2715,10 @@ mod os {
             }
         }
         result
+    }
+
+    pub fn discard(file: &fs::File, path: &Path) -> bool {
+        verify(path, file).is_ok() && fs::remove_file(path).is_ok()
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -3294,6 +3410,8 @@ mod tests {
             ("a.vbs", None, false),
             ("a.js", None, false),
             ("a.scr", None, false),
+            ("a.wsc", None, false),
+            ("a.SettingContent-ms", None, false),
             ("a.com", None, false),
             ("a.reg", None, false),
             ("a.hta", None, false),
@@ -3320,7 +3438,7 @@ mod tests {
         let opens = |url, target, options| follow(url, target, options);
         for (target, options, shown) in [
             (r"C:\Juegos\Demo.exe", "", r"C:\Juegos\Demo.exe"),
-            (r"C:\a\b.exe", "-x 1", r"C:\a\b.exe -x 1"),
+            (r"C:\a\b.exe", "-x 1", r#""C:\a\b.exe" -x 1"#),
             (r"D:\Notas\nota.txt", "", r"D:\Notas\nota.txt"),
             (
                 r"C:\Windows\System32\cmd.exe",
@@ -3338,6 +3456,8 @@ mod tests {
             ("https://example.com", ""),
             (r"C:\a\run.ps1", ""),
             (r"C:\a\run.cmd", ""),
+            (r"C:\a\run.wsc", ""),
+            (r"C:\a\run.settingcontent-ms", ""),
             (r"C:\Windows\System32\CMD.EXE", "/c echo"),
             (r"C:\a\powershell.exe", "-enc AAAA"),
             (r"C:\a\Cometa.exe", ""),
@@ -3416,14 +3536,28 @@ mod tests {
         };
         let notepad = format!(r"{system}\notepad.exe").to_lowercase();
         assert_eq!(leads(0), Ok(Some(notepad.clone())));
-        assert_eq!(leads(1), Ok(Some(format!(r"{notepad} c:\con espacio.txt"))));
+        assert_eq!(
+            leads(1),
+            Ok(Some(format!(r#""{notepad}" c:\con espacio.txt"#)))
+        );
         assert_eq!(leads(2), Err(UNFOLLOWED));
         assert_eq!(leads(3), Ok(Some("https://example.com/a?b=1".into())));
         assert_eq!(leads(4), Ok(Some("steam://rungameid/730".into())));
         assert_eq!(leads(5), Err(UNFOLLOWED));
         assert_eq!(leads(6), Err(UNFOLLOWED));
         assert_eq!(leads(7), Ok(None));
-        // More than the list knows about.
+        let note = b.item(0).unwrap();
+        let with_args = b.item(1).unwrap();
+        let expected = note.leads_to().unwrap().unwrap();
+        assert!(note.reviewed(&f.0.join("a.lnk"), Some(&expected)));
+        assert!(!note.reviewed(&f.0.join("a.lnk"), None));
+        assert!(!with_args.reviewed(&f.0.join("b.lnk"), Some(&expected)));
+        assert!(!note.reviewed(&f.0.join("c.lnk"), Some(&expected)));
+        let site = b.item(3).unwrap();
+        let url = site.leads_to().unwrap().unwrap();
+        assert!(!site.reviewed(&f.0.join("e.url"), Some(&url)));
+        assert!(!site.reviewed(&f.0.join("g.url"), Some(&url)));
+        // These stay blocked even if the system has no association for them.
         assert!(script("wsc") && script("settingcontent-ms") && !script("txt"));
         // SAFETY: balances the call above, with no interface left.
         unsafe { CoUninitialize() };
@@ -3860,7 +3994,7 @@ mod tests {
                 )
             );
             #[cfg(windows)]
-            assert!(!item.open(false, || false) && !item.open(true, || false));
+            assert!(!item.open(false, None, || false) && !item.open(true, None, || false));
         }
     }
 
@@ -4173,6 +4307,42 @@ mod tests {
         assert!(staged.get());
         assert!(unfinished(&dir).is_none());
         assert_eq!(fs::read(dir.0.join("B/video.mp4")).unwrap().len(), 200_000);
+    }
+
+    #[test]
+    fn a_last_cancel_at_99_percent_keeps_the_file_out_of_the_destination() {
+        let (dir, _, dest) = folder_pair();
+        let source = dir.0.join("photo.jpg");
+        fs::write(&source, [9; 100]).unwrap();
+        let item = dir.browser().item(2).unwrap();
+        let progress = CopyProgress::default();
+        let result = dest.change_with_progress(
+            Operation::Copy(item),
+            &|| progress.current().percent() < 99,
+            &progress,
+        );
+        assert_eq!(result.unwrap_err(), CANCELLED);
+        assert_eq!(fs::read(&source).unwrap(), [9; 100]);
+        assert!(names(&dir.0.join("B")).is_empty());
+    }
+
+    #[test]
+    fn a_cached_yes_cannot_publish_a_cancelled_batch() {
+        let (dir, b, dest) = marked(3);
+        let progress = CopyProgress::default();
+        let result = dest
+            .change_checked(
+                batch(&b, Operation::Copy),
+                &|| true,
+                &|| progress.at() < 1 || progress.current().percent() < 66,
+                &progress,
+            )
+            .unwrap();
+        let stop = result.stop.unwrap();
+        assert_eq!(stop.done, 1);
+        assert_eq!(stop.notice, "Cancelado. Se copió 1 de 3.");
+        assert_eq!(names(&dir.0.join("B")), ["0"]);
+        intact(&dir.0.join("A"), 3);
     }
 
     #[test]

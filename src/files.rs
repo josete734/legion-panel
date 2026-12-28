@@ -1440,7 +1440,14 @@ impl Location {
         let follows = self.stays() && self.searched().is_none() && !unfinished;
         let folder = (permitted() && follows).then(|| self.resolve());
         let changes = folder.flatten().and_then(|path| Changes::watch(&path));
-        (self.read(permitted), changes)
+        let listing = self.read(permitted);
+        let changes = changes.and_then(|mut changes| {
+            if listing.as_ref()?.entries.is_empty() {
+                changes.empty_since = Some(Instant::now());
+            }
+            Some(changes)
+        });
+        (listing, changes)
     }
     pub fn read(&self, permitted: &dyn Fn() -> bool) -> Option<Listing> {
         if !permitted() {
@@ -1466,44 +1473,88 @@ impl Location {
 
 /// Tells whether a folder has changed since the last time it was asked.
 #[cfg(windows)]
-pub struct Changes(isize);
+pub struct Changes {
+    contents: Notification,
+    parent: Option<Notification>,
+    empty_since: Option<Instant>,
+}
 
 #[cfg(windows)]
 impl Changes {
     fn watch(folder: &Path) -> Option<Self> {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
         use windows_sys::Win32::Storage::FileSystem::*;
-        let wide: Vec<_> = folder.as_os_str().encode_wide().chain([0]).collect();
+        // A notification on a folder covers its children, never the name
+        // of the folder itself. No need to subscribe to the entire subtree.
+        let parent = folder
+            .parent()
+            .and_then(|dir| Notification::open(dir, FILE_NOTIFY_CHANGE_DIR_NAME));
         let kinds = FILE_NOTIFY_CHANGE_FILE_NAME
             | FILE_NOTIFY_CHANGE_DIR_NAME
             | FILE_NOTIFY_CHANGE_SIZE
             | FILE_NOTIFY_CHANGE_LAST_WRITE;
+        Some(Self {
+            contents: Notification::open(folder, kinds)?,
+            parent,
+            empty_since: None,
+        })
+    }
+
+    pub fn any(&self) -> bool {
+        self.contents.signalled() || self.parent.as_ref().is_some_and(Notification::signalled)
+    }
+
+    /// An empty directory can be pending deletion with no change to its
+    /// contents. Do not keep it alive indefinitely just by watching it.
+    pub fn renew(&self) -> bool {
+        self.empty_since
+            .is_some_and(|start| start.elapsed() >= Duration::from_secs(4))
+    }
+}
+
+#[cfg(windows)]
+struct Notification(isize);
+
+#[cfg(windows)]
+impl Notification {
+    fn open(folder: &Path, kinds: u32) -> Option<Self> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::{
+            Foundation::INVALID_HANDLE_VALUE, Storage::FileSystem::FindFirstChangeNotificationW,
+        };
+        let wide: Vec<_> = folder.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: the path is NUL-terminated and only read during the call.
         let handle = unsafe { FindFirstChangeNotificationW(wide.as_ptr(), 0, kinds) };
-        (handle != INVALID_HANDLE_VALUE).then_some(Self(handle as isize))
+        if handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        Some(Self(handle as isize))
     }
-    pub fn any(&self) -> bool {
+    fn signalled(&self) -> bool {
         use windows_sys::Win32::{
-            Foundation::WAIT_OBJECT_0, Storage::FileSystem::FindNextChangeNotification,
+            Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+            Storage::FileSystem::FindNextChangeNotification,
             System::Threading::WaitForSingleObject,
         };
         let handle = self.0 as _;
-        // SAFETY: ours until it is dropped. Once the folder is gone it always
-        // says that there are changes, and the next reading finds out.
+        // SAFETY: ours until it is dropped. The next reading replaces it.
         unsafe {
-            WaitForSingleObject(handle, 0) == WAIT_OBJECT_0 && {
-                FindNextChangeNotification(handle);
-                true
+            match WaitForSingleObject(handle, 0) {
+                WAIT_TIMEOUT => false,
+                WAIT_OBJECT_0 => {
+                    FindNextChangeNotification(handle);
+                    true
+                }
+                // A failed wait needs a fresh listing and a new handle too.
+                _ => true,
             }
         }
     }
 }
 
 #[cfg(windows)]
-impl Drop for Changes {
+impl Drop for Notification {
     fn drop(&mut self) {
-        // SAFETY: opened by `watch` and closed once.
+        // SAFETY: opened by `open` and closed once.
         unsafe {
             windows_sys::Win32::Storage::FileSystem::FindCloseChangeNotification(self.0 as _)
         };
@@ -2043,7 +2094,10 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_tells_when_the_folder_changes_and_lets_it_go() {
-        let folder = std::env::temp_dir().join(format!("legion-panel-{}", std::process::id()));
+        let parent =
+            std::env::temp_dir().join(format!("legion-panel-watch-{}", std::process::id()));
+        fs::create_dir(&parent).unwrap();
+        let folder = parent.join("dentro");
         fs::create_dir(&folder).unwrap();
         let changes = Changes::watch(&folder).unwrap();
         let soon = || {
@@ -2060,8 +2114,54 @@ mod tests {
         assert!(soon());
         fs::remove_file(folder.join("dos.txt")).unwrap();
         fs::remove_dir(&folder).unwrap();
-        assert!(soon() && !folder.exists());
+        assert!(soon());
+        // As in the panel, release the old notifications before looking again.
+        drop(changes);
+        assert!(!folder.exists());
         assert!(Changes::watch(&folder).is_none());
+        fs::remove_dir(parent).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_empty_folder_pending_removal_can_go_on_the_next_reading() {
+        let parent =
+            std::env::temp_dir().join(format!("legion-panel-empty-{}", std::process::id()));
+        fs::create_dir(&parent).unwrap();
+        let folder = parent.join("empty");
+        fs::create_dir(&folder).unwrap();
+        let mut changes = Changes::watch(&folder).unwrap();
+        changes.empty_since = Some(Instant::now());
+        assert!(!changes.renew());
+        fs::remove_dir(&folder).unwrap();
+        changes.empty_since = Some(Instant::now() - Duration::from_secs(5));
+        assert!(changes.renew());
+        drop(changes);
+        assert!(!folder.exists());
+        fs::remove_dir(parent).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn moving_the_open_folder_is_a_change_even_if_its_contents_stay_the_same() {
+        let parent =
+            std::env::temp_dir().join(format!("legion-panel-rename-{}", std::process::id()));
+        let before = parent.join("uno");
+        let after = parent.join("dos");
+        fs::create_dir(&parent).unwrap();
+        fs::create_dir(&before).unwrap();
+        let changes = Changes::watch(&before).unwrap();
+        assert!(!changes.any());
+        assert!(!changes.renew());
+        fs::rename(&before, &after).unwrap();
+        let noticed = (0..200).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            changes.any()
+        });
+        drop(changes);
+        fs::remove_dir(&after).unwrap();
+        fs::remove_dir(parent).unwrap();
+        assert!(noticed);
     }
 
     #[test]
