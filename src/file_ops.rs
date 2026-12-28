@@ -1,6 +1,7 @@
 //! Operations on a selected item or the folder shown in the panel. None of the
 //! public entry points accept a path or a command to execute.
 use super::{Browser, Entry, Location};
+use crate::launch::{OWN, known_folder};
 #[path = "zip.rs"]
 mod zip;
 use std::{
@@ -161,7 +162,7 @@ fn follow(url: bool, target: &str, options: &str) -> Option<String> {
     allowed.then_some(shown)
 }
 
-fn thousands(n: u64) -> String {
+pub fn thousands(n: impl ToString) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
@@ -520,16 +521,17 @@ fn and(next: &str) -> &'static str {
     }
 }
 
-/// The first names and how many more.
-pub(crate) fn summary(names: &[String]) -> String {
+/// The first names and how many more. There may be thousands, and this is asked
+/// for with every frame.
+pub(crate) fn summary(count: usize, name: impl Fn(usize) -> String) -> String {
     // Lines break between names, not inside one.
-    let short = |name: &str| short(name).replace(' ', "\u{a0}");
-    match names {
-        [] => String::new(),
-        [one] => one.clone(),
-        [a, b] => format!("{} {} {}", short(a), and(b), short(b)),
-        [a, b, c] => format!("{}, {} {} {}", short(a), short(b), and(c), short(c)),
-        [a, b, rest @ ..] => format!("{}, {} y {} más", short(a), short(b), rest.len()),
+    let short = |at| short(&name(at)).replace(' ', "\u{a0}");
+    match count {
+        0 => String::new(),
+        1 => name(0),
+        2 => format!("{} {} {}", short(0), and(&name(1)), short(1)),
+        3 => format!("{}, {} {} {}", short(0), short(1), and(&name(2)), short(2)),
+        n => format!("{}, {} y {} más", short(0), short(1), thousands(n - 2)),
     }
 }
 
@@ -564,7 +566,8 @@ impl Stop {
         let count = if done == 0 {
             verb[2].into()
         } else {
-            format!("{} {done} de {total}", verb[usize::from(done != 1)])
+            let (done, total) = (thousands(done), thousands(total));
+            format!("{} {done} de {total}", verb[usize::from(done != "1")])
         };
         // What became of that item is told even after cancelling.
         let unsure = why == UNCONFIRMED;
@@ -680,13 +683,8 @@ impl Undo {
         } else {
             format!("Devolver a · {}", self.previous.trail())
         };
-        let name = if self.earlier.is_empty() {
-            self.current.label()
-        } else {
-            let all = self.earlier.iter().chain([self]);
-            summary(&all.map(|t| t.current.label()).collect::<Vec<_>>())
-        };
-        (name, to)
+        let one = |at| self.earlier.get(at).unwrap_or(self).current.label();
+        (summary(self.count(), one), to)
     }
 
     /// How many items it puts back.
@@ -742,6 +740,7 @@ impl Undo {
             if available(bin).is_ok() {
                 return Err(EMPTIED);
             }
+            let target = self.previous.shell_path(target).ok_or(STALE)?;
             if !permitted() {
                 return Err(CANCELLED);
             }
@@ -979,6 +978,7 @@ impl Item {
         }
         let _quiet = super::media::Quiet::begin().ok_or(STALE)?;
         let (_parent, path, _file) = self.locked(false)?;
+        let path = self.parent.shell_path(path).ok_or(STALE)?;
         #[cfg(windows)]
         let read = bin::link(&path);
         #[cfg(not(windows))]
@@ -1053,7 +1053,9 @@ impl Item {
 
     /// Never deletes for good. What the bin cannot hold stays where it is.
     fn recycle(self, folder: &FolderGuard, permitted: &dyn Fn() -> bool) -> CopyResult<Change> {
-        let _quiet = super::media::Quiet::begin().ok_or(STALE)?;
+        if !self.parent.has_bin() {
+            return Err(NO_BIN);
+        }
         let (parent, path, file) = self.locked(true)?;
         let id = parent.identity()?;
         if id != folder.identity()? {
@@ -1062,10 +1064,11 @@ impl Item {
         let stamp = Stamp::read(&file)?;
         // The shell needs to open it itself, to move it.
         drop(file);
+        let path = self.parent.shell_path(path).ok_or(STALE)?;
         if !permitted() {
             return Err(CANCELLED);
         }
-        let bin = recycle(&path, &stamp)?;
+        let (bin, stamp) = recycle(&path, &stamp)?;
         let name = self.label();
         let ticket = Undo {
             previous: self.parent.clone(),
@@ -1080,14 +1083,14 @@ impl Item {
         Ok(Change::done(name, Some(Box::new(ticket))))
     }
 
-    /// Whether that folder is this one or is inside it. Asked first: Windows
-    /// does not let go of what holds an open folder, and would only say that.
+    /// Whether that folder is this one or is inside it, whatever the way to each.
+    /// Asked first: Windows does not let go of what holds an open folder, and
+    /// would only say that.
     fn holds(&self, folder: &FolderGuard) -> bool {
+        let known = |path: &Path| os::identity(&os::pin_directory(path).ok()?).ok();
+        let own = || known(&self.parent.locked().ok()?.path.join(&self.entry.name));
         self.is_dir()
-            && self
-                .parent
-                .locked()
-                .is_ok_and(|parent| folder.path.starts_with(parent.path.join(&self.entry.name)))
+            && own().is_some_and(|own| folder.path.ancestors().any(|at| known(at) == Some(own)))
     }
 
     fn locked(&self, moving: bool) -> Result<(FolderGuard, PathBuf, fs::File), &'static str> {
@@ -1102,6 +1105,12 @@ impl Item {
             .filter(|n| valid_name(n))
             .ok_or(INVALID)?;
         let path = parent.path.join(name);
+        if moving && self.is_dir() {
+            let known = self.parent.shell_path(path.clone()).ok_or(STALE)?;
+            if awaited(&known) {
+                return Err(AWAITED);
+            }
+        }
         let file = os::source(&path, moving).map_err(error)?;
         let m = file.metadata().map_err(error)?;
         if !super::ordinary(&m)
@@ -1120,10 +1129,18 @@ const INVALID: &str = "Elige un nombre válido sin rutas ni caracteres reservado
 const STALE: &str = "El elemento cambió. Vuelve a abrir la carpeta.";
 const CONFLICT: &str = "Ya existe ese nombre. No se reemplazó nada.";
 const CANCELLED: &str = "Operación cancelada.";
-const READ_ONLY: &str = "Unidad de solo lectura. Elige una de las seis carpetas de inicio.";
-const VOLUME: &str = "Solo puedes mover dentro de la misma unidad.";
+const READ_ONLY: &str = "Desde el panel no se cambia nada en esa carpeta. Elige otra.";
+const AWAITED: &str = "Windows necesita esa carpeta donde está y con ese nombre.";
+const PROTECTED_DISK: &str = "La unidad está protegida contra escritura.";
+#[cfg(windows)]
+const GONE: &str = "La unidad ya no responde. Comprueba que sigue conectada.";
+pub const NO_BIN: &str = "Esta unidad no tiene Papelera, y el panel no borra para siempre.";
+const VOLUME: &str = "Está en otra unidad. Usa «Copiar a…».";
+const LARGE: &str = "Pasa de 4 GB, y en esa unidad no caben archivos tan grandes.";
 const TOO_DEEP: &str = "Se ha alcanzado la profundidad máxima.";
-const TOO_MANY: &str = "Más de 2048 elementos. Copia por partes.";
+/// How many go in a single copy: what it checks of each stays in memory.
+const TREE: usize = 100_000;
+const TOO_MANY: &str = "Más de 100.000 elementos. Copia por partes.";
 const OMITTED: &str = "Hay elementos ocultos, enlaces o nombres no admitidos.";
 const NESTED: &str = "No puedes copiar una carpeta dentro de sí misma.";
 const NESTED_MOVE: &str = "No puedes mover una carpeta dentro de sí misma.";
@@ -1145,6 +1162,10 @@ const UNCONFIRMED: &str = "No se pudo confirmar. Comprueba la carpeta y la Papel
 const UNFIT: &str = "No cabe en la Papelera o está desactivada. No se borró.";
 
 fn error(e: io::Error) -> &'static str {
+    #[cfg(windows)]
+    if e.raw_os_error().is_some_and(os::gone) {
+        return GONE;
+    }
     match e.kind() {
         io::ErrorKind::AlreadyExists => CONFLICT,
         io::ErrorKind::PermissionDenied => {
@@ -1152,6 +1173,8 @@ fn error(e: io::Error) -> &'static str {
         }
         io::ErrorKind::NotFound => STALE,
         io::ErrorKind::StorageFull => FULL,
+        io::ErrorKind::FileTooLarge => LARGE,
+        io::ErrorKind::ReadOnlyFilesystem => PROTECTED_DISK,
         io::ErrorKind::CrossesDevices => VOLUME,
         io::ErrorKind::Interrupted => CANCELLED,
         _ => "No se pudo completar. Comprueba si el elemento está en uso.",
@@ -1168,6 +1191,16 @@ impl FolderGuard {
     fn identity(&self) -> CopyResult<Identity> {
         os::identity(&os::pin_directory(&self.path).map_err(error)?)
     }
+}
+
+/// Whether a folder is one of those that Windows looks for, or holds it.
+fn awaited(path: &Path) -> bool {
+    let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    let own = OWN.into_iter().filter_map(known_folder);
+    #[cfg(test)]
+    let own = own.chain(tests::HOME.with_borrow(Clone::clone));
+    let path = lower(path);
+    own.map(|own| lower(&own)).any(|own| own.starts_with(&path))
 }
 
 /// A helpful error on dangling links. Exclusivity is always enforced by
@@ -1222,9 +1255,12 @@ impl Location {
         permitted: &dyn Fn() -> bool,
         progress: &CopyProgress,
     ) -> Result<Change, &'static str> {
+        let permitted = &super::seldom(permitted);
         if !permitted() {
             return Err(CANCELLED);
         }
+        // A card that is gone is an error here, never a question of Windows.
+        let _quiet = super::media::Quiet::begin().ok_or(STALE)?;
         if let Operation::Undo(ticket) = op {
             return ticket.perform_all(self, permitted, progress);
         }
@@ -1286,14 +1322,14 @@ impl Location {
             Operation::Copy(ref item)
             | Operation::Duplicate(ref item, _)
             | Operation::Extract(ref item, _) => {
-                let _quiet = super::media::Quiet::begin().ok_or(STALE)?;
                 let (parent, source, file) = item.locked(false)?;
                 if !matches!(op, Operation::Copy(_))
                     && (item.parent.read_only() || parent.identity()? != dest.identity()?)
                 {
                     return Err(STALE);
                 }
-                let still_here = || permitted() && item.parent.current();
+                let here = || permitted() && item.parent.current() && self.current();
+                let still_here = super::seldom(&here);
                 if !still_here() {
                     return Err(CANCELLED);
                 }
@@ -1302,7 +1338,7 @@ impl Location {
                         return Err(TOO_DEEP);
                     }
                     let same = item.folder_name(1).ok_or(INVALID)?;
-                    extract(&file, &source, &target, &same, &still_here, progress)?;
+                    extract(&file, &source, self, &target, &same, &still_here, progress)?;
                 } else if item.is_dir() {
                     copy_folder(&source, &file, &target, self.depth(), &still_here, progress)?;
                 } else {
@@ -1339,7 +1375,7 @@ impl Location {
                 }
                 let mut entry = item.entry.clone();
                 entry.name = name.as_str().into();
-                let ticket = Undo {
+                let mut ticket = Undo {
                     current: Item {
                         parent: self.clone(),
                         entry,
@@ -1356,6 +1392,8 @@ impl Location {
                     return Err(CANCELLED);
                 }
                 os::rename(&file, &source, &target).map_err(error)?;
+                // Some disks know a file by its place, and that has changed.
+                ticket.stamp = Stamp::read(&file).unwrap_or(ticket.stamp);
                 undo = Some(Box::new(ticket));
             }
         }
@@ -1384,9 +1422,10 @@ impl Location {
                 Some(Stop::new(verb, done, total, name, why, cancelled)),
             )
         };
+        let mut needed = 0;
         for step in steps {
             progress.tick();
-            if let Err(why) = self.check_step(step, permitted) {
+            if let Err(why) = self.check_step(step, &mut needed, permitted) {
                 let (undo, stop) = stopped(step, 0, why, Vec::new());
                 return Change {
                     name: String::new(),
@@ -1415,8 +1454,14 @@ impl Location {
         Change::done(name, Change::receipt(tickets))
     }
 
-    /// What would stop one item of a batch, without writing anything.
-    fn check_step(&self, step: &Operation, permitted: &dyn Fn() -> bool) -> CopyResult<()> {
+    /// What would stop one item of a batch, without writing anything. All of
+    /// them have to fit: `needed` is what those before it take.
+    fn check_step(
+        &self,
+        step: &Operation,
+        needed: &mut u128,
+        permitted: &dyn Fn() -> bool,
+    ) -> CopyResult<()> {
         if !permitted() {
             return Err(CANCELLED);
         }
@@ -1425,7 +1470,6 @@ impl Location {
         if self.read_only() {
             return Err(READ_ONLY);
         }
-        let _quiet = super::media::Quiet::begin().ok_or(STALE)?;
         let dest = self.locked()?;
         if item.holds(&dest) {
             return Err(if copying { NESTED } else { NESTED_MOVE });
@@ -1438,21 +1482,19 @@ impl Location {
         if !copying && parent.identity()?.0 != dest.identity()?.0 {
             return Err(VOLUME);
         }
-        if item.is_dir() {
-            if self.depth() >= super::DEPTH {
-                return Err(TOO_DEEP);
-            }
-            if copying {
-                let mut remaining = super::LIMIT;
-                Tree::inspect(
-                    &source,
-                    &file,
-                    dest.identity()?,
-                    self.depth(),
-                    &mut remaining,
-                    permitted,
-                )?;
-            }
+        if item.is_dir() && self.depth() >= super::DEPTH {
+            return Err(TOO_DEEP);
+        }
+        if copying {
+            let room = Room::of(&dest.path)?;
+            *needed += if item.is_dir() {
+                let (id, mut left) = (dest.identity()?, TREE);
+                let tree = Tree::inspect(&source, &file, id, self.depth(), &mut left, permitted)?;
+                tree.size(room)?.1
+            } else {
+                room.takes(item.entry.bytes)?
+            };
+            room.holds(*needed)?;
         }
         Ok(())
     }
@@ -1519,9 +1561,7 @@ impl Tree {
                 if *remaining == 0 {
                     return Err(TOO_MANY);
                 }
-                // Permission also scans running processes. Limit that cost
-                // for read-only inspection, but check before every write.
-                if (*remaining).is_multiple_of(32) && !permitted() {
+                if !permitted() {
                     return Err(CANCELLED);
                 }
                 *remaining -= 1;
@@ -1548,11 +1588,16 @@ impl Tree {
         Ok(Self { stamp, children })
     }
 
-    fn bytes(&self) -> u128 {
-        self.stamp.file.map_or_else(
-            || self.children.values().map(Tree::bytes).sum(),
-            |(size, _)| u128::from(size),
-        )
+    /// The bytes of all its files, and what it takes up on that disk.
+    fn size(&self, room: Room) -> CopyResult<(u128, u128)> {
+        if let Some((bytes, _)) = self.stamp.file {
+            return Ok((bytes.into(), room.takes(bytes)?));
+        }
+        let own = (0, room.cluster.into());
+        self.children.values().try_fold(own, |(all, taken), child| {
+            let (bytes, takes) = child.size(room)?;
+            Ok((all + bytes, taken + takes))
+        })
     }
 
     fn copy_into(
@@ -1602,6 +1647,41 @@ impl Tree {
     }
 }
 
+/// What a disk has left. Nothing is started if it is known to end badly.
+#[derive(Clone, Copy)]
+struct Room {
+    /// Bytes for this user.
+    free: u64,
+    /// The most that a single file can have.
+    largest: u64,
+    /// It is given out in whole pieces of this size, never zero.
+    cluster: u64,
+}
+
+impl Room {
+    fn of(folder: &Path) -> CopyResult<Self> {
+        let room = os::room(folder);
+        #[cfg(test)]
+        let room = tests::ROOM.get().map_or(room, Ok);
+        room.map_err(error)
+    }
+
+    /// What a file of that size takes up.
+    fn takes(self, bytes: u64) -> CopyResult<u128> {
+        if bytes > self.largest {
+            return Err(LARGE);
+        }
+        Ok(u128::from(bytes).next_multiple_of(self.cluster.into()))
+    }
+
+    fn holds(self, taken: u128) -> CopyResult<()> {
+        if taken > self.free.into() {
+            return Err(FULL);
+        }
+        Ok(())
+    }
+}
+
 /// A name of its own for what is still being written.
 fn incomplete(dest: &Path, what: &str) -> CopyResult<PathBuf> {
     let nonce = SystemTime::now()
@@ -1620,7 +1700,10 @@ fn copy_file(
     permitted: &dyn Fn() -> bool,
     progress: &CopyProgress,
 ) -> CopyResult<()> {
-    let stage = incomplete(target.parent().ok_or(INVALID)?, "Copia")?;
+    let folder = target.parent().ok_or(INVALID)?;
+    let room = Room::of(folder)?;
+    room.holds(room.takes(bytes)?)?;
+    let stage = incomplete(folder, "Copia")?;
     Counter::new(u128::from(bytes), progress).file(bytes, file, source, &stage, permitted)?;
     os::source(&stage, true)
         .and_then(|output| os::rename(&output, &stage, target))
@@ -1637,12 +1720,16 @@ fn copy_folder(
 ) -> CopyResult<()> {
     let dest = target.parent().ok_or(INVALID)?;
     let directory = os::pin_directory(dest).map_err(error)?;
-    let destination = Stamp::read(&directory)?.id;
+    // The first level of a disk is hidden, and yet a good place.
+    let destination = os::identity(&directory)?;
     let inspect = |path: &Path, file: &fs::File| {
-        let mut remaining = super::LIMIT;
+        let mut remaining = TREE;
         Tree::inspect(path, file, destination, depth, &mut remaining, permitted)
     };
     let plan = inspect(source, root)?;
+    let room = Room::of(dest)?;
+    let (bytes, taken) = plan.size(room)?;
+    room.holds(taken)?;
     if !permitted() {
         return Err(CANCELLED);
     }
@@ -1654,7 +1741,7 @@ fn copy_folder(
     fs::create_dir(&stage).map_err(error)?;
     let output = os::source(&stage, true).map_err(|_| INCOMPLETE)?;
     let copy = || {
-        let mut count = Counter::new(plan.bytes(), progress);
+        let mut count = Counter::new(bytes, progress);
         let copied = plan.copy_into(source, &stage, &output, permitted, &mut count)?;
         progress.publish(CopyStage::Checking);
         // Detect a new, removed or replaced entry on either side before
@@ -1689,6 +1776,7 @@ fn publish(
 fn extract(
     file: &fs::File,
     source: &Path,
+    place: &Location,
     target: &Path,
     same: &str,
     permitted: &dyn Fn() -> bool,
@@ -1696,6 +1784,10 @@ fn extract(
 ) -> CopyResult<()> {
     let zone = os::zone(source).map_err(error)?;
     let archive = zip::Archive::open(file)?;
+    let parent = target.parent().ok_or(INVALID)?;
+    let room = Room::of(parent)?;
+    // Windows is not left without any for itself.
+    let mut taken: u128 = if place.stays() { 256 << 20 } else { 0 };
     // Nothing is written before all of its index has been understood.
     let (mut bytes, mut items, mut all_in) = (0_u128, 0, true);
     let mut before = Vec::new();
@@ -1710,29 +1802,26 @@ fn extract(
         bytes += u128::from(member.size);
         // With the folders down to it, except those that the one before has.
         let known = member.path.iter().zip(&before).take_while(|(a, b)| a == b);
-        items += (member.path.len() - known.count()) as u128;
+        let new = member.path.len() - known.count();
+        let folders = new.saturating_sub(usize::from(!member.folder));
+        taken += room.takes(member.size)? + folders as u128 * u128::from(room.cluster);
+        items += new;
         before = member.path;
     }
     if items == 0 {
         return Err(EMPTY);
     }
-    let parent = target.parent().ok_or(INVALID)?;
-    // Each one takes up whole clusters, and Windows needs some for itself.
-    let needed = bytes + items * 4096 + (256 << 20);
-    if needed > u128::from(os::free(parent).map_err(error)?) {
-        return Err(FULL);
-    }
+    room.holds(taken)?;
     let stage = incomplete(parent, "Extracción")?;
     fs::create_dir(&stage).map_err(error)?;
     let output = os::source(&stage, true).map_err(|_| UNFINISHED)?;
     let stamp = Stamp::read(&output).map_err(|_| UNFINISHED)?;
     let mut count = Counter::new(bytes, progress);
-    let allowed = super::seldom(permitted);
     let mut write = || {
         let mut last = None;
         for member in archive.members() {
             let member = member?;
-            if !allowed() {
+            if !permitted() {
                 return Err(CANCELLED);
             }
             let mut down = member.path.get(usize::from(all_in)..).unwrap_or_default();
@@ -1753,7 +1842,7 @@ fn extract(
                     os::mark(&path, zone).map_err(error)?;
                 }
                 archive.read(&member, &mut |piece| {
-                    if !allowed() {
+                    if !permitted() {
                         return Err(CANCELLED);
                     }
                     io::Write::write_all(&mut file, piece).map_err(error)?;
@@ -1790,8 +1879,12 @@ fn extract(
     if fs::remove_dir(&stage).is_ok() {
         return Err(why);
     }
+    let gone = || {
+        let stage = place.shell_path(stage.clone());
+        stage.is_some_and(|stage| recycle(&stage, &stamp).is_ok())
+    };
     // It may have been cancelled, but not because of a flight.
-    insist(&os::clear, &|| recycle(&stage, &stamp).is_ok()).ok_or(UNFINISHED)?;
+    insist(&|| place.has_bin() && os::clear(), &gone).ok_or(UNFINISHED)?;
     Err(match why {
         BROKEN => BROKEN_OFF,
         CANCELLED => CANCELLED_OFF,
@@ -2072,15 +2165,60 @@ mod os {
         crate::desktop::allowed()
     }
 
-    /// For this user, on the disk of that folder.
-    pub fn free(folder: &Path) -> io::Result<u64> {
-        let folder = wide(folder);
-        let mut free = 0;
-        // SAFETY: the path is NUL-terminated and the output outlives the call.
-        match unsafe { GetDiskFreeSpaceExW(folder.as_ptr(), &mut free, null_mut(), null_mut()) } {
-            0 => Err(io::Error::last_os_error()),
-            _ => Ok(free),
+    /// Asked of the disk: the way to a folder may be too long for these calls.
+    pub fn room(folder: &Path) -> io::Result<Room> {
+        let disk = wide(folder.ancestors().last().unwrap_or(folder));
+        let (mut free, mut system) = (0, [0u16; 16]);
+        let (mut sectors, mut bytes) = (0, 0);
+        // SAFETY: the path is NUL-terminated and ends in a backslash. It and what
+        // is written, with its length, outlive the calls.
+        let known = unsafe {
+            GetDiskFreeSpaceExW(disk.as_ptr(), &mut free, null_mut(), null_mut()) != 0
+                && GetDiskFreeSpaceW(
+                    disk.as_ptr(),
+                    &mut sectors,
+                    &mut bytes,
+                    null_mut(),
+                    null_mut(),
+                ) != 0
+                && GetVolumeInformationW(
+                    disk.as_ptr(),
+                    null_mut(),
+                    0,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    system.as_mut_ptr(),
+                    system.len() as u32,
+                ) != 0
+        };
+        if !known {
+            return Err(io::Error::last_os_error());
         }
+        // Also FAT32, but not exFAT.
+        let fat = system.starts_with(&b"FAT".map(u16::from));
+        Ok(Room {
+            free,
+            largest: if fat { u32::MAX.into() } else { u64::MAX },
+            cluster: (u64::from(sectors) * u64::from(bytes)).max(1),
+        })
+    }
+
+    /// What Windows says of a disk that has just been taken out.
+    pub fn gone(code: i32) -> bool {
+        use windows_sys::Win32::Foundation::*;
+        matches!(
+            code as u32,
+            ERROR_NOT_READY
+                | ERROR_DEV_NOT_EXIST
+                | ERROR_NO_SUCH_DEVICE
+                | ERROR_FILE_INVALID
+                | ERROR_MEDIA_CHANGED
+                | ERROR_NO_MEDIA_IN_DRIVE
+                | ERROR_IO_DEVICE
+                | ERROR_DEVICE_NOT_CONNECTED
+                | ERROR_DEVICE_REMOVED
+        )
     }
 }
 
@@ -2222,7 +2360,7 @@ mod bin {
 
     /// `RecycleItem` never deletes. `IFileOperation` would do it with whatever
     /// does not fit in the bin, and no option of it turns that into an error.
-    pub fn recycle(path: &Path, expected: &Stamp) -> CopyResult<PathBuf> {
+    pub fn recycle(path: &Path, expected: &Stamp) -> CopyResult<(PathBuf, Stamp)> {
         // SAFETY: fixed identifiers and live interfaces.
         let (object, sent) = transfer(path, expected, |source, item| unsafe {
             let bin: IShellItem =
@@ -2231,7 +2369,10 @@ mod bin {
         })?;
         // Report where the object is, not what the call says it did.
         match place(&object) {
-            Some(now) if inside(&now) => Ok(now),
+            // Some disks know a file by its place, and that has changed.
+            Some(now) if inside(&now) => {
+                Ok((now, Stamp::read(&object).unwrap_or(expected.clone())))
+            }
             _ => Err(sent.err().map_or(UNCONFIRMED, |e| reason(e.code()))),
         }
     }
@@ -2241,7 +2382,7 @@ mod bin {
         let folder = os::wide(target.parent().ok_or(INVALID)?);
         let name = os::wide(Path::new(target.file_name().ok_or(INVALID)?));
         // SAFETY: both strings are NUL-terminated and outlive the call.
-        let (_object, sent) = transfer(path, expected, |source, item| unsafe {
+        let (object, sent) = transfer(path, expected, |source, item| unsafe {
             let folder: IShellItem = SHCreateItemFromParsingName(PCWSTR(folder.as_ptr()), None)?;
             source.MoveItem(
                 item,
@@ -2250,8 +2391,12 @@ mod bin {
                 TSF_FAIL_EXIST.0 as u32,
             )
         })?;
-        match os::source(target, false).map(|file| Stamp::read(&file)) {
-            Ok(Ok(now)) if now == *expected => (),
+        let there = os::source(target, false).map_err(error);
+        match (
+            there.and_then(|file| Stamp::read(&file)),
+            Stamp::read(&object),
+        ) {
+            (Ok(there), Ok(now)) if there == now && now.file == expected.file => (),
             _ => return Err(sent.err().map_or(UNCONFIRMED, |e| reason(e.code()))),
         }
         // The shell leaves behind what it wrote down about the item, in a file
@@ -2318,7 +2463,7 @@ mod pretend {
     #[cfg(test)]
     thread_local!(pub static BIN: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) });
 
-    pub fn recycle(path: &Path, expected: &Stamp) -> CopyResult<PathBuf> {
+    pub fn recycle(path: &Path, expected: &Stamp) -> CopyResult<(PathBuf, Stamp)> {
         #[cfg(windows)]
         if tests::REAL_BIN.get() {
             return bin::recycle(path, expected);
@@ -2328,10 +2473,10 @@ mod pretend {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let bin =
             std::env::temp_dir().join(format!("legion-panel-bin-{}-{id}", std::process::id()));
-        relocate(path, expected, &bin)?;
+        let stamp = relocate(path, expected, &bin)?;
         #[cfg(test)]
         BIN.with_borrow_mut(|all| all.push(bin.clone()));
-        Ok(bin)
+        Ok((bin, stamp))
     }
 
     pub fn restore(path: &Path, expected: &Stamp, target: &Path) -> CopyResult<()> {
@@ -2339,15 +2484,16 @@ mod pretend {
         if tests::REAL_BIN.get() {
             return bin::restore(path, expected, target);
         }
-        relocate(path, expected, target)
+        relocate(path, expected, target).map(drop)
     }
 
-    fn relocate(path: &Path, expected: &Stamp, target: &Path) -> CopyResult<()> {
+    fn relocate(path: &Path, expected: &Stamp, target: &Path) -> CopyResult<Stamp> {
         let file = os::source(path, true).map_err(error)?;
         if Stamp::read(&file)? != *expected {
             return Err(STALE);
         }
-        os::rename(&file, path, target).map_err(error)
+        os::rename(&file, path, target).map_err(error)?;
+        Stamp::read(&file)
     }
 }
 
@@ -2374,8 +2520,12 @@ mod os {
         true
     }
 
-    pub fn free(_: &Path) -> io::Result<u64> {
-        Ok(u64::MAX)
+    pub fn room(_: &Path) -> io::Result<Room> {
+        Ok(Room {
+            free: u64::MAX,
+            largest: u64::MAX,
+            cluster: 1,
+        })
     }
 
     pub fn identity(file: &fs::File) -> CopyResult<Identity> {
@@ -2498,13 +2648,24 @@ mod os {
 
 #[cfg(test)]
 mod tests {
-    use super::{zip::made::member, *};
+    use super::{
+        super::{Volume, drives, media::PLUGGED},
+        zip::made::member,
+        *,
+    };
     use std::{
-        cell::Cell,
+        cell::{Cell, RefCell},
         sync::atomic::{AtomicUsize, Ordering},
     };
 
     const STAGE: &str = "Extracción incompleta - ";
+
+    thread_local! {
+        /// What `os::room` would say, for what depends on it.
+        pub(super) static ROOM: Cell<Option<Room>> = const { Cell::new(None) };
+        /// One more folder that Windows looks for.
+        pub(super) static HOME: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    }
 
     struct Fixture(PathBuf);
 
@@ -2530,9 +2691,53 @@ mod tests {
             refresh(&mut b);
             b
         }
+        /// The same folder as the first level of a drive, that is plugged in.
+        fn drive(&self, letter: u8, removable: bool) -> Browser {
+            let volume = Volume {
+                removable,
+                system: false,
+                guid_path: by_volume(&self.0),
+                ..Volume::sample(letter)
+            };
+            PLUGGED.set(Some((volume.clone(), self.0.clone())));
+            let mut b = Browser::default();
+            b.drives();
+            let list = drives(
+                1 << (letter - b'A'),
+                &|| true,
+                |_| Some(volume.clone()),
+                |_| None,
+            );
+            b.finish(list, None);
+            assert!(b.enter(0));
+            refresh(&mut b);
+            b
+        }
+    }
+    /// Another way to it: on Windows, the one that real drives have.
+    fn by_volume(path: &Path) -> PathBuf {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
+            let root = path.ancestors().last().unwrap();
+            let (root_name, mut guid) = (os::wide(root), [0u16; 64]);
+            // SAFETY: the root is NUL-terminated and the length is that of the output.
+            let known = unsafe {
+                GetVolumeNameForVolumeMountPointW(root_name.as_ptr(), guid.as_mut_ptr(), 64)
+            };
+            assert_ne!(known, 0);
+            let end = guid.iter().position(|&c| c == 0).unwrap();
+            let volume = PathBuf::from(String::from_utf16(&guid[..end]).unwrap());
+            volume.join(path.strip_prefix(root).unwrap())
+        }
+        #[cfg(not(windows))]
+        path.join("..").join(path.file_name().unwrap())
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
+            PLUGGED.set(None);
+            ROOM.set(None);
+            HOME.set(None);
             fs::remove_dir_all(&self.0).unwrap();
             for left in pretend::BIN.take() {
                 let _ = fs::remove_dir_all(&left).or_else(|_| fs::remove_file(&left));
@@ -3209,7 +3414,7 @@ mod tests {
     }
 
     #[test]
-    fn drive_views_cannot_be_write_targets_or_sources_of_moves() {
+    fn beside_the_folders_of_windows_nothing_is_written_nor_moved() {
         let mut b = Browser::default();
         let mut document = b.list.entries.remove(0);
         document.name = "photo.jpg".into();
@@ -3218,7 +3423,7 @@ mod tests {
         let create = || Operation::CreateFolder("New".into());
         assert_eq!(b.location.apply(create(), &|| true), Err(READ_ONLY));
         b.finish(Some(super::super::Listing::sample_drives()), None);
-        b.enter(1);
+        b.enter(0);
         b.finish(
             Some(super::super::Listing {
                 entries: vec![document],
@@ -3254,11 +3459,269 @@ mod tests {
     }
 
     #[test]
-    fn several_names_are_told_in_good_spanish() {
-        let told = |names: &[&str]| {
-            let names: Vec<_> = names.iter().map(ToString::to_string).collect();
-            summary(&names)
+    fn a_drive_is_changed_like_any_other_folder() {
+        let dir = Fixture::new();
+        for name in ["A", "B"] {
+            fs::create_dir(dir.0.join(name)).unwrap();
+        }
+        fs::write(dir.0.join("A/notes.txt"), b"keep").unwrap();
+        let mut b = dir.drive(b'E', true);
+        assert_eq!(b.trail(), "Unidades / Extraíble (E:)");
+        let act = |b: &mut Browser, op| {
+            let change = b.location.change(op, &|| true).unwrap();
+            assert!(change.stop.is_none());
+            refresh(b);
+            change
         };
+        act(&mut b, Operation::CreateFolder("C".into()));
+        act(&mut b, Operation::CreateText("list.txt".into()));
+        assert_eq!(names(&dir.0), ["A", "B", "C", "list.txt"]);
+        let list = b.item(3).unwrap();
+        let renamed = act(&mut b, Operation::Rename(list, "cards.txt".into()));
+        act(&mut b, Operation::Undo(renamed.undo.unwrap()));
+        assert_eq!(names(&dir.0), ["A", "B", "C", "list.txt"]);
+        for at in [0, 4] {
+            let op = b.duplicate(b.item(at).unwrap()).unwrap();
+            act(&mut b, op);
+        }
+        assert_eq!(
+            names(&dir.0),
+            ["A", "A - copia", "B", "C", "list - copia.txt", "list.txt"]
+        );
+        // Within it, and there and back from a folder that is not on a drive.
+        let folder = b.item(0).unwrap();
+        let mut inside = dir.drive(b'E', true);
+        assert!(inside.enter(2));
+        refresh(&mut inside);
+        let moved = act(&mut inside, Operation::Move(folder.clone()));
+        assert_eq!(names(&dir.0.join("B/A")), ["notes.txt"]);
+        act(&mut inside, Operation::Undo(moved.undo.unwrap()));
+        assert_eq!(names(&dir.0.join("A")), ["notes.txt"]);
+        let (pc, card) = (Fixture::new(), inside.location);
+
+        fs::write(pc.0.join("photo.jpg"), b"pixels").unwrap();
+        let home = pc.browser();
+        card.apply(Operation::Copy(home.item(0).unwrap()), &|| true)
+            .unwrap();
+        assert_eq!(fs::read(dir.0.join("B/photo.jpg")).unwrap(), b"pixels");
+        home.location
+            .apply(Operation::Copy(folder), &|| true)
+            .unwrap();
+        assert_eq!(fs::read(pc.0.join("A/notes.txt")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn a_card_that_leaves_or_is_another_one_stops_everything() {
+        let dir = Fixture::new();
+        fs::create_dir(dir.0.join("A")).unwrap();
+        for n in 0..3 {
+            fs::write(dir.0.join(format!("A/{n}")), b"data").unwrap();
+        }
+        let (pc, b) = (Fixture::new(), dir.drive(b'E', true));
+        fs::write(pc.0.join("photo.jpg"), b"pixels").unwrap();
+        let here = PLUGGED.with_borrow(Clone::clone);
+        let (item, photo) = (b.item(0).unwrap(), pc.browser().item(0).unwrap());
+        let home = pc.browser().location;
+        let mut another = here.clone().unwrap();
+        another.0.serial += 1;
+        for now in [None, Some(another)] {
+            PLUGGED.set(now.clone());
+            for op in [
+                Operation::CreateFolder("New".into()),
+                Operation::Rename(item.clone(), "New".into()),
+                Operation::Copy(photo.clone()),
+            ] {
+                assert_eq!(b.location.apply(op, &|| true), Err(STALE));
+            }
+            assert_eq!(
+                home.apply(Operation::Copy(item.clone()), &|| true),
+                Err(STALE)
+            );
+            // Just before something is copied to it or from it, and halfway.
+            for (to, item, halfway, why) in [
+                (&b.location, &photo, false, STALE),
+                (&b.location, &photo, true, CANCELLED),
+                (&home, &item, false, STALE),
+                (&home, &item, true, INCOMPLETE),
+            ] {
+                PLUGGED.set(here.clone());
+                let progress = CopyProgress::default();
+                let leaves = || {
+                    if !halfway || progress.current() != CopyStage::Preparing {
+                        PLUGGED.set(now.clone());
+                    }
+                    true
+                };
+                let copy = Operation::Copy(item.clone());
+                let done = to.change_with_progress(copy, &leaves, &progress);
+                assert_eq!(done.unwrap_err(), why);
+            }
+        }
+        assert_eq!(names(&dir.0), ["A"]);
+        let mut left = names(&pc.0);
+        left.retain(|name| !name.starts_with("Copia incompleta"));
+        assert_eq!(left, ["photo.jpg"]);
+    }
+
+    #[test]
+    fn a_folder_is_not_put_inside_itself_whatever_the_way_to_it() {
+        let dir = Fixture::new();
+        fs::create_dir_all(dir.0.join("A/B")).unwrap();
+        fs::create_dir(dir.0.join("C")).unwrap();
+        let (mut b, mut disk) = (dir.browser(), dir.drive(b'E', false));
+        let ways = [&b, &disk].map(|b| [0, 1].map(|at| b.item(at).unwrap()));
+        for to in [&mut b, &mut disk] {
+            // In it, and in the one that it has.
+            for _ in 0..2 {
+                assert!(to.enter(0));
+                refresh(to);
+                for [folder, other] in &ways {
+                    let into = |op| to.location.change(op, &|| true);
+                    let why = into(Operation::Move(folder.clone())).unwrap_err();
+                    assert_eq!(why, NESTED_MOVE);
+                    let both = [other, folder].map(|item| Operation::Copy(item.clone()));
+                    let stop = into(Operation::batch(both.into()).unwrap()).unwrap().stop;
+                    let told = format!("No se copió nada. «A»: {NESTED}");
+                    assert_eq!(stop.unwrap().notice, told);
+                }
+            }
+        }
+        assert!(names(&dir.0.join("A/B")).is_empty());
+        let [_, [_, other]] = ways;
+        b.location.apply(Operation::Move(other), &|| true).unwrap();
+        assert_eq!(names(&dir.0.join("A/B")), ["C"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_disk_says_what_it_has_left_by_either_of_its_names() {
+        let dir = Fixture::new();
+        let ways = [dir.0.clone(), by_volume(&dir.0)];
+        let [letter, volume] = ways.map(|way| os::room(&way.join("Not there")).unwrap());
+        assert!(letter.free > 0 && letter.largest == u64::MAX);
+        assert!(letter.cluster.is_power_of_two() && letter.cluster >= 512);
+        assert_eq!(letter.cluster, volume.cluster);
+        for (code, told) in [(21, GONE), (433, GONE), (1167, GONE), (112, FULL)] {
+            assert_eq!(error(io::Error::from_raw_os_error(code)), told, "{code}");
+        }
+    }
+
+    #[test]
+    fn only_a_disk_that_stays_has_a_bin() {
+        let dir = Fixture::new();
+        fs::create_dir(dir.0.join("A")).unwrap();
+        fs::write(dir.0.join("A/notes.txt"), b"keep").unwrap();
+        fs::write(dir.0.join("list.txt"), b"one").unwrap();
+        let card = dir.drive(b'E', true);
+        let binned = |b: &Browser| Operation::Trash(b.item(0).unwrap());
+        assert_eq!(card.location.apply(binned(&card), &|| true), Err(NO_BIN));
+        let both = [0, 1].map(|at| Operation::Trash(card.item(at).unwrap()));
+        let both = Operation::batch(both.into()).unwrap();
+        let stop = card.location.change(both, &|| true).unwrap().stop.unwrap();
+        assert_eq!(
+            stop.notice,
+            format!("No se envió nada a la Papelera. «A»: {NO_BIN}")
+        );
+        assert_eq!(names(&dir.0), ["A", "list.txt"]);
+        let disk = dir.drive(b'E', false);
+        let change = disk.location.change(binned(&disk), &|| true).unwrap();
+        assert_eq!(names(&dir.0), ["list.txt"]);
+        let undo = Operation::Undo(change.undo.unwrap());
+        disk.location.apply(undo, &|| true).unwrap();
+        assert_eq!(names(&dir.0.join("A")), ["notes.txt"]);
+    }
+
+    #[test]
+    fn what_windows_looks_for_stays_where_it_is() {
+        let dir = Fixture::new();
+        for name in ["OneDrive/Desk", "OneDrive/Desktop", "Other"] {
+            fs::create_dir_all(dir.0.join(name)).unwrap();
+        }
+        // Not always written as it is on the disk.
+        HOME.set(Some(dir.0.join("ONEDRIVE/desktop")));
+        let ways: [fn(&Fixture) -> Browser; 2] = [Fixture::browser, |dir| dir.drive(b'E', false)];
+        for open in ways {
+            let (mut b, mut other) = (open(&dir), open(&dir));
+            assert!(other.enter(1));
+            refresh(&mut other);
+            let refused = |b: &Browser, at| {
+                let item = b.item(at).unwrap();
+                let renamed = Operation::Rename(item.clone(), "New".into());
+                let binned = Operation::Trash(item.clone());
+                for (to, op) in [(b, renamed), (b, binned), (&other, Operation::Move(item))] {
+                    assert_eq!(to.location.apply(op, &|| true), Err(AWAITED));
+                }
+            };
+            // The one that holds it, and itself.
+            refused(&b, 0);
+            assert!(b.enter(0));
+            refresh(&mut b);
+            refused(&b, 1);
+            let desk = Operation::Rename(b.item(0).unwrap(), "New".into());
+            let undo = b.location.change(desk, &|| true).unwrap().undo.unwrap();
+            b.location.apply(Operation::Undo(undo), &|| true).unwrap();
+        }
+        assert_eq!(names(&dir.0), ["OneDrive", "Other"]);
+        assert_eq!(names(&dir.0.join("OneDrive")), ["Desk", "Desktop"]);
+    }
+
+    /// Only by asking: nothing is changed in the real ones.
+    #[cfg(windows)]
+    #[test]
+    fn the_folders_of_whoever_runs_this_are_awaited() {
+        let own: Vec<_> = OWN.into_iter().filter_map(known_folder).collect();
+        assert!(own.len() >= OWN.len() - 1, "{own:?}");
+        for path in own {
+            assert!(awaited(&path) && awaited(path.parent().unwrap()));
+            assert!(!awaited(&path.join("Inside")));
+        }
+    }
+
+    #[test]
+    fn what_does_not_fit_is_known_before_writing_anything() {
+        let (dir, folder, dest) = folder_pair();
+        fs::write(dir.0.join("A/large"), [0; 60]).unwrap();
+        fs::write(dir.0.join("A/small"), [0; 33]).unwrap();
+        fs::write(dir.0.join("file"), [0; 51]).unwrap();
+        let file = dir.browser().item(2).unwrap();
+        let copy = |item: &Item| Operation::Copy(item.clone());
+        // In pieces of 10, the first takes 110 with its own and the other 60.
+        let left = |(free, largest)| {
+            let cluster = 10;
+            ROOM.set(Some(Room {
+                free,
+                largest,
+                cluster,
+            }));
+        };
+        for (room, op, why) in [
+            ((109, 100), copy(&folder), FULL),
+            ((1000, 59), copy(&folder), LARGE),
+            ((59, 100), copy(&file), FULL),
+            ((1000, 50), copy(&file), LARGE),
+        ] {
+            left(room);
+            assert_eq!(dest.apply(op, &|| true), Err(why), "{room:?}");
+        }
+        // Each of them would fit alone.
+        let both = Operation::batch(vec![copy(&folder), copy(&file)]).unwrap();
+        for (room, told) in [
+            ((169, 100), format!("No se copió nada. «file»: {FULL}")),
+            ((1000, 59), format!("No se copió nada. «A»: {LARGE}")),
+        ] {
+            left(room);
+            let stop = dest.change(both.clone(), &|| true).unwrap().stop.unwrap();
+            assert_eq!(stop.notice, told);
+        }
+        assert!(names(&dir.0.join("B")).is_empty());
+        left((170, 60));
+        assert!(dest.change(both, &|| true).unwrap().stop.is_none());
+        assert_eq!(names(&dir.0.join("B")), ["A", "file"]);
+    }
+
+    #[test]
+    fn several_names_are_told_in_good_spanish() {
+        let told = |names: &[&str]| summary(names.len(), |at| names[at].into());
         assert_eq!(told(&["Mapa", "Notas"]), "Mapa y Notas");
         for next in ["Isla", "índice", "hilos", "IA"] {
             assert_eq!(told(&["Mapa", next]), format!("Mapa e {next}"));
@@ -3266,6 +3729,7 @@ mod tests {
         assert_eq!(told(&["Mapa", "hierro"]), "Mapa y hierro");
         assert_eq!(told(&["a", "b", "Isla"]), "a, b e Isla");
         assert_eq!(told(&["a", "b", "Isla", "c"]), "a, b y 2 más");
+        assert_eq!(told(&["a"; 20_000]), "a, a y 19.998 más");
     }
 
     #[test]
@@ -3798,17 +4262,35 @@ mod tests {
     }
 
     #[test]
-    fn the_folders_that_a_zip_brings_need_room_too() {
+    fn all_that_a_zip_brings_has_to_fit_with_its_folders() {
         let deep = "a/".repeat(100);
-        // Two files, and the folders once: not even one more byte fits.
-        let limit = u64::MAX - (256 << 20) - 102 * 4096 - 1;
-        for (size, why) in [(limit, BROKEN_OFF), (limit + 1, FULL)] {
-            let mut huge = member(format!("{deep}huge"), "");
-            huge.size = size;
-            let members = [member(format!("{deep}b"), "x"), huge];
-            let (dir, folder, op) = zipped(&zip::made::zip(&members, true));
-            assert_eq!(folder.apply(op, &|| true), Err(why));
-            assert_eq!(names(&dir.0), ["Viaje.zip"]);
+        // The folders once, one of them empty, and what each file takes up.
+        let members = [
+            member(format!("{deep}one"), "x"),
+            member(format!("{deep}none"), ""),
+            member(format!("{deep}more"), "x".repeat(4097)),
+            member(format!("{deep}empty/"), ""),
+        ];
+        let bytes = zip::made::zip(&members, false);
+        let (dir, _, _) = zipped(&bytes);
+        let taken = (100 + 1 + 1 + 2) * 4096;
+        // Windows needs some for itself, but only in its own disk.
+        for (b, own) in [(dir.browser(), 256 << 20), (dir.drive(b'E', false), 0)] {
+            for (free, largest, why) in [
+                (taken + own - 1, 4097, Some(FULL)),
+                (taken + own, 4096, Some(LARGE)),
+                (taken + own, 4097, None),
+            ] {
+                ROOM.set(Some(Room {
+                    free,
+                    largest,
+                    cluster: 4096,
+                }));
+                let op = b.extract(b.item(0).unwrap()).unwrap();
+                assert_eq!(b.location.apply(op, &|| true).err(), why);
+                assert_eq!(names(&dir.0).len(), 1 + usize::from(why.is_none()));
+            }
+            fs::remove_dir_all(dir.0.join("Viaje")).unwrap();
         }
     }
 
@@ -3817,8 +4299,8 @@ mod tests {
         let mut bad = member("Fotos/b", "damaged");
         bad.crc ^= 1;
         let damaged = [member("Fotos/a", "good"), bad, member("c", "never")];
-        // Both take longer than there is between two questions. The second is
-        // full of zeros, 258 at a time.
+        // It is asked before each one and within each one: the second is full of
+        // zeros, 258 at a time.
         let many: Vec<_> = (0..5000).map(|n| member(format!("{n}"), "")).collect();
         let round = [5, 163, 96, 20, 140, 130, 81, 48, 10, 70, 193, 40, 24];
         let mut long = member("0", [&[99, 24][..], &round.repeat(130_000)].concat());
@@ -3868,6 +4350,28 @@ mod tests {
             names(&pretend::BIN.with_borrow(|all| all[0].clone())),
             ["a"]
         );
+    }
+
+    #[test]
+    fn what_comes_out_halfway_goes_to_the_bin_of_its_drive_or_stays() {
+        let mut bad = member("Fotos/b", "damaged");
+        bad.crc ^= 1;
+        let damaged = zip::made::zip(&[member("Fotos/a", "good"), bad], false);
+        for (removable, why) in [(true, UNFINISHED), (false, BROKEN_OFF)] {
+            let (dir, _, _) = zipped(&damaged);
+            let b = dir.drive(b'E', removable);
+            let op = b.extract(b.item(0).unwrap()).unwrap();
+            let start = Instant::now();
+            assert_eq!(b.location.apply(op, &|| true), Err(why));
+            // It is not asked again and again for what is not there.
+            assert!(start.elapsed() < Duration::from_secs(1));
+            let left = names(&dir.0);
+            assert_eq!(left.len(), 1 + usize::from(removable), "{left:?}");
+            if removable {
+                assert!(left[0].starts_with(STAGE));
+                assert_eq!(names(&dir.0.join(&left[0]).join("Fotos")), ["a", "b"]);
+            }
+        }
     }
 
     #[test]
@@ -4135,6 +4639,11 @@ mod tests {
         );
         assert_eq!(say(0, CANCELLED, true), "Cancelado. No se movió nada.");
         assert_eq!(say(1, CANCELLED, true), "Cancelado. Se movió 1 de 4.");
+        let many = Stop::new(COPIED, 1234, 20_000, "1".into(), FULL, false);
+        assert_eq!(
+            many.notice,
+            format!("Se copiaron 1.234 de 20.000. «1»: {FULL}")
+        );
         // Nobody knows about that one, so it is never told that nothing moved.
         for cancelled in [false, true] {
             let unsure = format!("«1»: {UNCONFIRMED}");

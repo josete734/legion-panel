@@ -12,8 +12,8 @@ use legion_panel::{
     canvas::legible,
     desktop::{self, Window},
     files::{
-        Browser, Change, Changes, CopyProgress, CopyStage, Item, Listing, Location, Operation,
-        Preview,
+        Browser, Change, Changes, CopyProgress, CopyStage, Item, Listing, Location, NO_BIN,
+        Operation, Preview, thousands,
     },
     input::{Action, Input},
     keyboard::{self as kb, Cap},
@@ -277,11 +277,12 @@ type Underway = (Operation, Job<Result<Change, &'static str>>);
 
 /// What is said of one of those once it is done.
 fn saved(operation: &Operation) -> String {
-    let n = operation.steps().len();
+    let several = operation.steps().len() > 1;
+    let n = thousands(operation.steps().len());
     match operation.kind() {
-        Operation::Move(_) if n > 1 => format!("Se movieron {n} elementos."),
+        Operation::Move(_) if several => format!("Se movieron {n} elementos."),
         Operation::Move(_) => "Elemento movido.".into(),
-        Operation::Trash(_) if n > 1 => {
+        Operation::Trash(_) if several => {
             format!("{n} elementos en la Papelera. Puedes deshacerlo desde Acciones.")
         }
         Operation::Trash(_) => "En la Papelera. Puedes deshacerlo desde Acciones.".into(),
@@ -1612,7 +1613,7 @@ impl Shell {
                 name, stop: None, ..
             }) => {
                 if n > 1 {
-                    self.tell(&format!("Se copiaron {n} elementos."));
+                    self.tell(&format!("Se copiaron {} elementos.", thousands(n)));
                 } else {
                     self.tell(if copied {
                         "Copia completada."
@@ -2194,7 +2195,7 @@ impl Shell {
                     return self.start_copy(operation, item);
                 }
                 let location = self.s.files.location.clone();
-                let limit = operation.time_limit();
+                let limit = operation.time_limit().max(location.time_limit());
                 // Each item of a batch gets that long, not all of them together.
                 let beat = Arc::new(AtomicU64::new(now()));
                 let moved = Arc::clone(&beat);
@@ -3250,7 +3251,6 @@ impl Shell {
             {
                 (Task::Rename, at)
             }
-            // Without a menu entry, on a drive for example, nothing happens.
             (false, false, VK_DELETE) => (Task::Trash, at),
             _ => return false,
         };
@@ -3269,6 +3269,8 @@ impl Shell {
         } else if let Some(i) = menu.entries.iter().position(|&entry| entry == command) {
             self.open_menu(menu);
             self.task(i);
+        } else if command == Task::Trash && !self.s.files.has_bin() {
+            self.tell(NO_BIN);
         }
         self.render();
         true

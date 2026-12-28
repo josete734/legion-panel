@@ -5,7 +5,7 @@ use crate::{
     launch::{Folder, known_folder},
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, OnceCell},
     cmp::Reverse,
     collections::{HashMap, VecDeque},
     ffi::OsString,
@@ -19,13 +19,19 @@ use std::{
 mod ops;
 pub(crate) use ops::summary;
 pub use ops::{
-    Change, CopyProgress, CopyStage, Item, Opening, Operation, Preview, Stop, Undo, valid_name,
+    Change, CopyProgress, CopyStage, Item, NO_BIN, Opening, Operation, Preview, Stop, Undo,
+    thousands, valid_name,
 };
 
-const LIMIT: usize = 2048;
+/// How many of a folder are listed, and how many results a search shows.
+const LIMIT: usize = 20_000;
 const DEPTH: usize = 24;
+/// A slow card shows what it has given by then, before the reading is given up.
+const LISTING: Duration = Duration::from_secs(3);
 /// A search stops here and shows what it has found so far.
 const SEARCHING: Duration = Duration::from_secs(8);
+/// How long a disk that was asleep may take to answer.
+const WAKING: Duration = Duration::from_secs(20);
 // The only types with their own icon. They are also the documents that can be opened.
 const IMAGES: &[&str] = &[
     "png", "jpg", "jpeg", "heic", "webp", "gif", "bmp", "svg", "tif", "tiff", "avif",
@@ -59,10 +65,12 @@ enum Source {
 
 /// A drive letter is only a display hint. The mount manager name and file
 /// system serial must still match before using the selection.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Volume {
     letter: u8,
     removable: bool,
+    /// The one with Windows.
+    system: bool,
     guid_path: PathBuf,
     serial: u32,
 }
@@ -301,15 +309,25 @@ impl Location {
         self.searched().is_none()
             && other.searched().is_none()
             && self.root == other.root
+            // Another card may have taken the letter.
+            && self.drive() == other.drive()
             && names(self) == names(other)
     }
-    /// How long it may take to read it.
+    /// How long it may take to read it, or to change something there.
     pub fn time_limit(&self) -> u64 {
         use crate::panel::Deadline;
-        match self.searched() {
-            Some(_) => SEARCHING.as_millis() as u64 + Deadline::TIMEOUT_MS,
-            None => Deadline::TIMEOUT_MS,
-        }
+        let answer = if self.stays() {
+            Deadline::TIMEOUT_MS
+        } else {
+            WAKING.as_millis() as u64
+        };
+        let search = self.searched().map_or(0, |_| SEARCHING.as_millis() as u64);
+        answer + search
+    }
+    /// The disk with Windows and the folders of the user neither leave nor fall
+    /// asleep. Windows takes for fixed some of those that do.
+    fn stays(&self) -> bool {
+        self.drive().map_or(!self.on_drives(), |drive| drive.system)
     }
 }
 
@@ -606,8 +624,13 @@ impl Browser {
     pub fn is_drive_list(&self) -> bool {
         self.location.is_drive_list()
     }
-    pub fn on_drive(&self) -> bool {
-        self.location.drive().is_some()
+    /// One of the folders where the panel does not write.
+    pub fn is_kept(&self) -> bool {
+        self.location.read_only() && !self.is_drive_list()
+    }
+    /// Whether what goes from here can come back.
+    pub fn has_bin(&self) -> bool {
+        self.location.has_bin()
     }
     /// It shows what was found below a folder.
     pub fn is_search(&self) -> bool {
@@ -622,7 +645,8 @@ impl Browser {
         !self.query.trim().is_empty()
             && !self.is_search()
             && !self.selecting()
-            && (self.list.partial || self.list.entries.iter().any(|e| e.directory))
+            // In any order, the folders come first.
+            && (self.list.partial || self.list.entries.first().is_some_and(|e| e.directory))
     }
     /// The same text here and in every folder below. The caller starts a read.
     pub fn search(&mut self, at: usize) -> bool {
@@ -703,20 +727,24 @@ impl Browser {
         if self.failed {
             return "Sin acceso".into();
         }
-        let n = self.list.entries.len();
+        let count = self.list.entries.len();
+        let n = thousands(count);
         if self.list.partial {
             return format!("{n} · parcial");
         }
         if self.is_search() {
-            return found(n);
+            return found(count);
         }
-        if self.read_only() {
+        if self.is_kept() {
             return "Solo lectura".into();
         }
-        if n == 1 {
-            return "1 elemento".into();
-        }
-        format!("{n} elementos")
+        let what = match (self.is_drive_list(), count) {
+            (true, 1) => "unidad",
+            (true, _) => "unidades",
+            (false, 1) => "elemento",
+            (false, _) => "elementos",
+        };
+        format!("{n} {what}")
     }
     /// What a filter leaves, of a list that may not be whole.
     pub fn filtered(&self) -> String {
@@ -935,7 +963,7 @@ impl Browser {
 fn found(n: usize) -> String {
     match n {
         1 => "1 resultado".into(),
-        n => format!("{n} resultados"),
+        n => format!("{} resultados", thousands(n)),
     }
 }
 
@@ -982,9 +1010,12 @@ fn removable(kind: u32) -> Option<bool> {
 mod media {
     use super::*;
     use std::ptr::null_mut;
-    use windows_sys::Win32::Storage::FileSystem::{
-        GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
-        GetVolumeNameForVolumeMountPointW, QueryDosDeviceW,
+    use windows_sys::Win32::{
+        Storage::FileSystem::{
+            GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+            GetVolumeNameForVolumeMountPointW, QueryDosDeviceW,
+        },
+        System::SystemInformation::GetSystemWindowsDirectoryW,
     };
 
     // Both calls belong to kernel32. Keep this mode local to the thread
@@ -1047,6 +1078,7 @@ mod media {
         let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
         let mut mapping = [0u16; 512];
         let mut guid = [0u16; 64];
+        let mut windows = [0u16; 512];
         let mut serial = 0;
         // SAFETY: input strings include their terminators. Output lengths
         // count WCHARs. The volume label and filesystem name are not queried.
@@ -1059,11 +1091,12 @@ mod media {
                 return None;
             }
             let removable = removable(GetDriveTypeW(root.as_ptr()))?;
-            if GetVolumeNameForVolumeMountPointW(
-                root.as_ptr(),
-                guid.as_mut_ptr(),
-                guid.len() as u32,
-            ) == 0
+            if GetSystemWindowsDirectoryW(windows.as_mut_ptr(), windows.len() as u32) == 0
+                || GetVolumeNameForVolumeMountPointW(
+                    root.as_ptr(),
+                    guid.as_mut_ptr(),
+                    guid.len() as u32,
+                ) == 0
                 || GetVolumeInformationW(
                     guid.as_ptr(),
                     null_mut(),
@@ -1085,17 +1118,32 @@ mod media {
             Some(Volume {
                 letter,
                 removable,
+                system: [letter, letter.to_ascii_lowercase()].contains(&(windows[0] as u8)),
                 guid_path: name.into(),
                 serial,
             })
         }
     }
+
+    /// As the shell and the applications know it.
+    pub(super) fn root(volume: &Volume) -> PathBuf {
+        format!("{}:\\", char::from(volume.letter)).into()
+    }
 }
 
 // Even if a test invokes a real read job, discovery never sees the host's
-// devices. The tests below use only a supplied mask and simulated probes.
+// devices. The tests below use only a supplied mask and simulated probes, or
+// a folder of their own that says it is a drive.
 #[cfg(any(not(windows), test))]
 mod media {
+    #[cfg(test)]
+    type Plugged = Option<(super::Volume, std::path::PathBuf)>;
+    #[cfg(test)]
+    thread_local! {
+        /// With its first level as the shell knows it.
+        pub(super) static PLUGGED: std::cell::RefCell<Plugged> = const { std::cell::RefCell::new(None) };
+    }
+
     pub(super) struct Quiet;
     impl Quiet {
         pub(super) fn begin() -> Option<Self> {
@@ -1105,8 +1153,19 @@ mod media {
     pub(super) fn mask() -> u32 {
         0
     }
-    pub(super) fn probe(_: u8) -> Option<super::Volume> {
+    pub(super) fn probe(_letter: u8) -> Option<super::Volume> {
+        #[cfg(test)]
+        if let Some((volume, _)) = PLUGGED.with_borrow(Clone::clone) {
+            return (volume.letter == _letter).then_some(volume);
+        }
         None
+    }
+    pub(super) fn root(volume: &super::Volume) -> std::path::PathBuf {
+        #[cfg(test)]
+        if let Some((_, root)) = PLUGGED.with_borrow(Clone::clone) {
+            return root;
+        }
+        volume.guid_path.clone()
     }
     pub(super) fn space(_: &super::Volume) -> Option<(u64, u64)> {
         None
@@ -1153,6 +1212,7 @@ impl Volume {
         Self {
             letter,
             removable: letter == b'D',
+            system: letter == b'C',
             guid_path: format!("fake-{letter}").into(),
             serial: u32::from(letter),
         }
@@ -1256,20 +1316,41 @@ impl Location {
         folders.map(Entry::label).collect::<Vec<_>>().join(" / ")
     }
 
-    fn read_only(&self) -> bool {
+    fn on_drives(&self) -> bool {
         matches!(
             self.stack.first().map(|(e, _)| &e.source),
             Some(Source::Drives)
         )
     }
     fn is_drive_list(&self) -> bool {
-        self.read_only() && self.stack.len() == 1
+        self.on_drives() && self.stack.len() == 1
     }
     fn drive(&self) -> Option<&Volume> {
         match &self.stack.get(1)?.0.source {
-            Source::Drive(drive) if self.read_only() => Some(drive),
+            Source::Drive(drive) if self.on_drives() => Some(drive),
             _ => None,
         }
+    }
+    /// Where the panel does not write, even if Windows would allow it: the list
+    /// of drives, the first level of the one with Windows, its programs and
+    /// itself. Anywhere else, Windows has the last word.
+    fn read_only(&self) -> bool {
+        const KEPT: [&str; 3] = ["Windows", "Program Files", "Program Files (x86)"];
+        let Some(drive) = self.drive() else {
+            return self.on_drives();
+        };
+        drive.system
+            && match &self.folders()[2..] {
+                [] => true,
+                [first, rest @ ..] => {
+                    let is = |name| first.name.eq_ignore_ascii_case(name);
+                    KEPT.into_iter().any(is) || rest.is_empty() && is("Users")
+                }
+            }
+    }
+    /// Windows gives no Recycle Bin to cards and sticks.
+    fn has_bin(&self) -> bool {
+        self.drive().is_none_or(|drive| !drive.removable)
     }
 
     fn mounted(&self, probe: impl FnOnce(u8) -> Option<Volume>) -> Option<&Volume> {
@@ -1278,25 +1359,24 @@ impl Location {
     }
 
     fn current(&self) -> bool {
-        !self.read_only() || self.mounted(media::probe).is_some()
+        !self.on_drives() || self.mounted(media::probe).is_some()
     }
 
     // Shell APIs and associated applications expect a DOS path. Convert only
     // at dispatch, after the GUID, serial and kind have been checked again.
-    #[cfg(windows)]
     fn shell_path(&self, path: PathBuf) -> Option<PathBuf> {
-        if !self.read_only() {
+        if !self.on_drives() {
             return Some(path);
         }
         let drive = self.mounted(media::probe)?;
         let relative = path.strip_prefix(&drive.guid_path).ok()?;
-        Some(PathBuf::from(format!("{}:\\", char::from(drive.letter))).join(relative))
+        Some(media::root(drive).join(relative))
     }
 
     fn resolve(&self) -> Option<PathBuf> {
         let folders = self.folders();
         let (_, rest) = folders.split_first()?;
-        if self.read_only() {
+        if self.on_drives() {
             let _quiet = media::Quiet::begin()?;
             let drive = self.mounted(media::probe)?;
             // A GUID path does not start pointing at the next device to
@@ -1349,11 +1429,11 @@ impl Location {
         Some(path)
     }
     /// The folder and what tells that it has changed, since before it is read.
-    /// Nothing is held in a card, that has to be free to leave.
+    /// Nothing is held in what can be taken out, that has to be free to leave.
     #[cfg(windows)]
     pub fn follow(&self, permitted: &dyn Fn() -> bool) -> (Option<Listing>, Option<Changes>) {
-        let still = self.read_only() || self.searched().is_some();
-        let folder = (permitted() && !still).then(|| self.resolve());
+        let follows = self.stays() && self.searched().is_none();
+        let folder = (permitted() && follows).then(|| self.resolve());
         let changes = folder.flatten().and_then(|path| Changes::watch(&path));
         (self.read(permitted), changes)
     }
@@ -1363,9 +1443,9 @@ impl Location {
         }
         let list = |path: PathBuf| match self.searched() {
             Some(text) => search(&path, text, DEPTH - self.depth(), SEARCHING, permitted),
-            None => scan(&path, permitted),
+            None => scan(&path, LISTING, permitted),
         };
-        if !self.read_only() {
+        if !self.on_drives() {
             return list(self.resolve()?);
         }
         let _quiet = media::Quiet::begin()?;
@@ -1486,16 +1566,17 @@ fn walk(
     Some(partial)
 }
 
-fn scan(path: &Path, permitted: &dyn Fn() -> bool) -> Option<Listing> {
+/// The time counts from the first answer: the disk may have had to wake up.
+fn scan(path: &Path, budget: Duration, permitted: &dyn Fn() -> bool) -> Option<Listing> {
+    let start = OnceCell::new();
     let mut list = Listing::default();
-    let cut = walk(path, permitted, |entry| {
-        if !Browser::markable(&entry) {
-            list.partial = true;
-            return true;
-        }
-        let room = list.entries.len() < LIMIT;
-        if room {
+    let cut = walk(path, &seldom(permitted), |entry| {
+        let spent = start.get_or_init(Instant::now).elapsed() >= budget;
+        let room = list.entries.len() < LIMIT && !spent;
+        if room && Browser::markable(&entry) {
             list.entries.push(entry);
+        } else {
+            list.partial = true;
         }
         room
     })?;
@@ -1506,9 +1587,16 @@ fn scan(path: &Path, permitted: &dyn Fn() -> bool) -> Option<Listing> {
 
 /// Permission includes a process scan. For what asks for it all the time.
 fn seldom(permitted: &dyn Fn() -> bool) -> impl Fn() -> bool {
+    // What a test answers may change with every question.
+    let pause = if cfg!(test) { 0 } else { 20 };
+    every(Duration::from_millis(pause), permitted)
+}
+
+/// A yes is good for that long, and a no only once.
+fn every(pause: Duration, permitted: &dyn Fn() -> bool) -> impl Fn() -> bool {
     let asked = Cell::new(None::<Instant>);
     move || {
-        let recent = |t: Instant| t.elapsed() < Duration::from_millis(20);
+        let recent = |t: Instant| t.elapsed() < pause;
         if asked.get().is_some_and(recent) {
             return true;
         }
@@ -1527,9 +1615,10 @@ fn search(
     budget: Duration,
     permitted: &dyn Fn() -> bool,
 ) -> Option<Listing> {
-    let start = Instant::now();
+    let start = OnceCell::new();
     let allowed = seldom(permitted);
-    let go_on = || allowed() && start.elapsed() < budget;
+    // As in `scan`, the time counts from the first answer.
+    let go_on = || allowed() && start.get_or_init(Instant::now).elapsed() < budget;
     let text = crate::launch::normalize(text);
     let mut list = Listing::default();
     let mut pending = VecDeque::from([(root.to_path_buf(), None::<Arc<Entry>>, 0)]);
@@ -1977,29 +2066,99 @@ mod tests {
         assert!(b.home() && !b.read_only());
         assert_eq!(b.count(), 6);
         assert!(b.drives());
-        assert!(b.is_drive_list() && b.loading && !b.on_drive());
+        assert!(b.is_drive_list() && b.loading && !b.is_kept());
         assert!(!b.drives());
         b.finish(Some(Listing::sample_drives()), None);
         assert!(b.read_only() && !b.searchable());
+        assert_eq!(b.subtitle(), "2 unidades");
         assert!(b.item(0).is_none() && b.selection(None).is_none());
         let last = b.scene_index(LIMIT - 1);
         assert!(b.enter(1));
         assert!(b.scene_index(0) > last);
-        assert!(b.on_drive() && b.read_only() && !b.is_drive_list());
+        assert!(!b.read_only() && !b.is_kept() && !b.is_drive_list());
         assert_eq!(b.trail(), "Unidades / Extraíble (D:)");
         b.finish(Some(sample()), None);
-        assert_eq!(b.subtitle(), "Solo lectura");
+        assert_eq!(b.subtitle(), "3 elementos");
         b.list.partial = true;
         assert_eq!(b.subtitle(), "3 · parcial");
         assert!(b.searchable() && b.enter(0));
-        assert!(b.on_drive() && b.read_only());
+        assert!(!b.read_only());
         assert_eq!(b.trail(), "Unidades / Extraíble (D:) / A");
         b.up();
         let cursor = b.up();
-        assert!(b.is_drive_list() && !b.on_drive());
+        assert!(b.is_drive_list() && b.read_only());
         assert_eq!(b.finish(Some(Listing::sample_drives()), cursor), 1);
+        // The one with Windows.
+        assert!(b.enter(0));
+        assert!(b.is_kept() && b.read_only());
+        b.finish(Some(sample()), None);
+        assert_eq!(b.subtitle(), "Solo lectura");
+        b.up();
         b.up();
         assert!(b.home() && !b.read_only() && b.count() == 6);
+    }
+
+    /// Down a way of folders, from a drive of the sample.
+    fn on_drive(drive: usize, way: &[&str]) -> Browser {
+        let mut b = Browser::default();
+        b.drives();
+        b.finish(Some(Listing::sample_drives()), None);
+        assert!(b.enter(drive));
+        for name in way {
+            let entries = vec![entry(name, true)];
+            b.finish(
+                Some(Listing {
+                    entries,
+                    partial: false,
+                }),
+                None,
+            );
+            assert!(b.enter(0));
+        }
+        b
+    }
+
+    #[test]
+    fn only_what_belongs_to_windows_is_kept_from_changes() {
+        for kept in [
+            &[][..],
+            &["Users"],
+            &["Windows"],
+            &["WINDOWS", "Temp"],
+            &["Program Files", "App", "data"],
+            &["Program Files (x86)"],
+        ] {
+            assert!(on_drive(0, kept).is_kept(), "{kept:?}");
+            assert!(!on_drive(1, kept).read_only(), "{kept:?}");
+        }
+        for free in [
+            &["Users", "Jose"][..],
+            &["Juegos"],
+            &["Juegos", "Windows"],
+            &["Users", "Jose", "Program Files"],
+            &["Windows.old"],
+        ] {
+            assert!(!on_drive(0, free).read_only(), "{free:?}");
+        }
+        assert!(on_drive(0, &["Juegos"]).has_bin());
+        assert!(!on_drive(1, &["Juegos"]).has_bin());
+        assert!(Browser::default().has_bin());
+    }
+
+    #[test]
+    fn a_disk_that_was_asleep_is_given_time_to_wake_up() {
+        use crate::panel::Deadline;
+        let mut b = Browser::default();
+        b.enter(0);
+        for awake in [b, on_drive(0, &["Users"])] {
+            assert_eq!(awake.location.time_limit(), Deadline::TIMEOUT_MS);
+        }
+        let mut disk = on_drive(1, &["A"]);
+        let limit = disk.location.time_limit();
+        assert!(limit > Deadline::TIMEOUT_MS);
+        disk.up();
+        disk.up();
+        assert!(disk.is_drive_list() && disk.location.time_limit() == limit);
     }
 
     #[test]
@@ -2026,6 +2185,9 @@ mod tests {
                 ..Volume::sample(b'D')
             },
         ] {
+            let mut other = location.clone();
+            other.stack[1].0.source = Source::Drive(Arc::new(replacement.clone()));
+            assert!(location.same_folder(&location) && !location.same_folder(&other));
             assert!(location.mounted(|_| Some(replacement)).is_none());
         }
         // The test build has no access to the machine's drive probes.
@@ -2137,7 +2299,7 @@ mod tests {
         assert_eq!((b.count(), b.subtitle()), (6, "6 resultados".into()));
         assert_eq!(b.trail(), "Documentos");
         // Read only, and what is found can be filtered but not searched.
-        assert!(b.read_only() && !b.on_drive() && !b.select() && b.searchable());
+        assert!(b.read_only() && !b.is_kept() && !b.select() && b.searchable());
         b.filter("mapa", 0);
         assert!(b.count() == 1 && !b.deeper() && !b.search(0));
         let row = b.up();
@@ -2441,7 +2603,7 @@ mod tests {
             asked.set(asked.get() + 1);
             answer.get()
         };
-        let allowed = seldom(&permitted);
+        let allowed = every(Duration::from_millis(20), &permitted);
         assert!((0..1000).all(|_| allowed()));
         assert!(asked.get() < 100);
         answer.set(false);
@@ -2472,9 +2634,25 @@ mod tests {
         fs::create_dir(dir.join("Zeta")).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&dir, dir.join("loop")).unwrap();
-        let result = scan(&dir, &|| true);
-        let stopped = scan(&dir, &|| false);
+        let result = scan(&dir, LISTING, &|| true);
+        let stopped = scan(&dir, LISTING, &|| false);
+        // The first answer of a disk that was asleep, and one that never ends.
+        let waking = Cell::new(true);
+        let wakes = || {
+            if waking.replace(false) {
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            true
+        };
+        let budget = Duration::from_millis(300);
+        let slow = scan(&dir, budget, &wakes).unwrap();
+        waking.set(true);
+        let found = search(&dir, "a", 0, budget, &wakes).unwrap();
+        let cut = scan(&dir, Duration::ZERO, &|| true).unwrap();
         fs::remove_dir_all(&dir).unwrap();
+        assert!(!slow.partial && slow.entries.len() == 2);
+        assert!(found.entries.len() == 2);
+        assert!(cut.partial && cut.entries.is_empty());
         let list = result.unwrap();
         assert!(!list.partial);
         assert_eq!(list.entries.len(), 2);

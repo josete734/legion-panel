@@ -27,7 +27,7 @@ fn system_drive_is_discovered_without_enumerating_its_files() {
         .expect("expected the local Windows volume");
     browser.finish(Some(listing), None);
     assert!(browser.enter(index));
-    assert!(browser.on_drive() && browser.read_only());
+    assert!(browser.is_kept() && browser.read_only());
     // Deliberately skip the read job for this location.
     assert!(browser.up().is_some());
     assert!(browser.is_drive_list());

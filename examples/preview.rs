@@ -548,6 +548,7 @@ mod mac {
     pub fn gallery(to: &Path, from: Option<&Path>) {
         use legion_panel::{
             dock::Status,
+            files::Listing,
             keyboard::{self as kb, Cap, Field, Keyboard, Voice},
         };
         let mut s = demo_state(from);
@@ -656,16 +657,23 @@ mod mac {
         s.nav.tab(1);
         s.nav.push(Page::Files);
         show("roots", &s);
+        assert!(s.files.drives());
+        s.files.finish(Some(Listing::sample_drives()), None);
+        show("drives", &s);
+        for (at, name) in [(0, "drive-kept"), (1, "drive-card")] {
+            assert!(s.files.enter(at));
+            s.files.finish(Some(Listing::sample_documents()), None);
+            show(name, &s);
+            s.files.up();
+            s.files.finish(Some(Listing::sample_drives()), None);
+        }
+        s.files.up();
         s.files.enter(1);
-        s.files
-            .finish(Some(legion_panel::files::Listing::sample_documents()), None);
+        s.files.finish(Some(Listing::sample_documents()), None);
         s.pad = Pad::Ready;
         show("files", &s);
         {
-            use legion_panel::{
-                files::{Listing, Operation},
-                tasks::Request,
-            };
+            use legion_panel::{files::Operation, tasks::Request};
             // These scenes operate only on the captured sample listing.
             for (slot, name) in [(2, "preview"), (3, "info"), (4, "excerpt")] {
                 s.work.menu = s.file_actions(Some(slot));

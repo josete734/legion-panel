@@ -235,14 +235,22 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   sección: carpeta, pestañas, filtro, orden, fila y lo que hayas marcado.
   Se olvida al salir del panel. No se guarda en disco.
 • Si otra aplicación cambia la carpeta que estás viendo, la lista se
-  actualiza sola. En Unidades y tarjetas SD pulsa F5.
+  actualiza sola. En un USB, una tarjeta SD u otro disco pulsa F5.
 • En la lista de las seis carpetas toca «Unidades y tarjetas SD» o pulsa
   X o F2. El panel consulta las unidades locales cuando lo pides. Cada
   una dice su espacio libre, por ejemplo «320,0 GB libres de 511,0 GB».
-  Puedes navegar, abrir archivos y copiar archivos o carpetas a una de
-  las seis carpetas. El panel no permite pegar, mover, crear ni renombrar
-  dentro de esa vista. Otra aplicación que abra un documento sí podría
-  modificarlo. X o F2 actualiza la lista de unidades.
+  X o F2 actualiza la lista de unidades.
+• En un USB, una tarjeta SD u otro disco puedes copiar, pegar, mover,
+  crear y cambiar nombres como en las seis carpetas. En un USB o una
+  tarjeta SD no hay Papelera, así que el panel no ofrece borrar. No
+  retires la unidad mientras haya un cambio en curso.
+• En la unidad de Windows son de solo lectura el primer nivel, «Users» y
+  todo lo que hay en «Windows» y «Program Files». Puedes copiar desde
+  ahí. En el resto decide Windows: el panel no pide permisos de
+  administrador.
+• Windows busca algunas carpetas en un sitio fijo, como Documentos,
+  Escritorio u OneDrive. El panel no las mueve, renombra ni borra. Lo
+  que tienen dentro, sí.
 • A entra en una carpeta o muestra las acciones de un archivo. X o los
   tres puntos abren las acciones del elemento. El botón de ajustes de la
   cabecera muestra las de la carpeta actual, incluso si está vacía.
@@ -298,8 +306,8 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   carpeta que se llama igual, no la mete en otra.
   Mientras tanto verás «Extracción incompleta - …». La carpeta solo
   recibe su nombre cuando no falta nada. Si la cancelas o algo falla a
-  medias, lo que había salido va a la Papelera. Si no cabe en ella, se
-  queda ahí con ese nombre y puedes borrarla.
+  medias, lo que había salido va a la Papelera. Si no cabe en ella, o la
+  unidad no tiene, se queda ahí con ese nombre y puedes borrarla.
   Los zip con contraseña, los 7z, los rar y los tar no se extraen desde
   el panel. Usa «Abrir con…».
   Lo que viene en un zip descargado de Internet queda marcado también
@@ -312,7 +320,7 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   puedes tocar «Pegar aquí» directamente o pulsar A. Comprueba las líneas
   «Origen» y «Destino» antes de confirmar. No se usa el portapapeles de
   Windows. No se sobrescribe ningún elemento. Solo se puede mover dentro
-  de la misma unidad.
+  de la misma unidad. Para llevar algo a otra usa «Copiar a…».
 • Para trabajar con varios elegidos, usa «Seleccionar varios» en Acciones
   o Ctrl + Espacio. A, Espacio o un toque los marca y desmarca. Ctrl + A
   marca todo lo que muestra la lista. X abre las acciones de lo marcado:
@@ -359,9 +367,11 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   hasta que hagas otro cambio o salgas del panel. Crear, copiar o extraer
   no tiene deshacer. En el teclado de búsqueda, Ctrl + Z se refiere al
   texto que se acaba de borrar.
-• «Copiar a…» admite carpetas vacías y árboles de hasta 2.048 elementos
+• «Copiar a…» admite carpetas vacías y árboles de hasta 100.000 elementos
   en total y 24 niveles contando el destino. Si hay elementos ocultos,
   del sistema, enlaces o nombres no admitidos, se rechaza la copia.
+  También se rechaza antes de empezar si no cabe, o si lleva un archivo
+  de más de 4 GB a una unidad en FAT32.
   Si se interrumpe puede quedar una carpeta «Copia incompleta» en el
   destino. Revisa su contenido antes de borrarla.
 • En una carpeta con contenido, pulsa Y o toca la lupa para filtrar por
@@ -376,7 +386,7 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   moverlo, renombrarlo o borrarlo ve antes a su carpeta. Desde ella, B
   vuelve a los resultados y después a la carpeta de partida. Si es la
   propia carpeta de partida, B sube al nivel anterior.
-  La búsqueda dura hasta 8 segundos y llega a 2.048 resultados. Si no
+  La búsqueda dura hasta 8 segundos y llega a 20.000 resultados. Si no
   mira en todas las carpetas dice «parcial»: prueba en una más concreta.
   Solo se comparan los nombres. No entra en carpetas ocultas ni en
   enlaces, y F5 la repite.
@@ -386,9 +396,10 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   hacia abajo o a la derecha para retroceder. También sirven LT y RT,
   las flechas de la cabecera y la rueda del ratón.
 • Solo carpetas locales. Se omiten entradas ocultas, del sistema y puntos
-  de reanálisis, incluidos algunos elementos de la nube. El panel examina
-  hasta 2.048 entradas por carpeta y 24 niveles. Para superar esos límites
-  usa el Explorador. No hay un índice en disco.
+  de reanálisis, incluidos algunos elementos de la nube. El panel muestra
+  hasta 20.000 entradas por carpeta y 24 niveles. Si la unidad tarda más
+  de 3 segundos en darlas, enseña las que tenga y dice «parcial». Para
+  superar esos límites usa el Explorador. No hay un índice en disco.
 
 MANDOS
 

@@ -1273,10 +1273,14 @@ impl<'a> Pen<'a> {
             cy,
             "Página siguiente",
         );
-        let label = tabular(&format!("{page}/{pages}"));
-        let cx = next - self.px(0.8);
-        self.middle(Semi, 0.24, cx, cy, self.px(0.8), self.p.dim, &label);
-        let previous = cx - self.px(0.8);
+        let label = |page| tabular(&format!("{page}/{pages}"));
+        // As wide as it will get, so that nothing moves while turning pages.
+        let widest = measure(Semi, 0.24 * self.u, &label(pages));
+        let more = (widest - self.px(0.72)).max(0.);
+        let room = self.px(0.8) + more;
+        let cx = next - self.px(0.8) - more / 2.;
+        self.middle(Semi, 0.24, cx, cy, room, self.p.dim, &label(page));
+        let previous = cx - self.px(0.8) - more / 2.;
         self.round_button(
             PREV_PAGE,
             icons::CHEVRON_LEFT,
@@ -2101,17 +2105,7 @@ impl<'a> Pen<'a> {
                     let trail = format!("Archivos / {}", files.trail());
                     // Nothing is pasted while choosing.
                     let transfer = transfer.as_deref().filter(|_| !files.selecting());
-                    let note = if files.is_search() && files.list.partial {
-                        "Incompleta · Prueba en una carpeta más concreta"
-                    } else if files.on_drive() {
-                        "Solo lectura · Puedes copiar a tus carpetas"
-                    } else if let Some(text) = transfer {
-                        text
-                    } else if files.list.partial {
-                        "Lista parcial · Solo elementos disponibles"
-                    } else {
-                        &trail
-                    };
+                    let note = foot(files, &trail, transfer);
                     let label = files.sort_label();
                     let x = self.px(0.44);
                     let width = measure(Semi, self.u * 0.245, label) + self.px(0.64);
@@ -2660,8 +2654,9 @@ impl<'a> Pen<'a> {
         let (heading, value) = copy.status();
         let pad = self.px(PAD);
         let (name, place) = if copy.of > 1 {
-            let place = format!("{} de {}", copy.at + 1, copy.of);
-            (format!("{} elementos", copy.of), place)
+            let all = crate::files::thousands(copy.of);
+            let place = format!("{} de {all}", crate::files::thousands(copy.at + 1));
+            (format!("{all} elementos"), place)
         } else {
             (item.label(), String::new())
         };
@@ -4038,6 +4033,21 @@ impl Ink {
             disc: blend(0.13),
             track: blend(0.20),
         }
+    }
+}
+
+/// What is said under a folder: the most useful thing, or where it is.
+fn foot<'a>(files: &crate::files::Browser, trail: &'a str, transfer: Option<&'a str>) -> &'a str {
+    if files.is_search() && files.list.partial {
+        "Incompleta · Prueba en una carpeta más concreta"
+    } else if files.is_kept() {
+        "Solo lectura · Puedes copiar a tus carpetas"
+    } else if let Some(text) = transfer {
+        text
+    } else if files.list.partial {
+        "Lista parcial · Solo elementos disponibles"
+    } else {
+        trail
     }
 }
 
@@ -5481,6 +5491,11 @@ pub(crate) mod tests {
         s.files.finish(Some(Listing::default()), None);
         assert!(s.paste_in_empty_folder().is_none());
         assert!(frame(&s, 1280, 800).target(CARD).is_none());
+        s.files.up();
+        s.files.finish(Some(Listing::sample_drives()), None);
+        assert!(s.files.enter(1));
+        s.files.finish(Some(Listing::default()), None);
+        assert!(s.paste_in_empty_folder().is_some());
     }
 
     #[test]
@@ -6163,6 +6178,61 @@ pub(crate) mod tests {
         s.files.filter("xxx", 0);
         assert!(s.deeper_row().is_none() && s.items() == 0);
         assert!(hints(&s).contains(&("X", "Borrar")));
+    }
+
+    #[test]
+    fn thousands_of_pages_are_still_counted_whole() {
+        use crate::files::Listing;
+        let mut s = documents_with_a_copy();
+        s.copy = None;
+        let entry = Listing::sample_documents().entries.remove(5);
+        let gap = |s: &State, w, h| {
+            let f = frame(s, w, h);
+            check(&f, "pages");
+            let [previous, next] = [PREV_PAGE, NEXT_PAGE].map(|id| f.target(id).unwrap().area);
+            (next.x - previous.right(), f.unit as f32)
+        };
+        for (w, h) in SCREENS {
+            let mut gaps = Vec::new();
+            for count in [7, 60, 20_000] {
+                let entries = vec![entry.clone(); count];
+                let partial = false;
+                s.files.finish(Some(Listing { entries, partial }), None);
+                let (gap, unit) = gap(&s, w, h);
+                let pages = count.div_ceil(Page::Files.per_page());
+                let label = tabular(&format!("{pages}/{pages}"));
+                assert!(gap as f32 > measure(Semi, 0.24 * unit, &label), "{w}x{h}");
+                gaps.push(gap);
+            }
+            assert!(gaps[0] == gaps[1] && gaps[1] < gaps[2], "{gaps:?}");
+        }
+    }
+
+    #[test]
+    fn the_foot_of_a_folder_says_what_is_most_useful() {
+        use crate::files::{Browser, Listing};
+        let mut s = documents_with_a_copy();
+        let says = |b: &Browser, transfer| foot(b, "Archivos / A", transfer).to_owned();
+        assert_eq!(says(&s.files, None), "Archivos / A");
+        assert_eq!(says(&s.files, Some("Copiar · B")), "Copiar · B");
+        s.files.list.partial = true;
+        assert!(says(&s.files, None).starts_with("Lista parcial"));
+        s.files.filter("costa", 0);
+        assert!(s.files.search(0));
+        s.files.finish(Some(Listing::sample_found()), None);
+        assert_eq!(says(&s.files, None), "Archivos / A");
+        s.files.list.partial = true;
+        assert!(says(&s.files, None).starts_with("Incompleta"));
+        // The disk with Windows, and any other.
+        for (drive, kept) in [(0, true), (1, false)] {
+            let mut b = Browser::default();
+            b.drives();
+            b.finish(Some(Listing::sample_drives()), None);
+            assert!(b.enter(drive));
+            b.finish(Some(Listing::sample_documents()), None);
+            let said = says(&b, Some("Copiar · B"));
+            assert_eq!(said.starts_with("Solo lectura"), kept, "{said}");
+        }
     }
 
     #[test]

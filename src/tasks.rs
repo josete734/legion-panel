@@ -2,7 +2,7 @@
 //! pending copy, move or confirmation. Nothing uses the Windows clipboard.
 use crate::{
     desktop::{Half, Window},
-    files::{Browser, CopyStage, Item, Location, Opening, Operation},
+    files::{Browser, CopyStage, Item, Location, Opening, Operation, thousands},
     icons,
 };
 use std::borrow::Cow;
@@ -156,16 +156,16 @@ impl Menu {
             if !items.is_empty() {
                 entries.push(Copy);
                 if !b.read_only() {
-                    entries.extend([Move, Trash]);
+                    entries.push(Move);
+                    entries.extend(b.has_bin().then_some(Trash));
                 }
             }
             entries.extend([SelectAll, EndSelection]);
-            let names: Vec<_> = items.iter().map(Item::label).collect();
             return Some(Self {
-                title: if names.is_empty() {
+                title: if items.is_empty() {
                     b.title()
                 } else {
-                    crate::files::summary(&names)
+                    crate::files::summary(items.len(), |at| items[at].label())
                 },
                 note: selection_title(items.len()),
                 target: Target::Marked(items),
@@ -211,7 +211,7 @@ impl Menu {
                 if !pending && !b.list.partial && item.duplicate_name(1).is_some() {
                     entries.push(Duplicate);
                 }
-                if item.removable() {
+                if item.removable() && b.has_bin() {
                     entries.push(Trash);
                 }
             }
@@ -275,12 +275,9 @@ impl Request {
 
     pub fn detail(&self, destination: &str) -> (Cow<'static, str>, String, String, &'static str) {
         if let Self::Change(Operation::Batch(steps)) = self {
-            let names: Vec<_> = steps
-                .iter()
-                .filter_map(Operation::item)
-                .map(Item::label)
-                .collect();
-            let n = steps.len();
+            let name = |at: usize| steps[at].item().map_or_else(String::new, Item::label);
+            let names = crate::files::summary(steps.len(), name);
+            let n = thousands(steps.len());
             let to = format!("Destino · {destination}");
             let (title, detail, verb) = match steps[0] {
                 Operation::Copy(_) => (format!("Copiar {n} elementos"), to, "Copiar"),
@@ -291,7 +288,7 @@ impl Request {
                     "Enviar",
                 ),
             };
-            return (title.into(), crate::files::summary(&names), detail, verb);
+            return (title.into(), names, detail, verb);
         }
         let (title, name, detail, verb) = self.single(destination);
         (title.into(), name, detail, verb)
@@ -423,7 +420,7 @@ pub(crate) fn selection_title(n: usize) -> String {
     match n {
         0 => "Ninguno seleccionado".into(),
         1 => "1 seleccionado".into(),
-        n => format!("{n} seleccionados"),
+        n => format!("{} seleccionados", thousands(n)),
     }
 }
 
@@ -492,7 +489,7 @@ impl Tasks {
         let operation = self.transfer.as_ref()?;
         let what = match operation.steps() {
             [one] => one.item()?.label(),
-            all => format!("{} elementos", all.len()),
+            all => format!("{} elementos", thousands(all.len())),
         };
         match operation.kind() {
             Operation::Copy(_) => Some(format!("Copiar · {what}")),
@@ -632,7 +629,7 @@ mod tests {
         assert!(matches!(tasks.named_operation(),Some(Operation::CreateFolder(s)) if s=="Álbum"));
     }
     #[test]
-    fn a_drive_is_never_an_edit_or_paste_destination() {
+    fn the_drive_with_windows_is_never_an_edit_or_paste_destination() {
         use crate::files::Listing;
         let folders = Browser::default().list;
         let mut b = Browser::default();
@@ -720,7 +717,7 @@ mod tests {
                 "Extraer"
             )
         );
-        // There is nowhere to put it on a drive that is only read.
+        // There is nowhere to put it beside the folders of Windows.
         b = Browser::default();
         assert!(b.drives());
         b.finish(Some(Listing::sample_drives()), None);
@@ -827,7 +824,33 @@ mod tests {
     }
 
     #[test]
-    fn a_read_only_drive_is_only_copied_from() {
+    fn a_card_takes_every_change_but_the_bin() {
+        use crate::files::Listing;
+        use Command::*;
+        let mut b = Browser::default();
+        assert!(b.drives());
+        b.finish(Some(Listing::sample_drives()), None);
+        assert!(b.enter(1));
+        b.finish(Some(Listing::sample_documents()), None);
+        let menu = |b: &Browser, at, pending| Menu::files(b, at, pending).unwrap().entries;
+        let folder = [Select, NewFolder, NewText, Sort, Refresh, ShowFolder];
+        assert_eq!(
+            menu(&b, None, true),
+            [&[Paste, CancelTransfer][..], &folder].concat()
+        );
+        assert_eq!(
+            menu(&b, Some(0), false),
+            [
+                Copy, Info, Select, Move, Rename, Duplicate, NewFolder, NewText, Sort
+            ]
+        );
+        assert!(b.select());
+        b.mark_all();
+        assert_eq!(menu(&b, None, false), [Copy, Move, SelectAll, EndSelection]);
+    }
+
+    #[test]
+    fn beside_the_folders_of_windows_things_are_only_copied_from() {
         use crate::files::Listing;
         let mut b = Browser::default();
         assert!(b.drives());

@@ -63,7 +63,23 @@ pub(crate) enum Folder {
     Pictures,
     Videos,
     Music,
+    SavedGames,
+    OneDrive,
 }
+
+/// What Windows and the applications go on looking for where it was. Explorer
+/// tells them when one of these moves.
+pub(crate) const OWN: [Folder; 9] = [
+    Folder::Local,
+    Folder::Downloads,
+    Folder::Documents,
+    Folder::Desktop,
+    Folder::Pictures,
+    Folder::Videos,
+    Folder::Music,
+    Folder::SavedGames,
+    Folder::OneDrive,
+];
 
 impl App {
     /// Built-in folder actions can be handled directly by the desktop,
@@ -999,6 +1015,8 @@ mod os {
             Folder::Pictures => windows_sys::Win32::UI::Shell::FOLDERID_Pictures,
             Folder::Videos => windows_sys::Win32::UI::Shell::FOLDERID_Videos,
             Folder::Music => windows_sys::Win32::UI::Shell::FOLDERID_Music,
+            Folder::SavedGames => windows_sys::Win32::UI::Shell::FOLDERID_SavedGames,
+            Folder::OneDrive => windows_sys::Win32::UI::Shell::FOLDERID_OneDrive,
         };
         let mut raw = null_mut();
         // Do not probe a redirected folder while simply building the catalog.
