@@ -10,9 +10,9 @@ La interfaz está escrita en Rust. El mismo código calcula el diseño, dibuja c
 
 | Comprobación | Resultado en el Mac |
 |---|---|
-| Rust 1.100.1 y Apple Silicon | 457 pruebas superadas en ocho ejecutables, incluidas 17 de integración y dos mediciones de dibujo |
+| Rust 1.100.1 y Apple Silicon | 460 pruebas superadas en ocho ejecutables, incluidas 17 de integración y dos mediciones de dibujo |
 | Formato y análisis estático | rustfmt y Clippy sin avisos en macOS y para Windows x64 |
-| Ejecutables de prueba de Windows x64 en Wine | 564 pruebas superadas, dos fallos de imagen y ocho pendientes. El total incluye 12 pruebas opcionales ejecutadas por separado |
+| Ejecutables de prueba de Windows x64 en Wine | 567 pruebas superadas, dos fallos de imagen y ocho pendientes. El total incluye 12 pruebas opcionales ejecutadas por separado |
 | Paquetes portátiles | 11 archivos del panel y cinco de la bandeja contrastados con sus manifiestos, más las dos sumas de los ZIP. `Laboratorio.exe verificar` detectó el cambio de un byte en una copia de la guía y aceptó la copia restaurada |
 
 Los ocho ejecutables de prueba de Windows se compilaron sin adaptaciones. A Wine le faltan las clases WinRT `BitmapDecoder` y `BitmapEncoder`. Fallaron la vista previa de PNG y JPEG y la prueba de orientación EXIF. Quedan por ejecutar en Windows las ocho pruebas de brillo, bloqueo de sesión, menú Inicio (dos), Papelera (dos) y bandeja en un escritorio aislado (dos). Los tiempos de dibujo con la emulación del Mac no miden la respuesta de la consola.
@@ -21,7 +21,7 @@ Los ocho ejecutables de prueba de Windows se compilaron sin adaptaciones. A Wine
 
 1. **Barra y atajos.** Plegar y desplegar con una aplicación anclada y abierta. Debe conservar una sola entrada y no desplazar las ventanas. Pulsar y soltar rápidamente Ctrl y Mayús en Archivos. Comprobar el brillo al abrir, subir el volumen desde silencio y verificar la salida de emergencia con Ctrl + Mayús + F11.
 2. **Carpetas.** Cambiar el nombre de la carpeta visible desde otra ventana y eliminar una carpeta vacía de prueba. Verificar «Carpeta no disponible» y «Actualizar carpeta». Se vigilan los [cambios de contenido](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirstchangenotificationw) y los nombres de las carpetas del nivel superior. La vigilancia de una carpeta vacía se renueva a los cuatro segundos porque Windows puede [aplazar el borrado hasta cerrar el último identificador](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-removedirectoryw).
-3. **Copias y ZIP.** Cancelar durante la preparación, durante la escritura y al 99 %. Verificar los originales, el aviso y la ausencia del nombre definitivo en el destino. Repetir con una tarjeta extraíble. Comprobar el aviso de operación en curso al intentar salir.
+3. **Copias y ZIP.** Cancelar durante la preparación, durante la escritura y al 99 %. Verificar los originales, el aviso y la ausencia del nombre definitivo en el destino. Comparar cada archivo recuperable con su entrada del ZIP. El panel [descarta por identificador](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileinformationbyhandle) el archivo cancelado a medio escribir. Repetir con una tarjeta extraíble y comprobar el aviso de operación en curso al intentar salir.
 4. **Accesos directos.** Revisar destino y [argumentos de un acceso](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishelllinkw-getarguments) antes de confirmar. Si el acceso cambia durante la confirmación o los argumentos no se pueden leer, el panel debe impedir la apertura.
 
 ## Estado de 0.14.1

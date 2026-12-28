@@ -327,9 +327,11 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   él y con su nombre. El zip no cambia. Si dentro ya viene todo en una
   carpeta que se llama igual, no la mete en otra.
   Mientras tanto verás «Extracción incompleta - …». La carpeta solo
-  recibe su nombre cuando no falta nada. Si la cancelas o algo falla a
-  medias, lo que había salido va a la Papelera. Si no cabe en ella, o la
-  unidad no tiene, se queda ahí con ese nombre y puedes borrarla.
+  recibe su nombre cuando no falta nada. Si cancelas, el panel descarta
+  el archivo que estaba escribiendo y lleva los ya terminados a la
+  Papelera. Si el zip está dañado, lo recuperado puede estar incompleto.
+  Si la unidad no tiene Papelera o no cabe todo, revisa «Extracción
+  incompleta» en la carpeta de destino. El zip original se conserva.
   Los zip con contraseña, los 7z, los rar y los tar no se extraen desde
   el panel. Usa «Abrir con…».
   Lo que viene en un zip descargado de Internet queda marcado también
