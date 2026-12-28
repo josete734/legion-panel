@@ -456,6 +456,45 @@ fn practice_only_counts_distinct_touches_and_reset_is_local() {
 }
 
 #[test]
+fn practice_announces_all_ten_marks_without_changing_the_buttons() {
+    let mut s = Practice::default();
+    s.act(Action::NextTab);
+    let initial = s.frame(None, 1280, 800);
+    let targets = (ui::CARD..ui::CARD + 6).chain([ui::PREV, ui::NEXT, ui::BACK, ui::ACCEPT]);
+    for (i, id) in targets.enumerate() {
+        s.press(id);
+        s.press(id);
+        let frame = s.frame(None, 1280, 800);
+        let reset = frame.target(ui::EXTRA).unwrap();
+        assert_eq!(
+            reset.label(),
+            format!("Borrar las marcas. Zonas marcadas, {} de 10", i + 1)
+        );
+        let status = if i < 6 { ", marcada" } else { ", marcado" };
+        assert!(frame.target(id).unwrap().label().ends_with(status));
+        assert!(frame.same_commands(&initial.targets));
+    }
+    s.press(ui::EXTRA);
+    let reset = s.frame(None, 1280, 800);
+    assert_eq!(reset.targets, initial.targets);
+    assert!(
+        reset
+            .target(ui::EXTRA)
+            .unwrap()
+            .label()
+            .ends_with("0 de 10")
+    );
+    s.act(Action::Back);
+    assert!(
+        s.frame(None, 1280, 800)
+            .target(ui::BACK)
+            .unwrap()
+            .reading
+            .is_empty()
+    );
+}
+
+#[test]
 fn practice_requires_an_uninterrupted_armed_hold_to_exit() {
     let mut s = Practice::default();
     for t in (0..=2000).step_by(100) {

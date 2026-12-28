@@ -448,6 +448,10 @@ impl Practice {
             pen.px(0.64),
             "Borrar las marcas",
         );
+        pen.reading(
+            EXTRA,
+            format!(". Zonas marcadas, {count} de {}", Self::TARGETS),
+        );
         let h = pen.px(2.66);
         for i in 0..6 {
             let tile = pen.tile(i, 3, y, h);
@@ -463,7 +467,8 @@ impl Practice {
                 "Toca aquí"
             };
             pen.middle(Semi, 0.25, cx, tile.y + h - pen.px(0.42), h, p.text, text);
-            pen.item(i, tile, format!("Zona {}, {}", i + 1, text.to_lowercase()));
+            pen.item(i, tile, format!("Zona {}", i + 1));
+            pen.reading(CARD + i, format!(", {}", text.to_lowercase()));
         }
         let text = if count == Self::TARGETS {
             "Llegas a todo sin soltar la consola."
