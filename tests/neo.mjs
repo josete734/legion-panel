@@ -6,7 +6,7 @@ import { accept, answer, consult, endpoint, handshake, identity, transact } from
 const url = "wss://mini.example.ts.net";
 const token = randomUUID();
 const device = identity();
-const version = "0.17.0";
+const version = "0.17.1";
 const challenge = { nonce: randomUUID(), ts: Date.now() };
 const grant = { role: "operator", scopes: ["operator.talk", "operator.read"], deviceToken: token };
 const hello = { type: "hello-ok", protocol: 4, auth: grant };

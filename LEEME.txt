@@ -1,4 +1,4 @@
-LEGION PANEL 0.17.0   ·   WINDOWS 11 x64   ·   INSTALACIÓN Y PORTÁTIL
+LEGION PANEL 0.17.1   ·   WINDOWS 11 x64   ·   INSTALACIÓN Y PORTÁTIL
 
 Candidata local para usar con Explorer. El panel se abre a mano. Solo se
 añade al inicio de sesión si eliges esa opción aparte. Usa una versión
@@ -14,9 +14,11 @@ Si Windows bloquea un archivo, revisa su procedencia y su suma.
 
 INSTALAR PARA TU CUENTA
 
-1. Abre Legion-Instalar-0.17.0-win-x64.exe. Comprueba la carpeta indicada
-   y pulsa «Instalar 0.17.0 para mí». Puedes salir con «Cancelar» o B.
-   La ruta habitual es %LOCALAPPDATA%\Programs\Legion Panel 0.17.0.
+1. Abre Legion-Instalar-0.17.1-win-x64.exe. Comprueba la carpeta indicada
+   y pulsa «Instalar 0.17.1 para mí». Puedes salir con «Cancelar» o B.
+   La ruta habitual es %LOCALAPPDATA%\Programs\Legion Panel 0.17.1.
+   Si ya tienes la 0.17.0 instalada, la opción es «Instalar 0.17.1
+   y usarla en Inicio». Se conserva la 0.17.0 para volver a ella.
    Se crea un acceso en el menú Inicio de esta cuenta. Se conservan
    Explorer, la barra de Windows y las copias portátiles.
 2. Pulsa «Abrir el asistente» o abre Legion Panel desde Inicio más tarde.
@@ -26,7 +28,8 @@ INSTALAR PARA TU CUENTA
 
 PRIMER USO
 
-• El asistente aparece al abrir por primera vez la copia instalada.
+• El asistente aparece en el primer uso de la instalación. Una
+  actualización respeta la bienvenida ya completada en esta cuenta.
   «Ahora no» permite salir. Para volver, abre Ajustes → Preferencias →
   Asistente inicial. Solo se guarda el cierre del asistente. Los
   resultados y la frase de la prueba de voz no se guardan en disco.
@@ -230,7 +233,7 @@ ocupa el sitio de la barra de Windows.
 
 BANDEJA DEL SISTEMA
 
-La prueba «Bandeja sin Explorer» de la versión 0.17.0 se distribuye
+La prueba «Bandeja sin Explorer» de la versión 0.17.1 se distribuye
 por separado en Legion-Bandeja. No hace falta instalarla para usar
 el panel. El receptor de prueba nunca se inicia desde el panel.
 
@@ -708,18 +711,19 @@ ENTREGA Y RETIRADA
 En PowerShell, desde la carpeta de la descarga, calcula la suma del
 archivo que vas a usar y compárala con el .sha256 externo correspondiente.
 
-    Get-FileHash .\Legion-Instalar-0.17.0-win-x64.exe -Algorithm SHA256
-    Get-FileHash .\Legion-Panel-0.17.0-win-x64.zip -Algorithm SHA256
+    Get-FileHash .\Legion-Instalar-0.17.1-win-x64.exe -Algorithm SHA256
+    Get-FileHash .\Legion-Panel-0.17.1-win-x64.zip -Algorithm SHA256
 
 Si no coincide, detente. Para verificar también el contenido interno
 del instalador sin abrir la interfaz puedes usar este comando.
 
-    (Start-Process .\Legion-Instalar-0.17.0-win-x64.exe -ArgumentList '--comprobar' -Wait -PassThru).ExitCode
+    (Start-Process .\Legion-Instalar-0.17.1-win-x64.exe -ArgumentList '--comprobar' -Wait -PassThru).ExitCode
 
 Solo 0 indica una verificación correcta. Este modo no instala nada.
 
-Si elegiste el ZIP, extrae el paquete completo. Desde la nueva carpeta local puedes comprobar los
-once archivos de SHA256SUMS.txt sin ejecutar scripts ni elevar permisos.
+Si elegiste el ZIP, extrae el paquete completo. Desde la nueva carpeta
+local puedes comprobar los once archivos de SHA256SUMS.txt sin ejecutar
+scripts ni elevar permisos.
 
     .\Laboratorio.exe verificar
 
