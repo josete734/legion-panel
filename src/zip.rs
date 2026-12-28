@@ -117,11 +117,11 @@ impl<'a> Archive<'a> {
             }
             Some(member)
         })
-        // What only a Mac understands of the others.
+        // The folder that they all go in, and what only a Mac understands.
         .filter(|member| {
             !member
                 .as_ref()
-                .is_ok_and(|m| m.path.first().is_some_and(|name| name == "__MACOSX"))
+                .is_ok_and(|m| m.path.first().is_none_or(|name| name == "__MACOSX"))
         })
     }
 
@@ -530,6 +530,7 @@ fn inflate(
         fresh: 0,
         keep,
     };
+    let mut blocks = 0_u64;
     loop {
         let last = bits.take(1)? == 1;
         match bits.take(2)? {
@@ -556,7 +557,9 @@ fn inflate(
             }
             _ => return Err(BROKEN),
         }
-        if last || out.data.len() >= WINDOW + PIECE {
+        // Even one with nothing in it takes its time, and it may be cancelled.
+        blocks += 1;
+        if last || blocks.is_multiple_of(1024) || out.data.len() >= WINDOW + PIECE {
             out.flush()?;
         }
         if last {
@@ -720,6 +723,7 @@ pub(super) mod made {
 #[cfg(test)]
 mod tests {
     use super::{
+        super::CANCELLED,
         made::{Member as Made, member, put, zip},
         *,
     };
@@ -982,6 +986,16 @@ mod tests {
         let bomb = archive.members().next().unwrap().unwrap();
         let mut keep = |_: &[u8]| panic!("it is over");
         assert_eq!(archive.read(&bomb, &mut keep), Err(BROKEN));
+    }
+
+    #[test]
+    fn it_stops_when_told_even_if_nothing_comes_out() {
+        // Four blocks that only say that they are over, again and again.
+        let nothing = [2, 8, 32, 128, 0].repeat(40_000);
+        let mut rest = &nothing[..];
+        let stop = inflate(&mut rest, false, &mut |_| Err(CANCELLED));
+        assert_eq!(stop, Err(CANCELLED));
+        assert!(!rest.is_empty());
     }
 
     /// The panel would close with it.

@@ -1129,11 +1129,14 @@ const NESTED: &str = "No puedes copiar una carpeta dentro de sí misma.";
 const NESTED_MOVE: &str = "No puedes mover una carpeta dentro de sí misma.";
 const INCOMPLETE: &str = "Copia sin terminar. Revisa «Copia incompleta» en el destino.";
 const UNFINISHED: &str = "Sin terminar. Revisa «Extracción incompleta» en la carpeta.";
+const FULL: &str = "No hay espacio suficiente.";
 const PROTECTED: &str = "Tiene contraseña. Ábrelo con la aplicación que lo creó.";
 const FOREIGN: &str = "El panel no sabe extraer este ZIP. Ábrelo con otra aplicación.";
 const BROKEN: &str = "Está dañado o incompleto. No se ha extraído.";
 const BROKEN_OFF: &str = "Está dañado o incompleto. Lo que ha salido está en la Papelera.";
 const CANCELLED_OFF: &str = "Extracción cancelada. Lo que ha salido está en la Papelera.";
+const HALTED_OFF: &str = "No se ha podido terminar. Lo que ha salido está en la Papelera.";
+const FULL_OFF: &str = "No hay espacio suficiente. Lo que ha salido está en la Papelera.";
 const EMPTY: &str = "Este ZIP está vacío.";
 const UNFOLLOWED: &str = "No se puede enseñar entero a dónde lleva. No se abre desde aquí.";
 const EMPTIED: &str = "Ya no está en la Papelera.";
@@ -1148,7 +1151,7 @@ fn error(e: io::Error) -> &'static str {
             "Acceso denegado. Comprueba los permisos o si está en uso."
         }
         io::ErrorKind::NotFound => STALE,
-        io::ErrorKind::StorageFull => "No hay espacio suficiente.",
+        io::ErrorKind::StorageFull => FULL,
         io::ErrorKind::CrossesDevices => VOLUME,
         io::ErrorKind::Interrupted => CANCELLED,
         _ => "No se pudo completar. Comprueba si el elemento está en uso.",
@@ -1694,7 +1697,8 @@ fn extract(
     let zone = os::zone(source).map_err(error)?;
     let archive = zip::Archive::open(file)?;
     // Nothing is written before all of its index has been understood.
-    let (mut bytes, mut files, mut all_in) = (0_u128, 0, true);
+    let (mut bytes, mut items, mut all_in) = (0_u128, 0, true);
+    let mut before = Vec::new();
     for member in archive.members() {
         let member = member?;
         // As deep as anyone goes on purpose. More would not fit in a path.
@@ -1704,16 +1708,19 @@ fn extract(
         all_in &= (member.folder || member.path.len() > 1)
             && member.path.first().map(|name| name.to_lowercase()) == Some(same.to_lowercase());
         bytes += u128::from(member.size);
-        files += 1;
+        // With the folders down to it, except those that the one before has.
+        let known = member.path.iter().zip(&before).take_while(|(a, b)| a == b);
+        items += (member.path.len() - known.count()) as u128;
+        before = member.path;
     }
-    if files == 0 {
+    if items == 0 {
         return Err(EMPTY);
     }
     let parent = target.parent().ok_or(INVALID)?;
     // Each one takes up whole clusters, and Windows needs some for itself.
-    let needed = bytes + files * 4096 + (256 << 20);
+    let needed = bytes + items * 4096 + (256 << 20);
     if needed > u128::from(os::free(parent).map_err(error)?) {
-        return Err(error(io::ErrorKind::StorageFull.into()));
+        return Err(FULL);
     }
     let stage = incomplete(parent, "Extracción")?;
     fs::create_dir(&stage).map_err(error)?;
@@ -1741,6 +1748,10 @@ fn extract(
             }
             if let Some(name) = name {
                 let (path, mut file) = create(&folder, name).map_err(error)?;
+                // Before its content, or stopping halfway would leave it out.
+                if let Some(zone) = zone {
+                    os::mark(&path, zone).map_err(error)?;
+                }
                 archive.read(&member, &mut |piece| {
                     if !allowed() {
                         return Err(CANCELLED);
@@ -1750,9 +1761,6 @@ fn extract(
                     count.update(0);
                     Ok(())
                 })?;
-                if let Some(zone) = zone {
-                    os::mark(&path, zone).map_err(error)?;
-                }
                 if let Some(time) = member.modified {
                     // The file is good without its date.
                     let _ = file.set_modified(time);
@@ -1762,9 +1770,19 @@ fn extract(
         }
         Ok(())
     };
-    let Err(why) = write() else {
-        progress.publish(CopyStage::Checking);
-        return publish(&output, &stage, target, permitted).ok_or(UNFINISHED);
+    let why = match write() {
+        Ok(()) => {
+            progress.publish(CopyStage::Checking);
+            if publish(&output, &stage, target, permitted).is_some() {
+                return Ok(());
+            }
+            // Whole, and only its name is missing.
+            if permitted() {
+                return Err(UNFINISHED);
+            }
+            CANCELLED
+        }
+        Err(why) => why,
     };
     drop(output);
     // The ZIP still has it all, so it is only in the way. Not even that is
@@ -1777,7 +1795,8 @@ fn extract(
     Err(match why {
         BROKEN => BROKEN_OFF,
         CANCELLED => CANCELLED_OFF,
-        why => why,
+        FULL => FULL_OFF,
+        _ => HALTED_OFF,
     })
 }
 
@@ -3727,6 +3746,7 @@ mod tests {
     fn a_folder_with_the_name_of_the_zip_does_not_go_inside_another() {
         for (members, expected) in [
             (["viaje/", "Viaje/Mar/a"], "Mar/a"),
+            (["./", "Viaje/Mar/a"], "Mar/a"),
             (["Otro/", "Otro/Mar/a"], "Otro/Mar/a"),
             (["b", "Viaje/a"], "Viaje/a"),
             // A file is not a folder.
@@ -3752,14 +3772,14 @@ mod tests {
             change(&mut made);
             zip::made::zip(&[member("a", "x"), made], true)
         };
-        let room = error(io::ErrorKind::StorageFull.into());
         for (bytes, why) in [
             (one(|made| made.flags = 1), PROTECTED),
             (one(|made| made.method = 14), FOREIGN),
-            (one(|made| made.size = u64::MAX), room),
+            (one(|made| made.size = u64::MAX), FULL),
             (one(|made| made.name = b"a/".repeat(9999)), TOO_DEEP),
             (zip::made::zip(&[], false), EMPTY),
             (zip::made::zip(&[member("__MACOSX/a", "x")], false), EMPTY),
+            (zip::made::zip(&[member("./", "")], false), EMPTY),
             (good[..good.len() - 1].into(), BROKEN),
         ] {
             let (dir, folder, op) = zipped(&bytes);
@@ -3778,6 +3798,21 @@ mod tests {
     }
 
     #[test]
+    fn the_folders_that_a_zip_brings_need_room_too() {
+        let deep = "a/".repeat(100);
+        // Two files, and the folders once: not even one more byte fits.
+        let limit = u64::MAX - (256 << 20) - 102 * 4096 - 1;
+        for (size, why) in [(limit, BROKEN_OFF), (limit + 1, FULL)] {
+            let mut huge = member(format!("{deep}huge"), "");
+            huge.size = size;
+            let members = [member(format!("{deep}b"), "x"), huge];
+            let (dir, folder, op) = zipped(&zip::made::zip(&members, true));
+            assert_eq!(folder.apply(op, &|| true), Err(why));
+            assert_eq!(names(&dir.0), ["Viaje.zip"]);
+        }
+    }
+
+    #[test]
     fn what_came_out_of_a_damaged_or_cancelled_zip_goes_to_the_bin() {
         let mut bad = member("Fotos/b", "damaged");
         bad.crc ^= 1;
@@ -3788,10 +3823,12 @@ mod tests {
         let round = [5, 163, 96, 20, 140, 130, 81, 48, 10, 70, 193, 40, 24];
         let mut long = member("0", [&[99, 24][..], &round.repeat(130_000)].concat());
         (long.method, long.size) = (8, 1 << 28);
+        let file_and_folder = [member("a", "x"), member("a/b", "")];
         for (members, stop, why) in [
             (&damaged[..], false, BROKEN_OFF),
             (&many, true, CANCELLED_OFF),
             (&[long], true, CANCELLED_OFF),
+            (&file_and_folder, false, HALTED_OFF),
         ] {
             let (dir, folder, op) = zipped(&zip::made::zip(members, false));
             let written = || {
@@ -3808,6 +3845,8 @@ mod tests {
             if stop {
                 assert!(names(&bin).len() < many.len());
                 assert!(fs::metadata(bin.join("0")).unwrap().len() < 1 << 27);
+            } else if why == HALTED_OFF {
+                assert_eq!(names(&bin), ["a"]);
             } else {
                 assert_eq!(names(&bin), ["Fotos"]);
                 assert_eq!(fs::read(bin.join("Fotos/a")).unwrap(), b"good");
@@ -3818,13 +3857,29 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_extraction_can_still_be_cancelled() {
+        let (dir, folder, op) = zipped(&zip::made::zip(&[member("a", "x")], false));
+        let progress = CopyProgress::default();
+        let permit = || progress.current() != CopyStage::Checking;
+        let done = folder.change_with_progress(op, &permit, &progress);
+        assert_eq!(done.unwrap_err(), CANCELLED_OFF);
+        assert_eq!(names(&dir.0), ["Viaje.zip"]);
+        assert_eq!(
+            names(&pretend::BIN.with_borrow(|all| all[0].clone())),
+            ["a"]
+        );
+    }
+
+    #[test]
     fn a_whole_extraction_that_loses_its_name_stays_where_it_is() {
         let (dir, folder, op) = zipped(&zip::made::zip(&[member("a", "x")], false));
         let stage = || names(&dir.0).into_iter().find(|n| n.starts_with(STAGE));
         // Another takes it when there is nothing left to write.
         let permit = || {
-            let done = stage().is_some_and(|name| dir.0.join(name).join("a").exists());
-            !done || fs::create_dir(dir.0.join("Viaje")).is_ok()
+            if stage().is_some_and(|name| dir.0.join(name).join("a").exists()) {
+                let _ = fs::create_dir(dir.0.join("Viaje"));
+            }
+            true
         };
         assert_eq!(folder.apply(op, &permit), Err(UNFINISHED));
         assert_eq!(
@@ -3878,6 +3933,22 @@ mod tests {
         let folder = b.item(0).unwrap();
         assert_eq!(folder.label(), "carpeta.zip");
         assert!(folder.is_dir() && b.extract(folder).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn not_even_what_fails_halfway_loses_that_it_is_from_the_internet() {
+        let mut lie = member("instalar.exe", "MZ");
+        lie.crc ^= 1;
+        let (dir, _, _) = zipped(&zip::made::zip(&[lie], false));
+        let stream = dir.0.join("Viaje.zip:Zone.Identifier");
+        fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        let b = dir.browser();
+        let op = b.extract(b.item(0).unwrap()).unwrap();
+        assert_eq!(b.location.apply(op, &|| true), Err(BROKEN_OFF));
+        let path = pretend::BIN.with_borrow(|all| all[0].join("instalar.exe"));
+        assert_eq!(fs::read(&path).unwrap(), b"MZ");
+        assert_eq!(os::zone(&path).unwrap(), Some(3));
     }
 
     #[cfg(windows)]

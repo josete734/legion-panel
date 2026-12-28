@@ -297,8 +297,9 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   él y con su nombre. El zip no cambia. Si dentro ya viene todo en una
   carpeta que se llama igual, no la mete en otra.
   Mientras tanto verás «Extracción incompleta - …». La carpeta solo
-  recibe su nombre cuando no falta nada. Si la cancelas o el zip está
-  dañado, lo que había salido va a la Papelera.
+  recibe su nombre cuando no falta nada. Si la cancelas o algo falla a
+  medias, lo que había salido va a la Papelera. Si no cabe en ella, se
+  queda ahí con ese nombre y puedes borrarla.
   Los zip con contraseña, los 7z, los rar y los tar no se extraen desde
   el panel. Usa «Abrir con…».
   Lo que viene en un zip descargado de Internet queda marcado también
@@ -335,9 +336,10 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   volver, el panel dice en qué quedó y deja deshacer lo ya hecho.
 • Mientras copia o extrae puedes navegar, buscar y abrir archivos, pero
   no confirmar otro cambio. «Salir del panel», «Salir del ensayo» y
-  probar el escritorio avisan: «Hay una copia en curso. Espera o
-  cancélala antes.» Fuera del ensayo pasa lo mismo al abrir un juego, o
-  un acceso directo a un juego, porque para eso se cierra el panel.
+  probar el escritorio avisan de que hay una copia o una extracción en
+  curso: espera o cancélala antes. Fuera del ensayo pasa lo mismo al
+  abrir un juego, o un acceso directo a un juego, porque para eso se
+  cierra el panel.
 • La copia y la extracción se cortan si las cancelas, si abres Cometa o
   si el panel se cierra. Alt + F4 y Ctrl + Mayús + F11 lo cierran sin
   preguntar.

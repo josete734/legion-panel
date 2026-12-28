@@ -52,12 +52,12 @@ El panel funciona sin instalador, servicio ni inicio automático. Para retirarlo
 - **Seleccionar varios**, en Acciones o con **Ctrl + Espacio**, permite copiar, mover o enviar a la Papelera todo lo marcado de una vez. Si algo falla, el panel se detiene ahí y dice cuántos llevaba.
 - **Buscar en las subcarpetas** sigue con lo que hayas escrito en el filtro de una carpeta. Con el mando, cierra el teclado y pulsa **X**. Con el orden Nombre, cada resultado dice en qué carpeta está, e **Ir a su carpeta** te lleva hasta él. Se comparan los nombres durante ocho segundos como mucho.
 - **Duplicar** crea una copia junto al original. Conserva la extensión y propone un nombre libre antes de pedir confirmación.
-- **Extraer todo**, en las acciones de un ZIP, saca lo que contiene a una carpeta nueva junto a él. La carpeta solo recibe su nombre cuando no falta nada. Si lo cancelas o el ZIP está dañado, lo que había salido va a la Papelera.
-- **Abrir** y **Abrir con…** encabezan las acciones de un archivo, para los tipos que el panel admite. Antes de abrir nada pide confirmación.
+- **Extraer todo**, en las acciones de un ZIP, saca lo que contiene a una carpeta nueva junto a él. La carpeta solo recibe su nombre cuando no falta nada. Si lo cancelas o algo falla a medias, lo que había salido va a la Papelera. Si no cabe en ella, se queda como «Extracción incompleta».
+- **Abrir** y **Abrir con…** encabezan las acciones de un archivo, para los tipos que el panel admite. En un ZIP, antes va **Extraer todo**. Nada se abre sin confirmarlo.
 - **Enviar a la Papelera**, en Acciones o con **Supr**, pide confirmación. Lo que no cabe en la Papelera no se borra. El panel nunca la vacía ni borra para siempre.
 - **Ctrl + Z** permite deshacer el último borrado, traslado o cambio de nombre desde la carpeta afectada, hasta que hagas otro cambio o salgas del panel. Si eran varios, vuelven todos. Si el nombre está ocupado, el panel deja los dos elementos como están.
 - **Ctrl + N** crea un archivo de texto vacío y **Ctrl + Mayús + N** una carpeta. La operación siempre pide confirmación.
-- **Copiar, Duplicar y Extraer todo siguen en segundo plano**, aunque ocultes el panel o cambies de aplicación. **Volver** no cancela; para eso está **Cancelar copia**. Mientras se copia, el destino muestra «Copia incompleta» y el nombre definitivo solo aparece al acabar.
+- **Copiar, Duplicar y Extraer todo siguen en segundo plano**, aunque ocultes el panel o cambies de aplicación. **Volver** no cancela; para eso está **Cancelar copia** o **Cancelar extracción**. Mientras tanto, el destino muestra «Copia incompleta» o «Extracción incompleta», y el nombre definitivo solo aparece al acabar.
 
 ## Escribir y dictar
 
