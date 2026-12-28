@@ -43,8 +43,14 @@ pub enum Command {
     CloseTab,
     OnePane,
     TwoPanes,
-    /// To the dialog of Windows, that turns it off or restarts it.
+    Back,
+    IconSelect,
+    IconMenu,
+    IconWindows,
     Power,
+    TurnOff,
+    Restart,
+    ConfirmPower,
     /// Ends the desktop. What was behind it goes on.
     Leave,
 }
@@ -92,6 +98,13 @@ impl Command {
             OnePane => ("Una lista grande", icons::APP_WINDOW),
             TwoPanes => ("Dos paneles en horizontal", icons::LAYERS),
             Power => ("Apagar o reiniciar…", icons::POWER),
+            Back => ("Volver", icons::ARROW_LEFT),
+            TurnOff => ("Apagar el equipo…", icons::POWER),
+            Restart => ("Reiniciar el equipo…", icons::ROTATE_CCW),
+            ConfirmPower => ("Confirmar ahora", icons::POWER),
+            IconSelect => ("Activar icono", icons::ARROW_UP_RIGHT),
+            IconMenu => ("Menú del icono", icons::LAYERS),
+            IconWindows => ("Ver ventanas", icons::APP_WINDOW),
             Leave => ("Salir del escritorio", icons::LOG_OUT),
         }
     }
@@ -105,6 +118,8 @@ pub enum Target {
     Marked(Vec<Item>),
     Directory,
     Desktop,
+    TrayIcon(Box<crate::tray_host::Notification>),
+    ConfirmPower(crate::launch::PowerAction),
 }
 #[derive(Clone, Debug)]
 pub struct Menu {
@@ -114,6 +129,46 @@ pub struct Menu {
     pub entries: Vec<Command>,
 }
 impl Menu {
+    pub fn tray_icon(icon: crate::tray_host::Notification, windows: bool) -> Self {
+        use Command::*;
+        let mut entries = vec![Back];
+        if windows {
+            entries.push(IconWindows);
+        }
+        if icon.interactive {
+            entries.extend([IconSelect, IconMenu]);
+        }
+        Self {
+            title: icon.label.clone(),
+            note: "Bandeja".into(),
+            target: Target::TrayIcon(Box::new(icon)),
+            entries,
+        }
+    }
+
+    pub fn power(action: Option<crate::launch::PowerAction>) -> Self {
+        use crate::launch::PowerAction;
+        use Command::*;
+        match action {
+            None => Self {
+                title: "Energía".into(),
+                note: String::new(),
+                target: Target::Desktop,
+                entries: vec![Back, TurnOff, Restart],
+            },
+            Some(action) => Self {
+                title: match action {
+                    PowerAction::TurnOff => "¿Apagar el equipo?",
+                    PowerAction::Restart => "¿Reiniciar el equipo?",
+                }
+                .into(),
+                note: "Guarda tu trabajo".into(),
+                target: Target::ConfirmPower(action),
+                entries: vec![Back, ConfirmPower],
+            },
+        }
+    }
+
     pub fn window(w: Window, name: String, maximized: bool, minimized: bool, game: bool) -> Self {
         use Command::*;
         let mut entries = vec![Activate];
@@ -218,7 +273,7 @@ impl Menu {
             if b.is_search() {
                 entries.push(Locate);
             }
-            if !item.is_dir() {
+            if !item.is_dir() && !b.network() {
                 entries.push(Reveal);
             }
             entries.push(Copy);
@@ -249,7 +304,10 @@ impl Menu {
             entries.push(Sort);
         }
         if index.is_none() {
-            entries.extend([Refresh, ShowFolder]);
+            entries.push(Refresh);
+            if !b.network() {
+                entries.push(ShowFolder);
+            }
         }
         Some(Self {
             title,
@@ -422,6 +480,17 @@ impl Request {
                 "Crear",
             ),
         }
+    }
+}
+#[test]
+fn both_power_steps_start_on_back_and_retain_the_selected_action() {
+    use crate::launch::PowerAction;
+    use Command::*;
+    assert_eq!(Menu::power(None).entries, [Back, TurnOff, Restart]);
+    for action in [PowerAction::TurnOff, PowerAction::Restart] {
+        let menu = Menu::power(Some(action));
+        assert_eq!(menu.entries, [Back, ConfirmPower]);
+        assert!(matches!(menu.target, Target::ConfirmPower(selected) if selected == action));
     }
 }
 

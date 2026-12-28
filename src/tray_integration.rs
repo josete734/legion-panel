@@ -11,8 +11,8 @@ use windows_sys::{
             Threading::GetCurrentThreadId,
         },
         UI::Shell::{
-            NIF_ICON, NIF_STATE, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIS_HIDDEN,
-            NOTIFYICONDATAW, Shell_NotifyIconW,
+            NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_STATE, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+            NIM_SETVERSION, NIS_HIDDEN, NOTIFYICONDATAW, Shell_NotifyIconW,
         },
     },
     core::GUID,
@@ -153,7 +153,8 @@ fn native_notification_lifetime() {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
             uID: 7,
-            uFlags: NIF_ICON,
+            uFlags: NIF_ICON | NIF_MESSAGE | NIF_INFO,
+            uCallbackMessage: WM_APP + 33,
             ..Default::default()
         };
         unsafe {
@@ -165,6 +166,7 @@ fn native_notification_lifetime() {
             assert_eq!(rescue::test_tray(std::process::id()), None);
             // Even a verified peer must not qualify as an interactive panel.
             assert_eq!(rescue::panel_tray(receiver), None);
+            data.szInfo[0] = b'!' as u16;
             data.hIcon = LoadIconW(null_mut(), IDI_INFORMATION);
             assert_ne!(
                 Shell_NotifyIconW(NIM_ADD, &data),
@@ -172,6 +174,19 @@ fn native_notification_lifetime() {
                 "add {}",
                 GetLastError()
             );
+            // Only our private owner receives these two synthetic actions.
+            for event in [WM_LBUTTONUP, WM_RBUTTONUP] {
+                let mut msg = MSG::default();
+                let until = Instant::now() + Duration::from_secs(3);
+                while PeekMessageW(&mut msg, hwnd, WM_APP + 33, WM_APP + 33, PM_REMOVE) == 0 {
+                    assert!(Instant::now() < until, "missing icon action");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(
+                    (msg.message, msg.wParam, msg.lParam),
+                    (WM_APP + 33, 7, event as isize)
+                );
+            }
             data.uFlags = NIF_STATE;
             data.dwState = NIS_HIDDEN;
             data.dwStateMask = NIS_HIDDEN;
@@ -260,6 +275,7 @@ fn native_notification_lifetime() {
         .spawn()
         .unwrap();
     PID.set(child.id());
+    let mut activated = false;
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
         if let Some(result) = child.try_wait().unwrap() {
@@ -272,8 +288,31 @@ fn native_notification_lifetime() {
                 DispatchMessageW(&msg);
             }
         }
+        if !activated
+            && let Some(icon) =
+                SEEN.with(|log| log.borrow().first().and_then(|v| v.first().cloned()))
+        {
+            let mut entries = book.lock().unwrap();
+            let owner = icon.owner();
+            assert_eq!(owner.pid, child.id());
+            assert!(entries.take_alert() == Some(owner));
+            assert!(entries.take_alert().is_none());
+            for context in [false, true] {
+                let (code, wp, lp) = entries.event(&icon, context, (0, 0)).unwrap();
+                let target = owner.hwnd as i32 as isize as HWND;
+                let mut pid = 0;
+                assert_eq!(
+                    unsafe { GetWindowThreadProcessId(target, &mut pid) },
+                    owner.tid
+                );
+                assert!(pid == child.id() && member(target));
+                assert_ne!(unsafe { PostMessageW(target, code, wp, lp) }, 0);
+            }
+            activated = true;
+        }
         thread::sleep(Duration::from_millis(5));
     };
+    assert!(activated);
     INBOX.with(|slot| slot.borrow_mut().take());
     assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);
     assert_eq!(rescue::test_tray(std::process::id()), None);

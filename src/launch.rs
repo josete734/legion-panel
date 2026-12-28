@@ -749,6 +749,67 @@ pub fn end_session(permit: impl Fn() -> bool) -> bool {
     os::end_session(&permit)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PowerAction {
+    TurnOff,
+    Restart,
+}
+
+impl PowerAction {
+    // Positive timeouts imply /f on Windows. Do not force-close applications.
+    pub fn arguments(self) -> [&'static str; 3] {
+        [
+            match self {
+                Self::TurnOff => "/s",
+                Self::Restart => "/r",
+            },
+            "/t",
+            "0",
+        ]
+    }
+
+    #[cfg(windows)]
+    pub fn request(self, permitted: impl Fn() -> bool) -> bool {
+        #[cfg(test)]
+        {
+            let _ = (self, permitted);
+            false
+        }
+        #[cfg(not(test))]
+        {
+            use std::{
+                ffi::OsString,
+                os::windows::{ffi::OsStringExt, process::CommandExt},
+                path::PathBuf,
+            };
+            use windows_sys::Win32::System::{
+                SystemInformation::GetSystemDirectoryW, Threading::CREATE_NO_WINDOW,
+            };
+            let mut path = [0u16; 512];
+            // SAFETY: the buffer length is in WCHARs. Do not consult PATH or environment variables.
+            let len = unsafe { GetSystemDirectoryW(path.as_mut_ptr(), path.len() as u32) } as usize;
+            if len == 0 || len >= path.len() {
+                return false;
+            }
+            let root = PathBuf::from(OsString::from_wide(&path[..len]));
+            root.is_absolute()
+                && permitted()
+                && std::process::Command::new(root.join("shutdown.exe"))
+                    .current_dir(root)
+                    .args(self.arguments())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status()
+                    .is_ok_and(|s| s.success())
+        }
+    }
+}
+
+#[test]
+fn power_choices_never_supply_force_or_remote_options() {
+    assert_eq!(PowerAction::TurnOff.arguments(), ["/s", "/t", "0"]);
+    assert_eq!(PowerAction::Restart.arguments(), ["/r", "/t", "0"]);
+}
+
 pub(crate) fn normalize(s: &str) -> String {
     s.to_lowercase()
         .chars()

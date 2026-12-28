@@ -19,16 +19,16 @@
 
 [![Inicio con el tema Cobalto, cuatro favoritos y barra plegable](assets/desktop.webp)](https://github.com/josete734/legion-panel/releases/tag/v0.14.1)
 
-> **0.17.1 en pruebas locales.** La descarga pública y el vídeo de arriba siguen en la 0.14.1. El [informe de la candidata](DESARROLLO.md#estado-de-0171) recoge las pruebas y los límites.
+> **0.18.0 en pruebas locales.** La descarga pública y el vídeo de arriba siguen en la 0.14.1. El [informe de la candidata](DESARROLLO.md#estado-de-0180) recoge las pruebas y los límites.
 
 Para la Legion Go 8APU1 con Windows 11 y procesador x86-64-v3. El panel convive con Explorer. Los ejecutables carecen de firma. Mantén activas las protecciones de Windows y comprueba la procedencia y la suma del archivo antes de abrirlo.
 
-## Primer uso de la 0.17.1
+## Primer uso de la 0.18.0
 
 Elige entre instalación y portátil. Cierra antes Cometa, incluso en modo demo, y sal de cualquier otra copia desde Ajustes.
 
-- **Instalación para tu cuenta.** Abre `Legion-Instalar-0.17.1-win-x64.exe` sin elevar permisos. Revisa la ubicación, elige **Instalar 0.17.1 para mí** y luego **Abrir el asistente**. También puedes abrirlo después desde el menú Inicio. El panel solo se abrirá al iniciar sesión si lo activas aparte.
-- **Actualizar desde la 0.17.0 instalada.** Elige **Instalar 0.17.1 y usarla en Inicio**. La versión anterior queda en su carpeta y el acceso de Inicio pasa a la nueva. La bienvenida ya completada se conserva. Para volver, sal del panel y abre el instalador de la 0.17.1. Elige **Volver a 0.17.0**.
+- **Instalación para tu cuenta.** Abre `Legion-Instalar-0.18.0-win-x64.exe` sin elevar permisos. Revisa la ubicación, elige **Instalar 0.18.0 para mí** y luego **Abrir el asistente**. También puedes abrirlo después desde el menú Inicio. El panel solo se abrirá al iniciar sesión si lo activas aparte.
+- **Actualizar desde la 0.17.1 instalada.** Elige **Instalar 0.18.0 y usarla en Inicio**. La versión anterior queda en su carpeta y el acceso de Inicio pasa a la nueva. La bienvenida ya completada se conserva. Para volver, sal del panel y abre el instalador de la 0.18.0. Elige **Volver a 0.17.1**.
 - **Portátil.** Extrae el ZIP en una carpeta nueva. Comprueba los once archivos con `.\Laboratorio.exe verificar`. Abre `legion-panel.exe` y entra en **Ajustes → Preferencias → Asistente inicial**. El comando `.\legion-panel.exe --configurar` abre el asistente incluso si esa misma copia está oculta.
 
 **Comprobar equipo** revisa Windows, el paquete, Explorer, el inicio de sesión, los atajos y una copia de 32 KiB en la carpeta temporal. En **Mandos y tacto**, elige **Ya hice Práctica** si ya lo comprobaste o **Abrir Práctica** si quieres probar los controles. Puedes saltar el micrófono, la salida de audio y la conexión a Neo por separado. El resumen distingue lo probado de lo pendiente. **Ahora no** permite aplazar la guía.
@@ -175,9 +175,9 @@ Una ventana del panel tapa la barra de tareas de Windows y la barra del panel oc
 
 **La bandeja tiene dos modos.** Con Explorer activo puedes consultar los botones visibles compatibles de Windows. El receptor alternativo solo se inicia bajo una configuración de escritorio específica y sin las dos ventanas del shell de Windows. Se ha probado la recepción de iconos entre dos procesos en un escritorio aislado. La prueba visual [Bandeja sin Explorer](BANDEJA.md) se [descarga aparte](https://github.com/josete734/legion-panel/releases/download/v0.14.1/Legion-Bandeja-0.14.1-win-x64.zip).
 
-**Aún necesitas Explorer.** Queda pendiente comprobar un inicio de sesión real sin él y la recuperación tras fallos. El receptor permite volver a ventanas existentes. Faltan menús de terceros, aplicaciones que solo tienen icono y avisos emergentes. Archivos no borra para siempre ni gestiona rutas de red. Consulta los [límites de Archivos](LEEME.txt) y el [protocolo de recuperación](LABORATORIO.md).
+**Qué añade la 0.18.0.** En el escritorio alternativo puedes activar iconos compatibles, pedir su menú y ver avisos clásicos sin el texto del mensaje. Archivos admite lectura y copia desde unidades SMB compatibles que ya tengan letra. Quedan por validar la compatibilidad con aplicaciones reales y la recuperación ante fallos al iniciar sesión sin Explorer. Consulta los [límites de Archivos](LEEME.txt) y el [protocolo de recuperación](LABORATORIO.md).
 
-**No configures el panel como único escritorio de la cuenta.** El paquete no cambia el shell de Windows ni crea servicios. Solo se abre al iniciar sesión si lo activas, con un acceso directo en tu carpeta Inicio que quitas desde el panel o desde Windows. Apagar o reiniciar requiere usar el diálogo de Windows. La candidata incluye una [herramienta de rescate separada](RESCATE.md) para una sesión de prueba.
+**Conserva una vía de vuelta a Windows.** El paquete no cambia el shell de Windows ni crea servicios. Solo se abre al iniciar sesión si lo activas, con un acceso directo en tu carpeta Inicio que quitas desde el panel o desde Windows. Para apagar o reiniciar se usa el diálogo de Windows con Explorer y una confirmación propia en el escritorio alternativo supervisado. Guarda la [herramienta de rescate](RESCATE.md) por separado.
 
 ---
 

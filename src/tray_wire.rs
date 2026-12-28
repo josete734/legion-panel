@@ -81,6 +81,32 @@ pub(crate) fn public_icon(dw_data: usize, bytes: &[u8]) -> Result<Packet, ParseE
     decode(dw_data, bytes, false)
 }
 
+/// Only used by the live, supervised receiver. No text, executable path,
+/// system message, pointer or registered broadcast is accepted as an action.
+pub(crate) fn live_icon(
+    dw_data: usize,
+    bytes: &[u8],
+) -> Result<(Packet, Option<bool>), ParseError> {
+    let mut packet = public_icon(dw_data, bytes)?;
+    let mut alert = None;
+    if matches!(packet.op, Operation::Add | Operation::Modify) {
+        if packet.flags & NIF_MESSAGE != 0 {
+            let code = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
+            // An unsupported replacement must also clear the old action.
+            packet.callback = Some(if (0x8000..=0xbfff).contains(&code) {
+                code
+            } else {
+                0
+            });
+        }
+        if packet.flags & 0x10 != 0 {
+            // szInfo begins after dwStateMask. Empty means withdraw.
+            alert = Some(bytes[296..298] != [0, 0]);
+        }
+    }
+    Ok((packet, alert))
+}
+
 fn decode(dw_data: usize, bytes: &[u8], fixture: bool) -> Result<Packet, ParseError> {
     if dw_data != 1 {
         return Err(ParseError::WrongChannel);

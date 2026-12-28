@@ -1,6 +1,7 @@
 //! Application icons for an explicitly selected alternative desktop. The
 //! receiver has its own queue so a stalled UI cannot hold the tray class
-//! during recovery. No sender-supplied path, label or callback is used.
+//! during recovery. No sender-supplied path or label is used. Activation
+//! requires a separate user action on a freshly verified registration.
 use crate::{
     area::Listing,
     desktop,
@@ -212,6 +213,42 @@ impl Reader {
             && desktop::session_executable(source.pid).is_some_and(|exe| icon.from_executable(&exe))
             && self.book.try_lock().is_ok_and(|b| b.contains(icon))
             && exclusive(self.handle as HWND)
+    }
+
+    pub fn activate(
+        &self,
+        icon: &Notification,
+        menu: bool,
+        pos: (i32, i32),
+        permitted: impl Fn() -> bool,
+    ) -> bool {
+        if !permitted() || !self.current(icon) {
+            return false;
+        }
+        let Some((code, wp, lp)) = self
+            .book
+            .try_lock()
+            .ok()
+            .and_then(|b| b.event(icon, menu, pos))
+        else {
+            return false;
+        };
+        let target = icon.owner();
+        if !permitted() || !self.current(icon) {
+            return false;
+        }
+        // No callback on receipt, no synchronous blocking of the foreground
+        // thread, no pointer arguments and no change to the message filter.
+        unsafe { PostMessageW(target.hwnd as i32 as isize as HWND, code, wp, lp) != 0 }
+    }
+
+    pub fn take_alert(&self) -> Option<String> {
+        let sender = self.book.try_lock().ok()?.take_alert()?;
+        if !valid(sender) || !exclusive(self.handle as HWND) {
+            return None;
+        }
+        let exe = desktop::session_executable(sender.pid)?;
+        crate::tray_host::display_name(&exe)
     }
 }
 

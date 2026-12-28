@@ -964,6 +964,9 @@ impl Item {
     }
 
     pub fn opening(&self) -> Option<Opening> {
+        if self.parent.network() {
+            return None;
+        }
         let opening = match self.extension()?.as_str() {
             "exe" | "msi" => Opening::Program,
             "lnk" | "url" => Opening::Shortcut,
@@ -978,9 +981,10 @@ impl Item {
     }
 
     pub fn can_open_with(&self) -> bool {
-        self.extension().is_some_and(|ext| {
-            !matches!(ext.as_str(), "exe" | "msi" | "lnk" | "url") && !script(&ext)
-        })
+        !self.parent.network()
+            && self.extension().is_some_and(|ext| {
+                !matches!(ext.as_str(), "exe" | "msi" | "lnk" | "url") && !script(&ext)
+            })
     }
 
     /// Where a shortcut leads, to say it before following it. Nothing for any
@@ -2852,8 +2856,12 @@ mod tests {
         }
         /// The same folder as the first level of a drive, that is plugged in.
         fn drive(&self, letter: u8, removable: bool) -> Browser {
+            self.mapped_drive(letter, removable, false)
+        }
+        fn mapped_drive(&self, letter: u8, removable: bool, network: bool) -> Browser {
             let volume = Volume {
                 removable,
+                network,
                 system: false,
                 guid_path: by_volume(&self.0),
                 ..Volume::sample(letter)
@@ -3874,6 +3882,42 @@ mod tests {
             .apply(Operation::Copy(folder), &|| true)
             .unwrap();
         assert_eq!(fs::read(pc.0.join("A/notes.txt")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn a_mapped_share_only_allows_reading_and_copying_out() {
+        let (source, local) = (Fixture::new(), Fixture::new());
+        fs::write(source.0.join("notes.txt"), b"reading only").unwrap();
+        let share = source.mapped_drive(b'Z', false, true);
+        let home = local.browser().location;
+        let item = share.item(0).unwrap();
+        assert!(share.network() && !item.can_open() && !item.can_open_with());
+        assert_eq!(
+            home.apply(Operation::Move(item.clone()), &|| true),
+            Err(READ_ONLY)
+        );
+        for op in [
+            Operation::CreateFolder("folder".into()),
+            Operation::Rename(item.clone(), "other.txt".into()),
+            Operation::Trash(item.clone()),
+        ] {
+            assert_eq!(share.location.apply(op, &|| true), Err(READ_ONLY));
+        }
+        home.apply(Operation::Copy(item.clone()), &|| true).unwrap();
+        for dir in [&local, &source] {
+            assert_eq!(names(&dir.0), ["notes.txt"]);
+            assert_eq!(fs::read(dir.0.join("notes.txt")).unwrap(), b"reading only");
+        }
+        PLUGGED.set(None);
+        let empty = Fixture::new();
+        assert_eq!(
+            empty
+                .browser()
+                .location
+                .apply(Operation::Copy(item), &|| true),
+            Err(STALE)
+        );
+        assert!(names(&empty.0).is_empty());
     }
 
     #[test]

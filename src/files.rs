@@ -1,4 +1,4 @@
-//! Local folder navigation. Reading a listing never opens its documents.
+//! Local folders and explicitly selected, already mapped SMB drives.
 //! Explicit operations use captured entries, never paths provided by the UI.
 use crate::{
     icons,
@@ -73,6 +73,7 @@ enum Source {
 struct Volume {
     letter: u8,
     removable: bool,
+    network: bool,
     /// The one with Windows.
     system: bool,
     guid_path: PathBuf,
@@ -726,6 +727,9 @@ impl Browser {
     pub fn is_kept(&self) -> bool {
         self.location.read_only() && !self.is_drive_list()
     }
+    pub fn network(&self) -> bool {
+        self.location.network()
+    }
     /// Whether what goes from here can come back.
     pub fn has_bin(&self) -> bool {
         self.location.has_bin()
@@ -832,6 +836,9 @@ impl Browser {
         }
         if self.is_search() {
             return found(count);
+        }
+        if self.network() {
+            return "Red · solo lectura".into();
         }
         if self.is_kept() {
             return "Solo lectura".into();
@@ -1166,6 +1173,48 @@ fn removable(kind: u32) -> Option<bool> {
     }
 }
 
+// Only existing SMB mappings. QueryDosDevice returns the local redirector
+// target. Do not query shares, prompt for credentials, or probe free space.
+#[cfg(any(windows, test))]
+fn mapped_share(letter: u8, target: &str) -> Option<Volume> {
+    let tail = target
+        .strip_prefix(r"\Device\LanmanRedirector\;")
+        .or_else(|| target.strip_prefix(r"\Device\Mup\;LanmanRedirector\;"))?;
+    let (device, path) = tail.split_once('\\')?;
+    let (drive, token) = device.split_once(':')?;
+    if drive.as_bytes() != [letter]
+        || !(b'C'..=b'Z').contains(&letter)
+        || token.is_empty()
+        || token.len() > 32
+        || !token.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let mut parts = path.split('\\');
+    let server = parts.next()?;
+    let share = parts.next()?;
+    if !server.as_bytes().first()?.is_ascii_alphanumeric()
+        || !server.as_bytes().last()?.is_ascii_alphanumeric()
+        || !server
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+        || server.contains("..")
+        || !valid_name(share)
+        || share.ends_with('$')
+        || !parts.all(valid_name)
+    {
+        return None;
+    }
+    Some(Volume {
+        letter,
+        removable: false,
+        system: false,
+        network: true,
+        guid_path: PathBuf::from(format!(r"\\{path}\")),
+        serial: 0,
+    })
+}
+
 #[cfg(all(windows, not(test)))]
 mod media {
     use super::*;
@@ -1247,8 +1296,9 @@ mod media {
                 return None;
             }
             let end = mapping.iter().position(|&x| x == 0)?;
-            if !disk_mapping(&String::from_utf16(&mapping[..end]).ok()?) {
-                return None;
+            let target = String::from_utf16(&mapping[..end]).ok()?;
+            if !disk_mapping(&target) {
+                return mapped_share(letter, &target);
             }
             let removable = removable(GetDriveTypeW(root.as_ptr()))?;
             if GetSystemWindowsDirectoryW(windows.as_mut_ptr(), windows.len() as u32) == 0
@@ -1278,6 +1328,7 @@ mod media {
             Some(Volume {
                 letter,
                 removable,
+                network: false,
                 system: [letter, letter.to_ascii_lowercase()].contains(&(windows[0] as u8)),
                 guid_path: name.into(),
                 serial,
@@ -1352,14 +1403,16 @@ fn drives(
         let Some(volume) = probe(letter) else {
             continue;
         };
-        let (kind, icon) = if volume.removable {
+        let (kind, icon) = if volume.network {
+            ("Red", icons::LAYERS)
+        } else if volume.removable {
             ("Extraíble", icons::PLUG)
         } else {
             ("Disco local", icons::LAYERS)
         };
         let title = format!("{kind} ({}:)", char::from(letter));
         list.entries.push(Entry {
-            space: space(&volume),
+            space: if volume.network { None } else { space(&volume) },
             ..Entry::folder(&title, icon, Source::Drive(Arc::new(volume)))
         });
     }
@@ -1372,6 +1425,7 @@ impl Volume {
         Self {
             letter,
             removable: letter == b'D',
+            network: false,
             system: letter == b'C',
             guid_path: format!("fake-{letter}").into(),
             serial: u32::from(letter),
@@ -1499,18 +1553,23 @@ impl Location {
         let Some(drive) = self.drive() else {
             return self.on_drives();
         };
-        drive.system
-            && match &self.folders()[2..] {
-                [] => true,
-                [first, rest @ ..] => {
-                    let is = |name| first.name.eq_ignore_ascii_case(name);
-                    KEPT.into_iter().any(is) || rest.is_empty() && is("Users")
+        drive.network
+            || drive.system
+                && match &self.folders()[2..] {
+                    [] => true,
+                    [first, rest @ ..] => {
+                        let is = |name| first.name.eq_ignore_ascii_case(name);
+                        KEPT.into_iter().any(is) || rest.is_empty() && is("Users")
+                    }
                 }
-            }
     }
     /// Windows gives no Recycle Bin to cards and sticks.
     fn has_bin(&self) -> bool {
-        self.drive().is_none_or(|drive| !drive.removable)
+        self.drive()
+            .is_none_or(|drive| !drive.removable && !drive.network)
+    }
+    fn network(&self) -> bool {
+        self.drive().is_some_and(|drive| drive.network)
     }
 
     fn mounted(&self, probe: impl FnOnce(u8) -> Option<Volume>) -> Option<&Volume> {
@@ -1529,6 +1588,9 @@ impl Location {
             return Some(path);
         }
         let drive = self.mounted(media::probe)?;
+        if drive.network {
+            return None;
+        }
         let relative = path.strip_prefix(&drive.guid_path).ok()?;
         Some(media::root(drive).join(relative))
     }
@@ -2173,6 +2235,47 @@ mod tests {
         for kind in [0, 1, 4, 5, 6, 42] {
             assert_eq!(removable(kind), None);
         }
+    }
+
+    #[test]
+    fn mapped_smb_is_explicit_read_only_and_cannot_retarget_a_selection() {
+        let target = r"\Device\LanmanRedirector\;Z:000000000001aabb\server\Art\Docs";
+        let mapped = mapped_share(b'Z', target).unwrap();
+        assert_eq!(mapped.guid_path, Path::new(r"\\server\Art\Docs\"));
+        assert!(mapped_share(b'Y', target).is_none());
+        for bad in [
+            r"..",
+            r"folder\..\sub",
+            r"ipc$",
+            r"c$",
+            r"hello:zone",
+            r"a\\b",
+            r"bad/part",
+        ] {
+            assert!(
+                mapped_share(b'Z', &target.replace(r"Art\Docs", bad)).is_none(),
+                "{bad}"
+            );
+        }
+        let list = drives(
+            1 << 25,
+            &|| true,
+            |_| Some(mapped.clone()),
+            |_| panic!("probed remote"),
+        )
+        .unwrap();
+        assert_eq!(list.entries[0].label(), "Red (Z:)");
+        assert!(!format!("{list:?}").contains("server"));
+        let mut b = Browser::default();
+        assert!(b.drives());
+        b.finish(Some(list), None);
+        assert!(b.enter(0) && b.network() && b.read_only() && !b.has_bin());
+        assert!(b.location.mounted(|_| Some(mapped.clone())).is_some());
+        assert!(
+            b.location
+                .mounted(|_| mapped_share(b'Z', &target.replace("server", "other")))
+                .is_none()
+        );
     }
 
     #[test]

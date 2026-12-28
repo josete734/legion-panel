@@ -1,4 +1,4 @@
-LEGION PANEL 0.17.1   ·   WINDOWS 11 x64   ·   INSTALACIÓN Y PORTÁTIL
+LEGION PANEL 0.18.0   ·   WINDOWS 11 x64   ·   INSTALACIÓN Y PORTÁTIL
 
 Candidata local para usar con Explorer. El panel se abre a mano. Solo se
 añade al inicio de sesión si eliges esa opción aparte. Usa una versión
@@ -14,11 +14,11 @@ Si Windows bloquea un archivo, revisa su procedencia y su suma.
 
 INSTALAR PARA TU CUENTA
 
-1. Abre Legion-Instalar-0.17.1-win-x64.exe. Comprueba la carpeta indicada
-   y pulsa «Instalar 0.17.1 para mí». Puedes salir con «Cancelar» o B.
-   La ruta habitual es %LOCALAPPDATA%\Programs\Legion Panel 0.17.1.
-   Si ya tienes la 0.17.0 instalada, la opción es «Instalar 0.17.1
-   y usarla en Inicio». Se conserva la 0.17.0 para volver a ella.
+1. Abre Legion-Instalar-0.18.0-win-x64.exe. Comprueba la carpeta indicada
+   y pulsa «Instalar 0.18.0 para mí». Puedes salir con «Cancelar» o B.
+   La ruta habitual es %LOCALAPPDATA%\Programs\Legion Panel 0.18.0.
+   Si ya tienes la 0.17.1 instalada, la opción es «Instalar 0.18.0
+   y usarla en Inicio». Se conserva la 0.17.1 para volver a ella.
    Se crea un acceso en el menú Inicio de esta cuenta. Se conservan
    Explorer, la barra de Windows y las copias portátiles.
 2. Pulsa «Abrir el asistente» o abre Legion Panel desde Inicio más tarde.
@@ -159,8 +159,10 @@ inicio de sesión siguen como estaban.
   deja el otro acceso intacto. Si el estado sale como un guion, pulsa para
   volver a comprobarlo. Esa pulsación solo repite la lectura.
 • Sal con «Salir o apagar» en Inicio o Ajustes. «Salir del escritorio»
-  vuelve al de Windows. «Apagar o reiniciar…» abre el diálogo de Windows,
-  que es quien lo hace cuando lo confirmas. El panel no apaga nada.
+  vuelve al de Windows. Con Explorer, «Apagar o reiniciar…» abre el diálogo
+  de Windows. En el escritorio alternativo supervisado aparece un menú
+  propio. Elige Apagar o Reiniciar y confirma en la pantalla siguiente.
+  Ambas empiezan en «Volver». Guarda tu trabajo antes de confirmar.
 • También puedes salir con Ctrl + Mayús + F11, sin preguntas. Ese atajo
   pertenece a un proceso independiente que solo dura el ensayo.
   Si el atajo ya está ocupado, el ensayo no empieza. Al salir, el panel
@@ -233,7 +235,7 @@ ocupa el sitio de la barra de Windows.
 
 BANDEJA DEL SISTEMA
 
-La prueba «Bandeja sin Explorer» de la versión 0.17.1 se distribuye
+La prueba «Bandeja sin Explorer» de la versión 0.18.0 se distribuye
 por separado en Legion-Bandeja. No hace falta instalarla para usar
 el panel. El receptor de prueba nunca se inicia desde el panel.
 
@@ -275,9 +277,11 @@ arriba o abajo. Restaura antes las ventanas minimizadas.
 • En una sesión de prueba configurada expresamente con este paquete
   como escritorio, el receptor propio requiere que falten el escritorio
   y la barra de Explorer. Solo entonces acepta iconos compatibles.
-  Actualiza para verlos. Al elegir uno se buscan ventanas abiertas de
-  la misma aplicación. Los menús, las notificaciones emergentes y las
-  aplicaciones que solo tienen icono siguen necesitando soporte adicional.
+  Actualiza para verlos. Puedes buscar ventanas de la misma aplicación.
+  Si el icono admite acciones, elige «Activar icono» o «Menú del icono».
+  Algunas aplicaciones solo tienen icono. Cada una decide si responde.
+  Los avisos clásicos pueden mostrar el nombre de la aplicación en Inicio
+  sin el texto del aviso. No se guarda un historial de notificaciones.
 • En modo normal busca «Legion Panel» en la bandeja de Windows o en su
   desplegable. Un clic abre la bandeja del panel. Con el botón derecho
   puedes abrir el panel, ir a la bandeja o salir. No se añade este acceso
@@ -322,9 +326,12 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   cabecera, pulsa X o usa F5. Si ha cambiado de nombre, vuelve a la
   carpeta anterior y elige el nombre nuevo.
 • En la lista de las seis carpetas toca «Unidades y tarjetas SD» o pulsa
-  X o F2. El panel consulta las unidades locales cuando lo pides. Cada
-  una dice su espacio libre, por ejemplo «320,0 GB libres de 511,0 GB».
+  X o F2. Las unidades locales indican su espacio libre si está disponible.
   X o F2 actualiza la lista de unidades.
+• Las unidades SMB compatibles ya conectadas a Windows con letra figuran
+  como «Red». Puedes explorar, buscar, ver una vista previa compatible y
+  copiar al disco local. No puedes ejecutar, pegar, mover, renombrar ni
+  borrar en la unidad de red. Si se desconecta, vuelve a Unidades y actualiza.
 • En un USB, una tarjeta SD u otro disco puedes copiar, pegar, mover,
   crear y cambiar nombres como en las seis carpetas. En un USB o una
   tarjeta SD no hay Papelera, así que el panel no ofrece borrar. No
@@ -486,7 +493,7 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
 • Desliza una fila hacia arriba o a la izquierda para avanzar una página,
   hacia abajo o a la derecha para retroceder. También sirven LT y RT,
   las flechas de la cabecera y la rueda del ratón.
-• Solo carpetas locales. Se omiten entradas ocultas, del sistema y puntos
+• Se omiten entradas ocultas, del sistema y puntos
   de reanálisis, incluidos algunos elementos de la nube. El panel muestra
   hasta 20.000 entradas por carpeta y 24 niveles. Si la unidad tarda más
   de 3 segundos en darlas, enseña las que tenga y dice «parcial». Para
@@ -711,13 +718,13 @@ ENTREGA Y RETIRADA
 En PowerShell, desde la carpeta de la descarga, calcula la suma del
 archivo que vas a usar y compárala con el .sha256 externo correspondiente.
 
-    Get-FileHash .\Legion-Instalar-0.17.1-win-x64.exe -Algorithm SHA256
-    Get-FileHash .\Legion-Panel-0.17.1-win-x64.zip -Algorithm SHA256
+    Get-FileHash .\Legion-Instalar-0.18.0-win-x64.exe -Algorithm SHA256
+    Get-FileHash .\Legion-Panel-0.18.0-win-x64.zip -Algorithm SHA256
 
 Si no coincide, detente. Para verificar también el contenido interno
 del instalador sin abrir la interfaz puedes usar este comando.
 
-    (Start-Process .\Legion-Instalar-0.17.1-win-x64.exe -ArgumentList '--comprobar' -Wait -PassThru).ExitCode
+    (Start-Process .\Legion-Instalar-0.18.0-win-x64.exe -ArgumentList '--comprobar' -Wait -PassThru).ExitCode
 
 Solo 0 indica una verificación correcta. Este modo no instala nada.
 

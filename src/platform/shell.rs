@@ -1043,6 +1043,29 @@ impl Shell {
     pub fn dock_enabled(&self) -> bool {
         self.s.prefs.dock
     }
+    pub fn take_tray_alert(&mut self, allowed: bool) -> Option<String> {
+        let reader = self.tray_host.as_ref()?.reader()?;
+        let source = reader.take_alert()?;
+        if !allowed || !desktop::allowed() {
+            return None;
+        }
+        let message = format!("Nuevo aviso de {source}");
+        if !self.visible {
+            return Some(message);
+        }
+        if self.active()
+            && self.s.notice.is_empty()
+            && !self.s.work.busy
+            && matches!(
+                self.s.nav.page(),
+                Page::Tray | Page::TrayIcons | Page::Library | Page::Windows
+            )
+        {
+            self.tell(&message);
+            self.render();
+        }
+        None
+    }
     pub fn pad_enabled(&self) -> bool {
         !self.s.prefs.no_pad
     }
@@ -2169,6 +2192,28 @@ impl Shell {
         self.s.nav.push(Page::Confirm);
         self.rearm_pad();
     }
+    fn alternative_ready(&self) -> bool {
+        use legion_panel::{
+            rescue::windows as rescue,
+            shell_policy::{self, Policy},
+        };
+        self.s.rehearsal
+            && self.may_write()
+            && self
+                .supervisor
+                .and_then(rescue::Guardian::attach)
+                .is_some_and(|g| g.alive())
+            && shell_policy::configuration() == Policy::Package
+            && self.tray_host.as_ref().and_then(|h| h.reader()).is_some()
+            && rescue::recovery_permitted()
+    }
+    fn power_menu(&mut self, action: Option<launch::PowerAction>) {
+        self.s.work.menu = Some(Menu::power(action));
+        self.s.nav.select(0);
+        self.confirm_after = now() + 700;
+        self.rearm_pad();
+    }
+
     fn task(&mut self, index: usize) {
         let Some(menu) = &self.s.work.menu else {
             return;
@@ -2178,6 +2223,35 @@ impl Shell {
         };
         let target = menu.target.clone();
         match (cmd, target) {
+            (Task::Back, _) => self.leave_actions(),
+            (Task::IconSelect | Task::IconMenu | Task::IconWindows, Subject::TrayIcon(icon)) => {
+                if now() < self.confirm_after || !self.alternative_ready() {
+                    return;
+                }
+                let Some(reader) = self.tray_host.as_ref().and_then(|h| h.reader()) else {
+                    return;
+                };
+                if !reader.current(&icon) {
+                    self.leave_actions();
+                    return self.refresh_stale_icon("El icono cambió. Vuelve a elegirlo.");
+                }
+                if cmd == Task::IconWindows {
+                    self.leave_actions();
+                    self.show_icon_windows(&icon);
+                    return;
+                }
+                let mut point = POINT::default();
+                if unsafe { GetCursorPos(&mut point) } != 0
+                    && reader.activate(&icon, cmd == Task::IconMenu, (point.x, point.y), || {
+                        self.alternative_ready()
+                    })
+                {
+                    self.hide();
+                } else {
+                    self.leave_actions();
+                    self.refresh_stale_icon("La aplicación no admite esta acción.");
+                }
+            }
             (
                 Task::Minimize | Task::Maximize | Task::Restore | Task::Place(_),
                 Subject::Window(w),
@@ -2324,6 +2398,37 @@ impl Shell {
             }
             (Task::Leave, _) => self.quit(),
             (Task::Power, _) if self.copy_holds_exit() => (),
+            (Task::Power, Subject::Desktop) if self.alternative_ready() => self.power_menu(None),
+            (Task::TurnOff | Task::Restart, Subject::Desktop) => {
+                if now() >= self.confirm_after
+                    && !self.copy_holds_exit()
+                    && self.alternative_ready()
+                {
+                    self.power_menu(Some(if cmd == Task::Restart {
+                        launch::PowerAction::Restart
+                    } else {
+                        launch::PowerAction::TurnOff
+                    }));
+                }
+            }
+            (Task::ConfirmPower, Subject::ConfirmPower(action)) => {
+                if now() < self.confirm_after || self.copy_holds_exit() || self.s.work.busy {
+                    return;
+                }
+                self.s.nav.select(0);
+                self.confirm_after = u64::MAX;
+                if action.request(|| {
+                    self.alternative_ready()
+                        && self.copy.is_none()
+                        && self.change.is_none()
+                        && self.stopped.is_none()
+                }) {
+                    self.hide();
+                } else {
+                    self.leave_actions();
+                    self.tell("Windows no pudo completar la solicitud.");
+                }
+            }
             (Task::Power, _) => {
                 if launch::end_session(|| self.may_write()) {
                     self.hide();
@@ -2998,6 +3103,26 @@ impl Shell {
         };
     }
 
+    fn show_icon_windows(&mut self, icon: &legion_panel::tray_host::Notification) {
+        self.refresh_windows();
+        let windows: Vec<_> = self
+            .s
+            .windows
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| icon.matches(w) && desktop::valid(w))
+            .map(|(i, _)| i)
+            .collect();
+        match windows.as_slice() {
+            [] => self.tell("La aplicación no tiene una ventana abierta."),
+            [at] => self.choose_window(self.s.windows[*at].clone()),
+            _ => {
+                self.s.matches = windows;
+                self.s.nav.push(Page::Matches);
+            }
+        }
+    }
+
     fn choose_icon(&mut self, i: usize) {
         if self.icon_action.is_some()
             || self.area.is_some()
@@ -3014,15 +3139,6 @@ impl Shell {
                 let Some(icon) = icons.get(i).cloned() else {
                     return;
                 };
-                self.refresh_windows();
-                let windows: Vec<_> = self
-                    .s
-                    .windows
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, w)| icon.matches(w) && desktop::valid(w))
-                    .map(|(i, _)| i)
-                    .collect();
                 if !self.may_write()
                     || !self
                         .tray_host
@@ -3033,15 +3149,17 @@ impl Shell {
                     self.refresh_stale_icon("El icono cambió. Vuelve a elegirlo.");
                     return;
                 }
-                // The user explicitly chooses a visible app window. Do not
-                // post a message supplied by another process or launch a path.
-                match windows.as_slice() {
-                    [] => self.tell("La aplicación no tiene una ventana abierta."),
-                    [at] => self.choose_window(self.s.windows[*at].clone()),
-                    _ => {
-                        self.s.matches = windows;
-                        self.s.nav.push(Page::Matches);
-                    }
+                if icon.interactive {
+                    self.refresh_windows();
+                    let windows = self
+                        .s
+                        .windows
+                        .iter()
+                        .any(|w| icon.matches(w) && desktop::valid(w));
+                    self.confirm_after = now() + 350;
+                    self.open_menu(Menu::tray_icon(icon, windows));
+                } else {
+                    self.show_icon_windows(&icon);
                 }
             }
             area::Listing::Ready(icons) if icons.is_empty() => self.setting("taskbar"),

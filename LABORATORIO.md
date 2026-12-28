@@ -50,13 +50,15 @@ Salvo `verificar` y `equipo`, se toman dos muestras con un segundo de separació
 
 ## Validación pendiente antes de sustituir Explorer
 
-El ZIP independiente de Rescate permite comprobar y recuperar Explorer en la sesión actual aunque falte la carpeta del panel. Guárdalo por separado y ensaya su acceso desde el Administrador de tareas. Para revertir el siguiente inicio sigue haciendo falta una cuenta de recuperación o un punto de control.
+El ZIP independiente de Rescate permite comprobar y recuperar Explorer en la sesión actual aunque falte la carpeta del panel. Guárdalo por separado y ensaya su acceso desde el Administrador de tareas. Para el siguiente inicio necesitas también una vía independiente para retirar la directiva.
 
-**No cambies el escritorio de la cuenta de uso diario.** El ensayo anterior conserva Explorer. Antes de probar un inicio sin él, hace falta una cuenta de prueba separada y una vía independiente y comprobada para volver a entrar con Explorer y retirar la configuración, incluso si se pierde el paquete. No hagas cambios de cuenta, directiva, cierre de sesión ni reinicios durante una prueba remota desatendida.
+**Usa preferentemente una cuenta de prueba o una máquina virtual.** Para un ensayo temporal en una cuenta existente, guarda el trabajo, conecta la alimentación, comprueba el rescate fuera del paquete y ensaya la retirada automática de la directiva con un valor de prueba. Verifica una segunda vía de acceso. El usuario debe estar presente y cerrar e iniciar sesión personalmente. Bloquear y desbloquear no inicia un escritorio nuevo.
+
+Al caducar el ensayo verifica la ausencia de la directiva. Si el panel sigue abierto, sal con Ctrl + Mayús + F11. Si el escritorio queda vacío, sigue RESCATE.md. La caducidad protege el próximo inicio y por sí sola no abre Explorer en una sesión bloqueada o averiada. Si el equipo se suspende, comprueba el resultado al reanudarlo.
 
 Windows Pro admite una [interfaz personalizada por usuario](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-winlogon#customshell). [Shell Launcher](https://learn.microsoft.com/en-us/windows/configuration/shell-launcher/) requiere otras ediciones. El diagnóstico solo reconoce la ruta absoluta de este `Escritorio.exe`, con o sin comillas, sin parámetros. Requiere el valor normal de Winlogon del equipo y la ausencia de otras sustituciones. Nunca ejecuta lo que lee del registro.
 
-Las medidas siguientes documentan un ensayo futuro en una cuenta de prueba que ya cumpla los requisitos. La herramienta no configura esa cuenta.
+Las medidas siguientes se aplican a una cuenta preparada. Laboratorio no configura esa cuenta ni modifica el inicio.
 
 | Momento | Medida | Evidencia necesaria |
 |---|---|---|

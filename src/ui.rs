@@ -2518,7 +2518,7 @@ impl<'a> Pen<'a> {
             .map(|cmd| {
                 let (label, glyph) = cmd.label();
                 let color = match cmd {
-                    Task::Close | Task::Trash => self.p.red,
+                    Task::Close | Task::Trash | Task::ConfirmPower => self.p.red,
                     Task::Paste
                     | Task::NewFolder
                     | Task::NewText
@@ -3517,7 +3517,7 @@ impl<'a> Pen<'a> {
                     })
                     .collect::<Vec<_>>();
                 let end = self.list(y, 0, &rows);
-                let end = self.label(end, "Selecciona un icono para ir a su ventana abierta.");
+                let end = self.label(end, "Elige un icono para ver sus ventanas y acciones.");
                 return self.legend(s, end);
             }
             Listing::Native(_, counts) => (

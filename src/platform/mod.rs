@@ -22,6 +22,69 @@ use legion_panel::{
 
 static SESSION: Session = Session::new();
 
+/// Short-lived app-name-only notice over our own Home. Never activate the
+/// window or display client text, and never cover a game or another app.
+struct TrayNotice(HWND, u64);
+
+impl TrayNotice {
+    fn new(home: HWND, message: &str) -> Option<Self> {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let mut pid = 0;
+        // SAFETY: all inputs are local to this call. STATIC copies its text.
+        unsafe {
+            if GetWindowThreadProcessId(home, &mut pid) == 0
+                || pid != std::process::id()
+                || GetMonitorInfoW(MonitorFromWindow(home, MONITOR_DEFAULTTONULL), &mut info) == 0
+            {
+                return None;
+            }
+            let work = info.rcWork;
+            let scale = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(home).clamp(96, 384) as i32;
+            let width = (340 * scale / 96).min(work.right - work.left - 32);
+            if width < 160 {
+                return None;
+            }
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                w!("STATIC"),
+                wide(message).as_ptr(),
+                WS_POPUP | WS_DISABLED | WS_BORDER | 0x0281, // center, center image, no prefix
+                work.right - width - 16,
+                work.top + 16,
+                width,
+                54 * scale / 96,
+                home,
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            if hwnd.is_null() {
+                return None;
+            }
+            SendMessageW(
+                hwnd,
+                WM_SETFONT,
+                GetStockObject(DEFAULT_GUI_FONT) as usize,
+                0,
+            );
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            Some(Self(hwnd, now() + 3200))
+        }
+    }
+}
+
+impl Drop for TrayNotice {
+    fn drop(&mut self) {
+        // SAFETY: this thread created the window and owns the handle.
+        unsafe {
+            DestroyWindow(self.0);
+        }
+    }
+}
+
 // The window procedure can run during COM or DWM calls. Leave only flags
 // here and let the main loop own the lifetime of the floating window.
 thread_local! {
@@ -304,6 +367,8 @@ fn message_loop(
     }
     let mut msg = MSG::default();
     let mut check = 0;
+    let mut notice: Option<TrayNotice> = None;
+    let mut next_notice = 0;
     let mut previous = (available_session(), shell.pad_enabled());
     while !shell.exit {
         let was_visible = shell.visible();
@@ -462,6 +527,18 @@ fn message_loop(
                 break;
             }
             check = now() + 1000;
+            if let Some(message) =
+                shell.take_tray_alert(available_session() && now() >= next_notice)
+                && home.as_ref().is_some_and(home::Home::in_front)
+            {
+                notice = TrayNotice::new(unsafe { GetForegroundWindow() }, &message);
+                next_notice = now() + 6000;
+            }
+        }
+        if notice.as_ref().is_some_and(|n| {
+            !available_session() || now() >= n.1 || !home.as_ref().is_some_and(home::Home::in_front)
+        }) {
+            notice = None;
         }
         // Keep Home visible until focus can be returned. Hiding a foreground
         // Home first would let Windows select the desktop behind it.

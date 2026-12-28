@@ -4,6 +4,8 @@ Guarda este paquete **fuera de la carpeta de Legion Panel**, en el disco local. 
 
 Rescate funciona sin el panel, su supervisor, el ZIP original, Node ni red. Su única acción posible es abrir el Explorer del directorio de Windows una vez y comprobar si responde. Deja intacto el próximo inicio de sesión. No elimina una directiva, desbloquea una cuenta ni cierra procesos.
 
+Si el ensayo tiene una retirada programada, comprueba también que se ha retirado la directiva de la cuenta. Ver la barra de Windows en esta sesión no demuestra qué se abrirá en la siguiente. La medida `Laboratorio.exe reversion` se hace al volver a entrar.
+
 ## Antes del ensayo
 
 1. Verifica el SHA-256 del ZIP y extrae la carpeta completa en una ruta que puedas localizar. El ejecutable no está firmado. Mantén activas las protecciones de Windows.

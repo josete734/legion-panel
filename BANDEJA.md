@@ -1,4 +1,4 @@
-# Bandeja sin Explorer · 0.17.1
+# Bandeja sin Explorer · 0.18.0
 
 Esta herramienta portátil comprueba si otra aplicación puede enviar iconos a una bandeja propia en Windows 11 x64. La bandeja de prueba vive en un escritorio Win32 temporal sin Explorer. El escritorio habitual sigue visible con Explorer en marcha. No se configura el inicio de sesión, no se instala nada y no se necesita Hyper-V.
 
@@ -6,7 +6,7 @@ Esta herramienta portátil comprueba si otra aplicación puede enviar iconos a u
 
 - Con Explorer activo se leen los botones visibles de su área de notificación. X actualiza y conserva el foco solo si coincide la identidad completa. Un icono que ofrece únicamente un desplegable propio aparece con **Menú**. A lo abre mediante [Expand](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationexpandcollapsepattern-expand). Se evita [ShowContextMenu](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationelement3-showcontextmenu) porque puede actuar sobre un elemento superior. Win + B permite ir directamente a la bandeja de Windows.
 - Si cambia o caduca un botón, el panel vuelve a leer los iconos una vez. No repite la acción. Comprueba qué ha ocurrido en la aplicación antes de intentarlo otra vez. El icono propio renegocia la versión 4 al registrarse y descarta los avisos pendientes de la inscripción anterior.
-- En el modo experimental sin Explorer, los iconos se limitan a localizar ventanas abiertas del mismo proceso verificado. Un cambio de dibujo, una ocultación o una nueva alta invalidan el toque anterior. Se rechazan otras bandejas, mensajes de acción y textos de terceros. No se abren los menús de aplicaciones en segundo plano desde ese receptor.
+- En el modo experimental sin Explorer, puedes volver a ventanas del mismo proceso y, en iconos compatibles, solicitar la activación o el menú de la aplicación. «Volver» es la selección inicial. Si se oculta, cambia o vuelve a registrarse un icono, selecciónalo otra vez.
 
 La prueba nativa de desarrollo añade dos ventanas ocultas, identificadores coincidentes, negociación de versiones 3 y 4 y una segunda bandeja temporal. Las catorce operaciones de ese caso se ejecutan en un escritorio no interactivo. El visor descrito a continuación mantiene su secuencia independiente de siete operaciones.
 
@@ -62,12 +62,14 @@ El receptor y el emisor usan [EnumDesktopWindows](https://learn.microsoft.com/en
 
 El transporte interno de la bandeja puede variar entre compilaciones de Windows. La prueba se limita al formato observado en la compilación 26300. Los iconos monocromos que invierten el fondo se aproximan sobre negro. Se omiten avisos emergentes, el menú contextual y la ubicación del icono. La prueba no acredita el arranque de una cuenta sin Explorer ni la recuperación de un escritorio tras un fallo.
 
-## Receptor integrado en el escritorio de la 0.14.1
+## Receptor integrado en el escritorio de la 0.18.0
 
 El panel normal y el ensayo con Explorer conservan la bandeja de Windows. El receptor del escritorio alternativo solo se inicia si la configuración de la cuenta señala exactamente al supervisor del paquete, en Windows 11 Pro x64, en una sesión local disponible, con supervisor activo y sin las dos ventanas del shell de Windows. No basta con cerrar Explorer. El [diagnóstico](https://github.com/josete734/legion-panel/blob/v0.14.1/LABORATORIO.md) no realiza esa configuración.
 
-El receptor tiene su propio hilo y avisa mediante [TaskbarCreated](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar) cuando adquiere la bandeja vacía. Admite hasta 64 registros, incluidos emisores con una [ventana solo de mensajes](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#message-only-windows). Conserva en memoria el dibujo del icono y su identidad. Ignora el texto, la ruta y los mensajes de activación que propone cada cliente. Windows no garantiza que el identificador de ventana que aparece en el paquete autentique al emisor.
+El receptor tiene su propio hilo y avisa mediante [TaskbarCreated](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar) cuando adquiere la bandeja vacía. Admite hasta 64 registros, incluidos emisores con una [ventana solo de mensajes](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#message-only-windows). Mantiene el dibujo, la identidad y, si es compatible, el número de mensaje privado. No usa rutas ni reproduce texto del cliente. El identificador de ventana de un mensaje recibido no autentica al emisor.
 
-Al pulsar un icono se vuelve a comprobar que existe, que sigue visible y que coinciden la ventana, el proceso y su tiempo de creación. Se puede volver a una ventana abierta de la aplicación o elegir entre varias. Una aplicación que vive únicamente en la bandeja, un menú contextual o una notificación emergente aún requieren compatibilidad adicional.
+Al elegir una acción se comprueban de nuevo el registro, la visibilidad, la ventana, el hilo, el proceso y su tiempo de creación. Solo el gesto del usuario permite enviar el evento al cliente. Se admite el rango de mensajes privados de aplicación de 0x8000 a 0xbfff. Se respeta el [formato de cada versión](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-notifyicondataw). Que Windows acepte el mensaje no garantiza que aparezca el menú.
+
+Los avisos clásicos con NIF_INFO se reducen a un indicador. Solo queda pendiente el último, durante tres segundos como máximo. Inicio puede mostrar el nombre de la aplicación sin robar el foco. No hay historial, cuerpo del mensaje ni acciones de notificación. El visor pasivo de laboratorio sigue descartando los mensajes de acción.
 
 Una prueba nativa de la 0.14.1 ejercita este mismo receptor de mensajes en otro escritorio temporal, dentro de la sesión no interactiva de pruebas. Un segundo proceso usa la API pública de Windows para añadir, ocultar, mostrar con otra imagen, quitar, volver a añadir y quitar un icono. Comprueba que el nuevo registro no hereda la selección anterior y añade y retira otro icono desde una ventana solo de mensajes. En total, ocho operaciones de Windows. Otra prueba mantiene la interfaz bloqueada y confirma que la señal independiente del supervisor libera la bandeja antes de que salga el proceso. Este caso está separado del ensayo visual de siete operaciones de `Bandeja.exe` y del arranque real de una cuenta sin Explorer.

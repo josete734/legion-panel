@@ -50,6 +50,7 @@ pub struct Unshown {
 pub struct Book {
     items: Vec<Slot>,
     generation: u64,
+    alert: Option<(u64, std::time::Instant)>,
 }
 
 impl Book {
@@ -79,8 +80,8 @@ impl Book {
         self.items.iter().filter(|i| !i.hidden && i.art.is_some())
     }
 
-    /// Public registrations contain untrusted artwork and no executable
-    /// action. Never forward a client-provided message or render its tooltip.
+    /// Registration alone never triggers an action. Alerts are coalesced and
+    /// their text is never decoded, even for an application with a callback.
     pub fn receive(
         &mut self,
         owner: Owner,
@@ -88,7 +89,64 @@ impl Book {
         bytes: &[u8],
         raster: impl FnOnce(u32) -> Option<Image>,
     ) -> bool {
-        tray_wire::public_icon(channel, bytes).is_ok_and(|p| self.apply(owner, p, false, raster))
+        let Ok((packet, alert)) = tray_wire::live_icon(channel, bytes) else {
+            return false;
+        };
+        let key = packet
+            .guid
+            .map_or(Key::Window(packet.hwnd, packet.id), Key::Guid);
+        if !self.apply(owner, packet, true, raster) {
+            return false;
+        }
+        if let Some(show) = alert
+            && let Some(slot) = self.items.iter().find(|i| i.key == key)
+        {
+            if show && !slot.hidden && slot.art.is_some() {
+                self.alert = Some((slot.generation, std::time::Instant::now()));
+            } else if self.alert.is_some_and(|(id, _)| id == slot.generation) {
+                self.alert = None;
+            }
+        }
+        true
+    }
+
+    pub fn take_alert(&mut self) -> Option<Owner> {
+        let (generation, time) = self.alert.take()?;
+        if time.elapsed() > std::time::Duration::from_secs(3) {
+            return None;
+        }
+        self.visible()
+            .find(|s| s.generation == generation)
+            .map(|s| s.owner)
+    }
+
+    /// The caller selects the event, never the sender. A registration that
+    /// changed since the menu opened cannot inherit an activation.
+    pub fn event(
+        &self,
+        selected: &Notification,
+        context: bool,
+        pos: (i32, i32),
+    ) -> Option<(u32, usize, isize)> {
+        let slot = self
+            .visible()
+            .find(|s| s.generation == selected.generation && s.owner == selected.owner)?;
+        let message = slot.callback.filter(|m| (0x8000..=0xbfff).contains(m))?;
+        if slot.version == 4 {
+            let x = i16::try_from(pos.0).ok()? as u16;
+            let y = i16::try_from(pos.1).ok()? as u16;
+            let position = u32::from(x) | (u32::from(y) << 16);
+            // WM_CONTEXTMENU or NIN_SELECT for a keyboard/controller selection.
+            let event = if context { 0x007b } else { 0x0400 };
+            Some((message, position as usize, (slot.id << 16 | event) as isize))
+        } else {
+            // Older clients expect their full icon ID and the button release.
+            Some((
+                message,
+                slot.id as usize,
+                if context { 0x0205 } else { 0x0202 },
+            ))
+        }
     }
 
     pub fn notifications(&self, name: impl Fn(Owner) -> Option<String>) -> Vec<Notification> {
@@ -102,6 +160,7 @@ impl Book {
                     exe,
                     label,
                     art: s.art.clone()?,
+                    interactive: s.callback.is_some(),
                 })
             })
             .collect()
@@ -115,12 +174,16 @@ impl Book {
     fn apply(
         &mut self,
         owner: Owner,
-        p: Packet,
-        fixture: bool,
+        mut p: Packet,
+        interactive: bool,
         raster: impl FnOnce(u32) -> Option<Image>,
     ) -> bool {
         if owner.hwnd != p.hwnd || owner.pid == 0 || owner.tid == 0 || owner.started == 0 {
             return false;
+        }
+        if !interactive {
+            p.callback = None;
+            p.tip = None;
         }
         let key = p.guid.map_or(Key::Window(p.hwnd, p.id), Key::Guid);
         let at = self.items.iter().position(|i| i.key == key);
@@ -145,6 +208,13 @@ impl Book {
                 if version == 4 && item.id > u16::MAX as u32 {
                     return false;
                 }
+                if item.version != version && item.callback.is_some() {
+                    let Some(next) = self.generation.checked_add(1) else {
+                        return false;
+                    };
+                    self.generation = next;
+                    item.generation = next;
+                }
                 item.version = version;
                 return true;
             }
@@ -168,6 +238,8 @@ impl Book {
             let previous = &self.items[i];
             p.hidden.is_some_and(|hidden| hidden != previous.hidden)
                 || (p.icon.is_some() && replacement != previous.art)
+                || p.callback
+                    .is_some_and(|message| (message != 0).then_some(message) != previous.callback)
         });
         if changed {
             let Some(next) = self.generation.checked_add(1) else {
@@ -201,19 +273,17 @@ impl Book {
         if p.icon.is_some() {
             item.art = replacement;
         }
-        if fixture {
-            if let Some(message) = p.callback {
-                item.callback = Some(message);
-            }
-            if let Some(label) = p.tip {
-                item.caption = match label.as_str() {
-                    "Notas" => "Notas",
-                    "Reloj" => "Reloj",
-                    "Temporizador" => "Temporizador",
-                    "Notas nuevas" => "Notas nuevas",
-                    _ => "",
-                };
-            }
+        if let Some(message) = p.callback {
+            item.callback = (message != 0).then_some(message);
+        }
+        if let Some(label) = p.tip {
+            item.caption = match label.as_str() {
+                "Notas" => "Notas",
+                "Reloj" => "Reloj",
+                "Temporizador" => "Temporizador",
+                "Notas nuevas" => "Notas nuevas",
+                _ => "",
+            };
         }
         true
     }
@@ -228,6 +298,7 @@ pub struct Notification {
     exe: String,
     pub label: String,
     pub art: Image,
+    pub interactive: bool,
 }
 
 impl std::fmt::Debug for Notification {
@@ -236,7 +307,7 @@ impl std::fmt::Debug for Notification {
     }
 }
 
-fn display_name(exe: &str) -> Option<String> {
+pub(crate) fn display_name(exe: &str) -> Option<String> {
     let (name, extension) = exe.rsplit_once('.')?;
     if !extension.eq_ignore_ascii_case("exe") || name.trim().is_empty()
         || name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200b}'..='\u{200f}')) {
@@ -561,6 +632,59 @@ mod tests {
         assert!(!book.apply(APP, version.clone(), false, artwork));
         version.version = Some(3);
         assert!(book.apply(APP, version, false, artwork));
+    }
+
+    #[test]
+    fn icon_actions_are_bound_to_the_version_message_and_visible_generation() {
+        let mut book = Book::default();
+        let mut data = packets();
+        let current = |b: &Book| b.notifications(|_| Some("Tool.exe".into())).remove(0);
+        assert!(book.receive(APP, 1, &data[0], artwork));
+        let old = current(&book);
+        assert_eq!(book.event(&old, true, (0, 0)), Some((CALLBACK, 7, 0x205)));
+        assert!(book.receive(APP, 1, &data[1], artwork));
+        assert_eq!(book.event(&old, true, (0, 0)), None);
+        let icon = current(&book);
+        assert_eq!(
+            book.event(&icon, false, (-2, 6)),
+            Some((CALLBACK, 0x6fffe, 0x70400))
+        );
+        assert_eq!(
+            book.event(&icon, true, (1, 2)),
+            Some((CALLBACK, 0x20001, 0x7007b))
+        );
+        assert_eq!(book.event(&icon, true, (1, 40_000)), None);
+        let menu = crate::tasks::Menu::tray_icon(icon.clone(), false);
+        use crate::tasks::Command::*;
+        assert_eq!(menu.entries, [Back, IconSelect, IconMenu]);
+        let edit = &mut data[4];
+        edit[20..24].copy_from_slice(&1u32.to_le_bytes());
+        for id in [0x8010u32, 0x10, 0x400, 0xc000, u32::MAX] {
+            edit[24..28].copy_from_slice(&id.to_le_bytes());
+            assert!(book.receive(APP, 1, edit, artwork));
+            assert!(book.event(&icon, false, (0, 0)).is_none());
+            assert_eq!(current(&book).interactive, id == 0x8010);
+        }
+    }
+
+    #[test]
+    fn alerts_are_anonymous_withdrawable_and_cannot_outlive_an_icon() {
+        let mut book = Book::default();
+        let data = packets();
+        let mut msg = data[4].clone();
+        msg[20..24].copy_from_slice(&16u32.to_le_bytes());
+        assert!(book.receive(APP, 1, &data[0], artwork));
+        for clear in [true, false] {
+            msg[296..808].fill(0xff);
+            assert!(book.receive(APP, 1, &msg, artwork));
+            if clear {
+                msg[296..298].fill(0);
+                assert!(book.receive(APP, 1, &msg, artwork));
+            } else {
+                assert!(book.receive(APP, 1, &data[6], artwork));
+            }
+            assert!(book.take_alert().is_none());
+        }
     }
 
     #[test]
