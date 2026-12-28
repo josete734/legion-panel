@@ -157,7 +157,14 @@ fn native_notification_lifetime() {
             ..Default::default()
         };
         unsafe {
-            assert!(!FindWindowW(CLASS, null()).is_null());
+            let tray = FindWindowW(CLASS, null());
+            let mut receiver = 0;
+            assert_ne!(GetWindowThreadProcessId(tray, &mut receiver), 0);
+            assert_ne!(receiver, std::process::id());
+            assert_eq!(rescue::test_tray(receiver), Some(tray as isize));
+            assert_eq!(rescue::test_tray(std::process::id()), None);
+            // Even a verified peer must not qualify as an interactive panel.
+            assert_eq!(rescue::panel_tray(receiver), None);
             data.hIcon = LoadIconW(null_mut(), IDI_INFORMATION);
             assert_ne!(
                 Shell_NotifyIconW(NIM_ADD, &data),
@@ -232,9 +239,11 @@ fn native_notification_lifetime() {
     let competitor = window(CLASS, null_mut());
     assert!(!exclusive(hwnd));
     assert!(!exclusive(competitor));
+    assert_eq!(rescue::test_tray(std::process::id()), None);
     assert_eq!(reader.read(&|| true), Listing::Unavailable);
     assert_ne!(unsafe { DestroyWindow(competitor) }, 0);
     assert!(exclusive(hwnd));
+    assert_eq!(rescue::test_tray(std::process::id()), Some(hwnd as isize));
     INBOX.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&book)));
     // A same-thread message with invalid pointers must be ignored.
     assert_eq!(unsafe { test_proc(hwnd, WM_COPYDATA, 1, 1) }, 0);
@@ -267,6 +276,7 @@ fn native_notification_lifetime() {
     };
     INBOX.with(|slot| slot.borrow_mut().take());
     assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);
+    assert_eq!(rescue::test_tray(std::process::id()), None);
     assert_ne!(unsafe { UnregisterClassW(CLASS, module) }, 0);
     assert!(status.success(), "private client status {status}");
     SEEN.with(|log| {
@@ -449,6 +459,10 @@ fn release_while_ui_is_stalled() {
         let tray = unsafe { FindWindowW(CLASS, null()) };
         if !tray.is_null() && unsafe { GetWindowThreadProcessId(tray, &mut pid) } != 0 {
             assert_eq!(pid, child.id());
+            // The receiver checks the stop event but never pumps messages.
+            // A live process and an unchanged HWND are not enough.
+            assert_eq!(rescue::test_tray(pid), None);
+            assert_eq!(unsafe { FindWindowW(CLASS, null()) }, tray);
             break;
         }
         assert!(Instant::now() < deadline && child.try_wait().unwrap().is_none());

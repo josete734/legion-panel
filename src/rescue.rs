@@ -887,22 +887,40 @@ pub mod windows {
 
     /// Only expose an owner after checking identity, session and responsiveness.
     pub fn panel_owner(raw: isize) -> Option<u32> {
-        let hwnd = raw as HWND;
         let id = session(std::process::id())?;
         let expected = std::env::current_exe()
             .ok()?
             .with_file_name("legion-panel.exe");
+        verified_owner(raw as HWND, &expected, id)
+    }
+
+    fn verified_owner(hwnd: HWND, expected: &std::path::Path, id: u32) -> Option<u32> {
         let pid = owner(hwnd)?;
-        (verified(hwnd, &expected, id) && owner(hwnd) == Some(pid)).then_some(pid)
+        (verified(hwnd, expected, id) && owner(hwnd) == Some(pid)).then_some(pid)
     }
 
     /// Identify a single responsive receiver for diagnostics and liveness.
     /// Failure is never evidence that it is safe to start another shell.
     pub fn panel_tray(pid: u32) -> Option<isize> {
+        single_tray(pid, panel_owner)
+    }
+
+    // The test executable can only stand in for the panel on a service
+    // desktop. Keep the same process, window and responsiveness checks.
+    #[cfg(test)]
+    pub(crate) fn test_tray(pid: u32) -> Option<isize> {
+        if process_session(std::process::id()) != Some(0) {
+            return None;
+        }
+        let exe = std::env::current_exe().ok()?;
+        single_tray(pid, |raw| verified_owner(raw as HWND, &exe, 0))
+    }
+
+    fn single_tray(pid: u32, identify: impl FnOnce(isize) -> Option<u32>) -> Option<isize> {
         let (shell, tray) = windows();
         (shell.is_null()
             && !tray.is_null()
-            && panel_owner(tray as isize) == Some(pid)
+            && identify(tray as isize) == Some(pid)
             && windows() == (shell, tray)
             && unsafe {
                 FindWindowExW(std::ptr::null_mut(), tray, w!("Shell_TrayWnd"), null()).is_null()
