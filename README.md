@@ -19,16 +19,27 @@
 
 [![Inicio con el tema Cobalto, cuatro favoritos y barra plegable](assets/desktop.webp)](https://github.com/josete734/legion-panel/releases/tag/v0.14.1)
 
-> **0.16.0 en pruebas.** Esta guía describe la candidata local. La descarga pública, la demo y su suma de comprobación corresponden a la 0.14.1. Consulta [qué se ha comprobado en la Legion y qué queda pendiente](DESARROLLO.md#estado-de-0160).
+> **0.17.0 en pruebas locales.** La descarga pública y el vídeo de arriba siguen en la 0.14.1. El [informe de la candidata](DESARROLLO.md#estado-de-0170) recoge las pruebas y los límites.
 
-**Versión de prueba portátil** para la Legion Go 8APU1 con Windows 11 y procesador x86-64-v3. Conserva Explorer y no cambia el escritorio de tu cuenta. Los ejecutables carecen de firma. Consulta las [pruebas en una Legion Go real](DESARROLLO.md#pruebas-en-la-legion-go) y los límites del ensayo.
+Para la Legion Go 8APU1 con Windows 11 y procesador x86-64-v3. El panel convive con Explorer. Los ejecutables carecen de firma. Mantén activas las protecciones de Windows y comprueba la procedencia y la suma del archivo antes de abrirlo.
 
-## En dos minutos
+## Primer uso de la 0.17.0
+
+Elige una de las dos formas de abrir el panel. Cierra antes Cometa, incluso en modo demo, y sal de cualquier otra copia desde Ajustes.
+
+- **Instalación para tu cuenta.** Abre `Legion-Instalar-0.17.0-win-x64.exe` sin elevar permisos. Revisa la ubicación, elige **Instalar 0.17.0 para mí** y luego **Abrir el asistente**. También puedes abrirlo después desde el menú Inicio. El panel solo se abrirá al iniciar sesión si lo activas aparte.
+- **Portátil.** Extrae el ZIP en una carpeta nueva. Comprueba los once archivos con `.\Laboratorio.exe verificar`. Abre `legion-panel.exe` y entra en **Ajustes → Preferencias → Asistente inicial**. El comando `.\legion-panel.exe --configurar` abre directamente el asistente y admite que esa misma copia esté oculta.
+
+**Comprobar equipo** revisa Windows, el paquete, Explorer, el inicio de sesión, los atajos y una copia de 32 KiB en la carpeta temporal. En **Mandos y tacto**, elige **Ya hice Práctica** si ya lo comprobaste o **Abrir Práctica** si quieres probar los controles. Puedes saltar el micrófono, la salida de audio y la conexión a Neo por separado. El resumen distingue lo probado de lo pendiente. **Ahora no** permite aplazar la guía.
+
+**Conserva el instalador fuera de la carpeta de la aplicación.** Vuelve a abrirlo para retirar la versión verificada o regresar a una instalación anterior reconocida. Si activaste el arranque automático, desactívalo desde la copia correspondiente y sal del panel primero. La [guía de entrega y retirada](LEEME.txt) explica qué se conserva. Las copias portátiles se gestionan por separado y comparten preferencias.
+
+## Probar la descarga pública 0.14.1
 
 1. Cierra Cometa si la usas, incluido el modo demo. Descarga el [ZIP del panel](https://github.com/josete734/legion-panel/releases/download/v0.14.1/Legion-Panel-0.14.1-win-x64.zip) y compara su [SHA-256](https://github.com/josete734/legion-panel/releases/download/v0.14.1/Legion-Panel-0.14.1-win-x64.zip.sha256) antes de extraerlo en una carpeta nueva. Mantén activas las protecciones de Windows.
 2. Con ambos mandos conectados y el modo FPS desactivado, abre `Practicar.exe`. Comprueba los controles y las zonas táctiles. Sal con Esc.
 3. Abre `legion-panel.exe` sin elevar permisos. Mueve la selección con la cruceta, pulsa **A** para entrar y **B** para volver. También puedes tocar la pantalla.
-4. En **Ajustes → Preferencias** activa la barra y elige sus accesos. En la 0.16.0 están en **Panel y barra**. Para ver el escritorio de la portada, entra en **Ajustes → Probar escritorio**. Al terminar, vuelve al escritorio de Windows desde Ajustes.
+4. En **Ajustes → Preferencias** activa la barra y elige sus accesos. En la candidata están en **Panel y barra**. Para ver el escritorio de la portada, entra en **Ajustes → Probar escritorio**. Al terminar, vuelve al escritorio de Windows desde Ajustes.
 
 <details>
 <summary>Verificar la descarga y retirar el panel</summary>
@@ -46,7 +57,7 @@ El panel funciona sin instalador ni servicio, y solo se abre al iniciar sesión 
 
 ## Dos carpetas a la vez
 
-En la 0.16.0, **Ventanas → carpeta** abre Archivos en una ventana grande. En horizontal, **Dos paneles** o **F6** deja a la vista el origen y el destino. Con los mandos, cambia de pestaña con izquierda o derecha. Con los dedos, toca **Activar y actualizar** en la otra lista.
+En la candidata, **Ventanas → carpeta** abre Archivos en una ventana grande. En horizontal, **Dos paneles** o **F6** deja a la vista el origen y el destino. Con los mandos, cambia de pestaña con izquierda o derecha. Con los dedos, toca **Activar y actualizar** en la otra lista.
 
 | Una lista con accesos laterales | Dos paneles con una copia preparada |
 |---|---|
@@ -96,7 +107,7 @@ La candidata incorpora estas opciones en **Ajustes → Preferencias**.
 
 - **Apariencia** permite probar cinco fondos, cuatro modos de color, seis acentos y tres tamaños de texto de lista. Aplica la combinación o descártala con B.
 - **Mando** permite cambiar la zona muerta, la repetición y dos pares de botones. Prueba los controles antes de guardar. En **Controles táctiles**, elige el lado de la acción principal y la altura de cada pulgar.
-- **Espacio y rendimiento** muestra el consumo del panel y el espacio disponible. **Modo ligero** reduce su trabajo con un toque. La limpieza de temporales requiere elegir duplicados antiguos de la configuración y confirmar su eliminación. La limpieza general se revisa en Windows.
+- **Espacio y rendimiento** muestra el consumo del panel y el espacio disponible. **Optimizar panel** activa el modo ligero y libera imágenes de la caché del panel. Puedes volver al modo normal. La limpieza de temporales requiere elegir duplicados antiguos de la configuración y confirmar su eliminación. La limpieza general se revisa en Windows.
 - **Hablar con Neo** permite preguntar por voz o teclado al OpenClaw del Mac mini. Si activas el botón directo, mantén R3 un segundo y suelta desde una pestaña principal del panel. Revisa la frase y pulsa **Consultar a Neo**. Solo se transmite el texto confirmado. El mini puede conservarlo y usar su modelo, búsquedas o memoria. El reconocimiento y la lectura se hacen en Windows. Consulta los [requisitos y límites](DESARROLLO.md#neo-en-el-mac-mini).
 
 | Biblioteca | Archivos |
@@ -165,7 +176,7 @@ Una ventana del panel tapa la barra de tareas de Windows y la barra del panel oc
 
 **Aún necesitas Explorer.** Queda pendiente comprobar un inicio de sesión real sin él y la recuperación tras fallos. El receptor permite volver a ventanas existentes. Faltan menús de terceros, aplicaciones que solo tienen icono y avisos emergentes. Archivos no borra para siempre ni gestiona rutas de red. Consulta los [límites de Archivos](LEEME.txt) y el [protocolo de recuperación](LABORATORIO.md).
 
-**No configures el panel como único escritorio de la cuenta.** El paquete no cambia el shell de Windows ni crea servicios. Solo se abre al iniciar sesión si lo activas, con un acceso directo en tu carpeta Inicio que quitas desde el panel o desde Windows. Apagar o reiniciar requiere usar el diálogo de Windows. La 0.16.0 incluye una [herramienta de rescate separada](RESCATE.md) para una sesión de prueba.
+**No configures el panel como único escritorio de la cuenta.** El paquete no cambia el shell de Windows ni crea servicios. Solo se abre al iniciar sesión si lo activas, con un acceso directo en tu carpeta Inicio que quitas desde el panel o desde Windows. Apagar o reiniciar requiere usar el diálogo de Windows. La candidata incluye una [herramienta de rescate separada](RESCATE.md) para una sesión de prueba.
 
 ---
 

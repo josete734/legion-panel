@@ -1,4 +1,4 @@
-# Bandeja sin Explorer · 0.16.0
+# Bandeja sin Explorer · 0.17.0
 
 Esta herramienta portátil comprueba si otra aplicación puede enviar iconos a una bandeja propia en Windows 11 x64. La bandeja de prueba vive en un escritorio Win32 temporal sin Explorer. El escritorio habitual sigue visible con Explorer en marcha. No se configura el inicio de sesión, no se instala nada y no se necesita Hyper-V.
 

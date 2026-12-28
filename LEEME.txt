@@ -1,19 +1,56 @@
-LEGION PANEL 0.17.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
+LEGION PANEL 0.17.0   ·   WINDOWS 11 x64   ·   INSTALACIÓN Y PORTÁTIL
 
-Candidata local. Mantén Explorer como escritorio de Windows. La copia
-portátil se abre a mano. Solo se añade al inicio si eliges esa opción.
-Usa una versión del panel cada vez. Comparte las preferencias de tu
-cuenta con otras versiones. La prueba física de esta versión sigue
-pendiente.
+Candidata local para usar con Explorer. El panel se abre a mano. Solo se
+añade al inicio de sesión si eliges esa opción aparte. Usa una versión
+cada vez. Las copias comparten las preferencias de tu cuenta.
 
 ANTES DE EMPEZAR
 
-Cierra Cometa, incluso si está en modo demo. Comprueba el ZIP según
-«Entrega y retirada» y extráelo en una carpeta local nueva. Si falta un
-archivo o falla la verificación, no continúes. Ninguno de los cuatro
-programas está firmado. No requieren administrador ni instalación.
-Si Windows bloquea un archivo, revisa su procedencia y la suma del ZIP.
-Mantén activas las protecciones de Windows.
+Cierra Cometa, incluso si está en modo demo. Sal del panel desde Ajustes,
+de Práctica y del ensayo antes de instalar. Usa tu cuenta habitual sin
+elevar permisos. Comprueba el archivo según «Entrega y retirada». Los
+ejecutables carecen de firma. Conserva las protecciones de Windows.
+Si Windows bloquea un archivo, revisa su procedencia y su suma.
+
+INSTALAR PARA TU CUENTA
+
+1. Abre Legion-Instalar-0.17.0-win-x64.exe. Comprueba la carpeta indicada
+   y pulsa «Instalar 0.17.0 para mí». Puedes salir con «Cancelar» o B.
+   La ruta habitual es %LOCALAPPDATA%\Programs\Legion Panel 0.17.0.
+   Se crea un acceso en el menú Inicio de esta cuenta. Se conservan
+   Explorer, la barra de Windows y las copias portátiles.
+2. Pulsa «Abrir el asistente» o abre Legion Panel desde Inicio más tarde.
+   Guarda el instalador fuera de la carpeta de la aplicación. Vuelve
+   a abrirlo para gestionar esta versión o desinstalarla. El panel
+   no añade una entrada a «Aplicaciones instaladas» de Windows.
+
+PRIMER USO
+
+• El asistente aparece al abrir por primera vez la copia instalada.
+  «Ahora no» permite salir. Para volver, abre Ajustes → Preferencias →
+  Asistente inicial. Solo se guarda el cierre del asistente. Los
+  resultados y la frase de la prueba de voz no se guardan en disco.
+• «Comprobar equipo» revisa la edición de Windows, los once archivos
+  del panel, el escritorio, el inicio de sesión, los atajos y el espacio
+  libre con una copia de 32 KiB en la carpeta temporal local. Los
+  archivos de prueba se eliminan al cerrarlos. Si falla el paquete,
+  repite o cierra el panel y revisa la copia.
+• «Ya hice Práctica» acepta tu comprobación anterior y te deja continuar.
+  «Abrir Práctica» te permite probar ahora el mando y el tacto. Detectar
+  el equipo no demuestra que respondan todos los controles.
+• En «Voz y sonido» cada prueba es opcional. «Probar micrófono» reconoce
+  una frase local para que la confirmes. «Oír una muestra» lee una frase
+  fija. «Probar enlace» comprueba el acceso al Mac mini por la red privada
+  sin enviar preguntas ni la frase de prueba. Puedes cancelar con B.
+• En el resumen, «Personalizar» abre los temas, «Abrir Archivos» lleva
+  al explorador grande y «Terminar» vuelve al panel.
+
+USAR LA COPIA PORTÁTIL
+
+Extrae el ZIP en una carpeta local nueva. Comprueba sus once archivos.
+Puedes abrir legion-panel.exe directamente. Para probar el asistente
+desde PowerShell, con el panel cerrado, usa .\legion-panel.exe --configurar.
+Si ya hiciste Práctica puedes pasar directamente al punto 2.
 
 1. Abre Practicar.exe con los dos mandos acoplados y FPS en OFF.
    • Mando muestra los sticks, los gatillos y los botones. Suelta todo
@@ -23,7 +60,7 @@ Mantén activas las protecciones de Windows.
      Para contar B, suéltalo pronto. Si cambias de mando, repite la prueba.
    • Pulsa RB o toca Tacto. Marca las seis tarjetas y los cuatro botones
      de los lados con un dedo. Comprueba «10/10 con el dedo». El ratón y
-     el lápiz solo suman marcas. X borra las marcas. Y abre la ayuda.
+     el lápiz solo suman marcas. X borra las marcas en Tacto. Y abre la ayuda.
    • Toca Salir, pulsa Esc o mantén B a solas 1,2 s para cerrar.
      Práctica se cierra al perder el foco. No guarda datos, no registra
      el atajo ni envía órdenes a otras aplicaciones. No bloquea los
@@ -193,7 +230,7 @@ ocupa el sitio de la barra de Windows.
 
 BANDEJA DEL SISTEMA
 
-La prueba «Bandeja sin Explorer» de la versión 0.16.0 se distribuye
+La prueba «Bandeja sin Explorer» de la versión 0.17.0 se distribuye
 por separado en Legion-Bandeja. No hace falta instalarla para usar
 el panel. El receptor de prueba nunca se inicia desde el panel.
 
@@ -546,9 +583,10 @@ En Ajustes → Preferencias → Espacio y rendimiento puedes ver el espacio
 de la unidad del sistema, el uso de CPU y la memoria privada del panel.
 Espera a que haya dos muestras para valorar el uso de CPU.
 
-• «Modo ligero» se activa y desactiva con un toque. Reduce animaciones,
-  miniaturas y lecturas en reposo del propio panel. Conserva tus valores
-  al quitarlo. No cierra otras aplicaciones ni cambia el plan de energía.
+• «Optimizar panel» activa el modo ligero con un toque. Retira iconos
+  de la caché y reduce animaciones, miniaturas y lecturas en reposo.
+  Vuelve a tocarlo para recuperar tu configuración. No cierra otras
+  aplicaciones ni cambia el plan de energía.
 • «Revisar temporales» muestra solo copias idénticas a preferencias,
   favoritos o biblioteca del panel, creadas y modificadas hace más de
   siete días. Si la revisión es parcial pueden faltar candidatos.
@@ -667,12 +705,20 @@ con el dron. El modo demo de Cometa también queda excluido.
 
 ENTREGA Y RETIRADA
 
-Antes de extraer el ZIP, abre PowerShell en la carpeta de la descarga.
+En PowerShell, desde la carpeta de la descarga, calcula la suma del
+archivo que vas a usar y compárala con el .sha256 externo correspondiente.
 
-    Get-FileHash .\Legion-Panel-0.16.0-win-x64.zip -Algorithm SHA256
+    Get-FileHash .\Legion-Instalar-0.17.0-win-x64.exe -Algorithm SHA256
+    Get-FileHash .\Legion-Panel-0.17.0-win-x64.zip -Algorithm SHA256
 
-Compara el resultado con el .zip.sha256 externo. Si coincide, extrae el
-paquete completo. Desde la nueva carpeta local puedes comprobar los
+Si no coincide, detente. Para verificar también el contenido interno
+del instalador sin abrir la interfaz puedes usar este comando.
+
+    (Start-Process .\Legion-Instalar-0.17.0-win-x64.exe -ArgumentList '--comprobar' -Wait -PassThru).ExitCode
+
+Solo 0 indica una verificación correcta. Este modo no instala nada.
+
+Si elegiste el ZIP, extrae el paquete completo. Desde la nueva carpeta local puedes comprobar los
 once archivos de SHA256SUMS.txt sin ejecutar scripts ni elevar permisos.
 
     .\Laboratorio.exe verificar
@@ -687,8 +733,16 @@ y solo se usan si la política de ejecución ya lo permite.
 
 El primero exige las once entradas en SHA256SUMS.txt y comprueba los
 archivos. También muestra datos locales del equipo.
-El acceso directo de ese script no abre nada por su cuenta. Para retirar
-el panel, desactiva «Abrir al iniciar sesión» si lo usas, sal, vuelve al
+Para cambiar o quitar una instalación, desactiva antes «Abrir al iniciar
+sesión» desde la copia que lo creó y sal del panel. Vuelve a ejecutar el
+instalador externo de esa versión. «Desinstalar» pide confirmación y
+comprueba la carpeta antes de retirar sus archivos. Si hay una versión
+instalada anterior reconocida, puedes volver a ella. Las portátiles
+anteriores se siguen abriendo desde su carpeta. Si el contenido ha
+cambiado o hay archivos ajenos, conserva la carpeta y revisa la copia.
+
+El acceso directo del script es opcional. Para retirar la portátil,
+desactiva «Abrir al iniciar sesión» si lo usas, sal, vuelve al
 perfil original, quita el acceso si lo creaste y retira la carpeta
 extraída. Los favoritos y las preferencias están en
 %LOCALAPPDATA%\LegionPanel. Para restablecer solo la biblioteca, con
@@ -701,7 +755,7 @@ sesión interactiva y confirmación para abrir Explorer si faltan tanto
 su escritorio como su barra. Ante un estado parcial se detiene.
 No configura el arranque ni sustituye una vía externa de recuperación.
 En el repositorio, DESARROLLO.md recoge las pruebas y los límites.
-Falta validar en pantalla esta versión, los mandos, el tacto, el audio,
-el inicio opcional y la recuperación en una cuenta de laboratorio.
+Verifica mando, tacto y audio en tu consola. Reserva las pruebas de inicio
+y sustitución de Explorer para una cuenta de laboratorio con recuperación.
 Guía del modelo 8APU1 de Lenovo
 https://download.lenovo.com/pccbbs/pubs/legion_go_8apu1/user_guide/es/index.html
