@@ -4498,12 +4498,14 @@ pub(crate) fn width(bits: &[Bit], u: f32) -> i32 {
     (all + (ends + spaces) * u).ceil() as i32
 }
 
-const BADGE: u32 = 1;
-const LEVEL: u32 = 2;
-const SONG: u32 = 4;
-const SIGNAL: u32 = 8;
-const PINS: u32 = 16;
-const DATE: u32 = 32;
+/// What a pill can do without, from the last thing to leave to the first.
+const THIRD: u32 = 1;
+const BADGE: u32 = 2;
+const LEVEL: u32 = 4;
+const SONG: u32 = 8;
+const SIGNAL: u32 = 16;
+const PINS: u32 = 32;
+const DATE: u32 = 64;
 
 fn bits(s: &State, p: &Palette, tab: usize, extras: u32, room: f32) -> Vec<Bit> {
     let has = |extra| extras & extra != 0;
@@ -4511,8 +4513,9 @@ fn bits(s: &State, p: &Palette, tab: usize, extras: u32, room: f32) -> Vec<Bit> 
         0 if s.windows.is_empty() => vec![Bit::Glyph(icons::APP_WINDOW, p.text)],
         0 => {
             let mut marks: Vec<(&str, Mark)> = vec![];
+            let most = if has(THIRD) { 3 } else { 2 };
             for (i, w) in s.windows.iter().enumerate() {
-                if marks.len() < 3
+                if marks.len() < most
                     && marks
                         .iter()
                         .all(|(exe, _)| !w.exe.eq_ignore_ascii_case(exe))
@@ -4593,7 +4596,7 @@ fn pills(s: &State, p: &Palette, l: &Layout, touch: bool) -> [Sheet; 5] {
     let title = song.map_or(0., |song| measure(Semi, 0.26, &song.playing.title));
     let title = title.clamp(SHORT, 2.2);
     let mut extras = 0;
-    for extra in [BADGE, LEVEL, SONG, SIGNAL, PINS, DATE] {
+    for extra in [THIRD, BADGE, LEVEL, SONG, SIGNAL, PINS, DATE] {
         let track = if extra > SONG { title } else { SHORT };
         if need(widths(&build(extras | extra, track))) <= room {
             extras |= extra;
@@ -6711,6 +6714,19 @@ pub(crate) mod tests {
     #[test]
     fn every_page_fits_and_can_be_touched_as_well() {
         walk(2);
+    }
+
+    #[test]
+    fn a_crowded_dock_stays_clear_of_the_thumb_buttons() {
+        for (w, h) in SCREENS {
+            for n in [9, 10, 38, 140] {
+                for page in [Page::Windows, Page::Apps, Page::Music, Page::Help] {
+                    let mut s = state(page, n);
+                    s.pad = Pad::Missing;
+                    check(&frame(&s, w, h), &format!("{w}x{h} {page:?} {n}"));
+                }
+            }
+        }
     }
 
     #[test]
