@@ -3027,7 +3027,7 @@ impl Shell {
                     self.read_folder(None);
                 }
             }
-            Page::Files if self.s.files.is_drive_list() => self.reload(),
+            Page::Files if self.s.files.is_drive_list() || self.s.files.failed => self.reload(),
             Page::Files if self.s.files.selecting() && !self.s.typing => self.file_menu(None),
             Page::Files if self.s.files.deeper() => self.search_below(),
             Page::Files if !self.s.files.query.is_empty() => self.filter_files(""),
@@ -3432,6 +3432,7 @@ impl Shell {
                 && self.s.nav.page() == Page::Files
                 && !self.s.files.home()
                 && !self.s.files.is_drive_list()
+                && !self.s.files.failed
                 && !self.s.typing
                 && (self.s.files.query.is_empty() || self.s.files.selecting())
             {

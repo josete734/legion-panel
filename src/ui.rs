@@ -1851,6 +1851,13 @@ impl<'a> Pen<'a> {
                 copying.as_deref().unwrap_or(&files.subtitle()),
                 if files.loading { &[] } else { &refresh },
             )
+        } else if files.failed {
+            self.header(
+                s,
+                &page,
+                &files.subtitle(),
+                &[(EXTRA, icons::REFRESH_CW, "Actualizar carpeta")],
+            )
         } else if files.selecting() && !s.typing {
             let actions = (EXTRA, icons::SLIDERS_HORIZONTAL, "Acciones de la selección");
             let note = if files.query.is_empty() {
@@ -1880,7 +1887,7 @@ impl<'a> Pen<'a> {
             let buttons = [open, find];
             let n = if files.searchable() {
                 2
-            } else if files.home() || files.loading || files.failed {
+            } else if files.home() || files.loading {
                 0
             } else {
                 1
@@ -1985,7 +1992,7 @@ impl<'a> Pen<'a> {
             } else if files.failed {
                 (
                     "Carpeta no disponible",
-                    "Vuelve y elige otra carpeta local.",
+                    "Pulsa Actualizar o vuelve y elige otra carpeta.",
                 )
             } else if files.is_search() && files.list.partial {
                 (
@@ -2013,6 +2020,7 @@ impl<'a> Pen<'a> {
             } else {
                 icons::FOLDER
             };
+            self.reading(HEADER_BACK, format!(". {title}. {note}"));
             self.empty(y, icon, title, note)
         } else if files.home() {
             let rows = items
@@ -4292,7 +4300,7 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
             if s.files.selecting() {
             } else if s.files.home() {
                 keys.push(("X", "Unidades"));
-            } else if s.files.is_drive_list() && !s.files.loading {
+            } else if (s.files.is_drive_list() || s.files.failed) && !s.files.loading {
                 keys.push(("X", "Actualizar"));
             } else if s.deeper_row().is_some() {
             } else if s.files.deeper() {
@@ -6589,6 +6597,45 @@ pub(crate) mod tests {
             assert!(short.contains('…') && measure(Medium, 20., &short) <= 210.);
             assert_eq!(file_label(name, 20., 1024.), name);
         }
+    }
+
+    #[test]
+    fn an_unavailable_folder_can_be_retried_without_offering_stale_actions() {
+        let mut s = state(Page::Files, 0);
+        assert!(s.files.enter(0));
+        s.files
+            .finish(Some(crate::files::Listing::sample_documents()), None);
+        assert!(s.files.select());
+        s.files.mark_all();
+        s.files.pending();
+        s.files.finish(None, None);
+        assert!(!s.files.selecting());
+        assert!(hints(&s).contains(&("X", "Actualizar")));
+        for pad in [Pad::Ready, Pad::Missing] {
+            s.pad = pad;
+            for (w, h) in SCREENS {
+                let f = frame(&s, w, h);
+                check(&f, "retry unavailable folder");
+                assert_eq!(f.target(EXTRA).unwrap().name, "Actualizar carpeta");
+                assert!(
+                    f.target(HEADER_BACK)
+                        .unwrap()
+                        .label()
+                        .contains("Carpeta no disponible")
+                );
+                assert!(f.target(CARD).is_none());
+                assert!(f.target(MORE).is_none());
+                assert!(f.target(FIND).is_none());
+            }
+        }
+        s.files.pending();
+        assert!(frame(&s, 1280, 800).target(EXTRA).is_none());
+        s.files
+            .finish(Some(crate::files::Listing::sample_documents()), None);
+        let f = frame(&s, 1280, 800);
+        assert_eq!(f.target(EXTRA).unwrap().name, "Acciones de la carpeta");
+        assert!(f.target(CARD).is_some());
+        assert!(!s.files.selecting());
     }
 
     #[test]
