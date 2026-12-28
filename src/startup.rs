@@ -113,17 +113,14 @@ pub use native::{UNREAD, settle};
 mod native {
     use super::*;
     use crate::{
-        files::{identity, lock_chain},
+        files::{discard, identity, link_fields, lock_chain},
         launch::{Folder, known_folder},
         rescue::windows::LAUNCHER,
     };
     use std::{
         fs::{File, OpenOptions},
         io::{self, Read, Seek, Write},
-        os::windows::{
-            fs::{MetadataExt, OpenOptionsExt},
-            io::AsRawHandle,
-        },
+        os::windows::fs::{MetadataExt, OpenOptionsExt},
         path::Path,
         ptr::null_mut,
     };
@@ -133,13 +130,13 @@ mod native {
                 CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
                 CoUninitialize, IPersistStream, STREAM_SEEK_END, STREAM_SEEK_SET,
             },
-            UI::Shell::{IShellLinkW, SHCreateMemStream, SLGP_RAWPATH, ShellLink},
+            UI::Shell::{IShellLinkW, SHCreateMemStream, ShellLink},
         },
         core::{Interface, PCWSTR},
     };
     use windows_sys::{
         Win32::{
-            Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, MAX_PATH},
+            Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS},
             Storage::FileSystem::*,
             System::Registry::*,
         },
@@ -172,31 +169,23 @@ mod native {
     // Explorer would let the checked link and the one we change differ.
     fn inspect(bytes: &[u8], launcher: &str, stopped: bool) -> Option<Startup> {
         with_link(|link| {
-            let mut path = [0; MAX_PATH as usize];
             let mut description = [0; 1024];
-            // Only whether any arguments exist matters, never their contents.
-            let mut args = [0; 260];
             // SAFETY: bounded input, writable buffers, no Resolve or execution.
             unsafe {
                 let stream = SHCreateMemStream(Some(bytes))?;
                 link.cast::<IPersistStream>().ok()?.Load(&stream).ok()?;
                 link.GetDescription(&mut description).ok()?;
-                link.GetArguments(&mut args).ok()?;
-                link.GetPath(&mut path, null_mut(), SLGP_RAWPATH.0 as u32)
-                    .ok()?;
             }
-            let text = |b: &[u16]| {
-                let n = b.iter().position(|&c| c == 0)?;
-                // A completely full buffer may have been truncated.
-                if n + 1 == b.len() {
-                    return None;
-                }
-                String::from_utf16(&b[..n]).ok()
-            };
+            let n = description.iter().position(|&c| c == 0)?;
+            let description = String::from_utf16(&description[..n]).ok()?;
+            if description != MARKER {
+                return Some(Startup::Taken);
+            }
+            let [path, args] = link_fields(&link)?;
             Some(judge(
-                &text(&path)?,
-                &text(&description)?,
-                args[0] != 0,
+                &path,
+                &description,
+                !args.is_empty(),
                 launcher,
                 stopped,
             ))
@@ -233,20 +222,6 @@ mod native {
                 (read as u64 == size).then_some(bytes)
             }
         })
-    }
-
-    /// Remove only the open file whose contents we checked.
-    fn remove(file: &File) -> bool {
-        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
-        // SAFETY: the handle and the fixed-size structure outlive the call.
-        unsafe {
-            SetFileInformationByHandle(
-                file.as_raw_handle(),
-                FileDispositionInfo,
-                (&raw const info).cast(),
-                size_of_val(&info) as u32,
-            ) != 0
-        }
     }
 
     fn write(file: &mut File, data: &[u8]) -> io::Result<()> {
@@ -320,7 +295,7 @@ mod native {
         }
         if now == On {
             let file = current.as_ref().ok_or(UNREAD)?;
-            return if permitted() && remove(file) {
+            return if permitted() && discard(file, path) {
                 Ok(Off)
             } else {
                 Err(UNCHANGED)
@@ -343,7 +318,7 @@ mod native {
         };
         if write(&mut file, &bytes).is_err() {
             if now == Off {
-                remove(&file);
+                discard(&file, path);
             } else {
                 let _ = write(&mut file, &original);
             }

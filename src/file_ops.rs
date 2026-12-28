@@ -1979,7 +1979,9 @@ fn insist(allowed: &dyn Fn() -> bool, work: &dyn Fn() -> bool) -> Option<()> {
 }
 
 #[cfg(windows)]
-pub(crate) use os::{identity, lock_chain};
+pub(crate) use bin::fields as link_fields;
+#[cfg(windows)]
+pub(crate) use os::{discard, identity, lock_chain};
 #[cfg(windows)]
 mod os {
     use super::*;
