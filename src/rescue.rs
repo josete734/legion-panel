@@ -20,6 +20,147 @@ pub enum Outcome {
     Unverified,
 }
 
+/// One small integer on the button strip, never a pointer or a window title.
+/// A lost timer cannot keep reporting old success. Suspended is the only
+/// state with no timer, and only matches a hidden strip and hidden Home.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BarState {
+    Open(usize),
+    Folded,
+    Overlay,
+    Fullscreen,
+    Keyboard,
+    Suspended,
+}
+
+impl BarState {
+    pub fn buttons(self) -> usize {
+        match self {
+            Self::Open(n) => n,
+            Self::Folded => 1,
+            _ => 0,
+        }
+    }
+
+    fn code(self) -> Option<usize> {
+        match self {
+            Self::Open(n @ 1..=64) => Some(n),
+            Self::Open(_) => None,
+            Self::Folded => Some(65),
+            Self::Overlay => Some(66),
+            Self::Fullscreen => Some(67),
+            Self::Keyboard => Some(68),
+            Self::Suspended => Some(69),
+        }
+    }
+
+    pub fn stamp(self, now: u64) -> Option<usize> {
+        usize::try_from(now)
+            .ok()?
+            .checked_mul(256)?
+            .checked_add(self.code()?)
+    }
+
+    pub fn read(value: usize, now: u64) -> Option<Self> {
+        let state = match value % 256 {
+            n @ 1..=64 => Self::Open(n),
+            65 => Self::Folded,
+            66 => Self::Overlay,
+            67 => Self::Fullscreen,
+            68 => Self::Keyboard,
+            69 => Self::Suspended,
+            _ => return None,
+        };
+        let age = now.checked_sub((value / 256) as u64)?;
+        (state == Self::Suspended || age <= 3500).then_some(state)
+    }
+}
+
+/// Never act on one sample of absence, or verify a different process or
+/// window after a taskbar restart. Only used on the recovery path.
+#[cfg(any(test, windows))]
+fn stable_desktop<T: Eq>(
+    mut sample: impl FnMut() -> Result<T, Desktop>,
+    mut wait: impl FnMut(),
+) -> Desktop {
+    let first = sample();
+    if matches!(first, Err(Desktop::Partial | Desktop::Ready)) {
+        return Desktop::Partial;
+    }
+    for _ in 1..3 {
+        wait();
+        if sample() != first {
+            return Desktop::Partial;
+        }
+    }
+    if first.is_ok() {
+        Desktop::Ready
+    } else {
+        Desktop::Absent
+    }
+}
+
+#[test]
+fn bar_states_expire_unless_the_screen_is_suspended() {
+    for state in [
+        BarState::Open(1),
+        BarState::Open(18),
+        BarState::Open(64),
+        BarState::Folded,
+        BarState::Fullscreen,
+        BarState::Overlay,
+        BarState::Keyboard,
+        BarState::Suspended,
+    ] {
+        let raw = state.stamp(50).unwrap();
+        assert_eq!(BarState::read(raw, 49), None);
+        assert_eq!(BarState::read(raw, 3550), Some(state));
+        assert_eq!(
+            BarState::read(raw, 3551),
+            (state == BarState::Suspended).then_some(state)
+        );
+        assert_eq!(
+            state.buttons() > 0,
+            matches!(state, BarState::Open(_) | BarState::Folded)
+        );
+    }
+    for raw in [0, 70, 100, 255, 256] {
+        assert_eq!(BarState::read(raw, 1000), None);
+    }
+    assert!(BarState::Open(0).stamp(1000).is_none());
+    assert!(BarState::Open(65).stamp(1000).is_none());
+    assert!(BarState::Overlay.stamp(u64::MAX).is_none());
+}
+
+#[test]
+fn only_three_identical_observations_can_prove_absence_or_recovery() {
+    let absent = Err(Desktop::Absent);
+    let states = [
+        absent,
+        Err(Desktop::Partial),
+        Ok((10, 20, 30)),
+        Ok((10, 20, 31)),
+        Ok((11, 20, 30)),
+        Ok((10, 21, 30)),
+    ];
+    for a in states {
+        for b in states {
+            for c in states {
+                let mut samples = [a, b, c].into_iter();
+                let status = stable_desktop(|| samples.next().unwrap(), || {});
+                assert_eq!(
+                    status,
+                    if a == b && b == c {
+                        a.err().unwrap_or(Desktop::Ready)
+                    } else {
+                        Desktop::Partial
+                    }
+                );
+            }
+        }
+    }
+}
+
 pub fn ensure(inspect: impl Fn() -> Desktop, restore: impl FnOnce() -> bool) -> Outcome {
     match inspect() {
         Desktop::Ready => Outcome::Unchanged,
@@ -193,6 +334,7 @@ pub mod windows {
             Foundation::{
                 CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, WAIT_TIMEOUT,
             },
+            Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect},
             System::{
                 RemoteDesktop::{
                     ProcessIdToSessionId, WTS_CURRENT_SERVER_HANDLE, WTS_SESSIONSTATE_UNLOCK,
@@ -200,19 +342,125 @@ pub mod windows {
                     WTSSessionInfoEx,
                 },
                 StationsAndDesktops::{GetThreadDesktop, GetUserObjectInformationW, UOI_IO},
-                SystemInformation::GetWindowsDirectoryW,
+                SystemInformation::{GetTickCount64, GetWindowsDirectoryW},
                 Threading::{
                     CreateMutexW, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32,
                     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
                     SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
                 },
             },
-            UI::{Shell::IsUserAnAdmin, WindowsAndMessaging::*},
+            UI::{
+                Input::KeyboardAndMouse::IsWindowEnabled, Shell::IsUserAnAdmin,
+                WindowsAndMessaging::*,
+            },
         },
         core::w,
     };
 
     pub const PANEL_CLASS: *const u16 = w!("LegionPanel.Window.v1");
+    const BAR_HEALTH: *const u16 = w!("LegionPanel.BarState.v1");
+
+    pub fn publish_bar(raw: isize, state: Option<BarState>) {
+        let hwnd = raw as HWND;
+        if hwnd.is_null() || owner(hwnd) != Some(std::process::id()) {
+            return;
+        }
+        // SAFETY: this process owns the handle. Win32 stores an integer
+        // value, no pointer is dereferenced by either process.
+        unsafe {
+            if let Some(value) = state.and_then(|s| s.stamp(GetTickCount64()))
+                && SetPropW(hwnd, BAR_HEALTH, value as HANDLE) != 0
+            {
+                return;
+            }
+            RemovePropW(hwnd, BAR_HEALTH);
+        }
+    }
+
+    /// Require real, named child buttons with the expected IDs and owner.
+    /// Do not query their text, use UI Automation or send an invocation.
+    pub fn strip_buttons(raw: isize, count: usize, visible: bool) -> bool {
+        let hwnd = raw as HWND;
+        if hwnd.is_null() || count > 64 {
+            return false;
+        }
+        let Some(pid) = owner(hwnd) else {
+            return false;
+        };
+        // SAFETY: lookups are bounded, class names are written to our
+        // stack buffer, and no HWND is used as a memory address.
+        unsafe {
+            let mut bounds = std::mem::zeroed();
+            if visible && (IsWindowEnabled(hwnd) == 0 || GetWindowRect(hwnd, &mut bounds) == 0) {
+                return false;
+            }
+            let mut child = GetWindow(hwnd, GW_CHILD);
+            let mut seen = 0u64;
+            for _ in 0..count {
+                if child.is_null() || owner(child) != Some(pid) || GetParent(child) != hwnd {
+                    return false;
+                }
+                let mut class = [0u16; 32];
+                let n = GetClassNameW(child, class.as_mut_ptr(), class.len() as i32);
+                let id = GetDlgCtrlID(child);
+                if n != 6
+                    || !String::from_utf16_lossy(&class[..6]).eq_ignore_ascii_case("button")
+                    || !(1..=count as i32).contains(&id)
+                    || seen & (1u64 << (id - 1)) != 0
+                    || IsWindowEnabled(child) == 0
+                    || visible && IsWindowVisible(child) == 0
+                {
+                    return false;
+                }
+                let mut rect = std::mem::zeroed();
+                if GetWindowRect(child, &mut rect) == 0
+                    || rect.right <= rect.left
+                    || rect.bottom <= rect.top
+                {
+                    return false;
+                }
+                if visible {
+                    // The button must have at least one reachable pixel on
+                    // its own surface and on a currently connected monitor.
+                    rect.left = rect.left.max(bounds.left);
+                    rect.top = rect.top.max(bounds.top);
+                    rect.right = rect.right.min(bounds.right);
+                    rect.bottom = rect.bottom.min(bounds.bottom);
+                    if rect.right <= rect.left
+                        || rect.bottom <= rect.top
+                        || MonitorFromRect(&rect, MONITOR_DEFAULTTONULL).is_null()
+                    {
+                        return false;
+                    }
+                }
+                seen |= 1u64 << (id - 1);
+                child = GetWindow(child, GW_HWNDNEXT);
+            }
+            child.is_null() && owner(hwnd) == Some(pid)
+        }
+    }
+
+    pub fn bar_state(raw: isize) -> Option<BarState> {
+        let hwnd = raw as HWND;
+        if hwnd.is_null() {
+            return None;
+        }
+        // SAFETY: GetPropW returns a numeric value; treat a missing
+        // property, an expired report or mid-observation change as unknown.
+        unsafe {
+            let stamp = GetPropW(hwnd, BAR_HEALTH) as usize;
+            let state = BarState::read(stamp, GetTickCount64())?;
+            let shown = state.buttons() > 0;
+            if shown != (IsWindowVisible(hwnd) != 0)
+                || IsIconic(hwnd) != 0
+                || !strip_buttons(raw, state.buttons(), shown)
+            {
+                return None;
+            }
+            (BarState::read(GetPropW(hwnd, BAR_HEALTH) as usize, GetTickCount64()) == Some(state))
+                .then_some(state)
+        }
+    }
     pub const LAUNCHER: &str = "Escritorio.exe";
     pub const FAILURE: &str = "No se pudo confirmar el escritorio de Windows. Usa Ctrl + Alt + Supr y abre el Administrador de tareas.";
 
@@ -713,6 +961,20 @@ pub mod windows {
         checked_desktop().err().unwrap_or(Desktop::Ready)
     }
 
+    pub fn inspect_stable() -> Desktop {
+        stable_desktop(
+            || {
+                let (shell, tray) = windows();
+                let result = checked_desktop();
+                if windows() != (shell, tray) {
+                    return Err(Desktop::Partial);
+                }
+                result.map(|(handle, pid)| (shell as isize, handle, pid))
+            },
+            || std::thread::sleep(Duration::from_millis(120)),
+        )
+    }
+
     pub fn explorer_tray() -> Option<(isize, u32)> {
         checked_desktop().ok()
     }
@@ -770,7 +1032,7 @@ pub mod windows {
         };
         // Explorer may have recovered on its own since the previous check.
         if first
-            && inspect() == Desktop::Absent
+            && inspect_stable() == Desktop::Absent
             && may_restore()
             && Command::new(&explorer)
                 .current_dir(directory)
@@ -781,7 +1043,7 @@ pub mod windows {
         }
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(10) && may_restore() {
-            if inspect() == Desktop::Ready {
+            if inspect() == Desktop::Ready && inspect_stable() == Desktop::Ready {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(200));

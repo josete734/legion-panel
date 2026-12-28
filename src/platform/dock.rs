@@ -12,6 +12,7 @@ use legion_panel::{
     dock::{FOCUS_MS, Running, Shortcut, Status, Strip, reserved_height},
     input::Swipe,
     layout::Rect,
+    rescue::{BarState, windows::publish_bar},
 };
 use windows_sys::Win32::UI::Shell::{
     ABE_BOTTOM, ABM_ACTIVATE, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABM_WINDOWPOSCHANGED,
@@ -26,6 +27,7 @@ const BAR_MESSAGE: u32 = WM_APP + 36;
 pub(super) const INVOKE: u32 = WM_APP + 37;
 pub(super) const LIFT: u32 = WM_APP + 38;
 const CLASS: *const u16 = w!("LegionPanel.Strip.v1");
+const COVER_CLASS: *const u16 = w!("LegionPanel.Cover.v1");
 const INTERVAL: u32 = 500;
 
 // Capture can be lost synchronously, even while the message loop is in Win32.
@@ -94,6 +96,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isiz
         }
         WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
         WM_CLOSE => 0,
+        WM_NCDESTROY => {
+            publish_bar(hwnd as isize, None);
+            unsafe { DefWindowProcW(hwnd, msg, w, l) }
+        }
         _ => unsafe { DefWindowProcW(hwnd, msg, w, l) },
     }
 }
@@ -277,15 +283,25 @@ impl Press {
     }
 }
 
-/// Both the strip and what is behind it. Neither takes the focus.
-pub(super) fn surface(title: *const u16) -> HWND {
+/// The taskbar cover can outlive the button surface. A separate class
+/// keeps it out of the supervisor's and lab's readiness checks.
+pub(super) enum Layer {
+    Controls,
+    Cover,
+}
+
+pub(super) fn surface(layer: Layer) -> HWND {
+    let (class_name, title) = match layer {
+        Layer::Controls => (CLASS, w!("Legion Panel · Barra")),
+        Layer::Cover => (COVER_CLASS, null()),
+    };
     unsafe {
         let instance = GetModuleHandleW(null());
         let class = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: instance,
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            lpszClassName: CLASS,
+            lpszClassName: class_name,
             ..Default::default()
         };
         if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
@@ -293,7 +309,7 @@ pub(super) fn surface(title: *const u16) -> HWND {
         }
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-            CLASS,
+            class_name,
             title,
             WS_POPUP,
             0,
@@ -341,12 +357,49 @@ pub(super) struct Dock {
     next_check: u64,
     pins: Vec<(usize, std::rc::Rc<Image>)>,
     copy: Option<u8>,
+    last_report: Option<(BarState, u64)>,
 }
 
 impl Dock {
+    fn report(&mut self, state: Option<BarState>) {
+        if !self.home || self.hwnd.is_null() {
+            return;
+        }
+        let t = now();
+        if let Some((old, written)) = self.last_report {
+            if Some(old) == state && t.saturating_sub(written) < 400 {
+                return;
+            }
+        } else if state.is_none() {
+            return;
+        }
+        publish_bar(self.hwnd as isize, state);
+        self.last_report = state.map(|s| (s, t));
+    }
+
+    fn ready(&mut self) {
+        let count = self.buttons.len();
+        let valid = self
+            .shown
+            .as_ref()
+            .is_some_and(|(_, _, strip)| strip.targets.len() == count);
+        self.report(match (valid, self.folded, count) {
+            (true, true, 1) => Some(BarState::Folded),
+            (true, false, 1..=64) => Some(BarState::Open(count)),
+            _ => None,
+        });
+    }
+
+    fn buttons_intact(&self) -> bool {
+        !self.buttons.is_empty()
+            && self.buttons.iter().all(|&b| unsafe {
+                GetParent(b) == self.hwnd && IsWindowVisible(b) != 0 && IsWindowEnabled(b) != 0
+            })
+    }
+
     fn create(&mut self) -> bool {
         if self.hwnd.is_null() {
-            self.hwnd = surface(w!("Legion Panel · Barra"));
+            self.hwnd = surface(Layer::Controls);
         }
         !self.hwnd.is_null()
     }
@@ -385,9 +438,11 @@ impl Dock {
             self.labels.clear();
         }
         self.hide();
+        self.report(Some(BarState::Overlay));
     }
     pub fn pause(&mut self) {
         self.conceal();
+        self.report((!super::available_session()).then_some(BarState::Suspended));
         self.cover.hide();
         self.appbar.release(self.hwnd);
         self.reserved = false;
@@ -520,9 +575,14 @@ impl Dock {
             return;
         }
         self.release_if_folded();
-        let Some((screen, work)) = available(self.reserving(), self.home) else {
-            self.cover.hide();
-            return self.hide();
+        let (screen, work) = match available(self.reserving(), self.home) {
+            Ok(bounds) => bounds,
+            Err(reason) => {
+                self.cover.hide();
+                self.hide();
+                self.report((reason == Obstruction::Busy).then_some(BarState::Fullscreen));
+                return;
+            }
         };
         let tray = self.covers.then(|| cover::taskbar(screen)).flatten();
         let covered = tray.map_or(0, |(_, h)| h);
@@ -566,7 +626,8 @@ impl Dock {
             self.cover.hide();
         }
         if keyboard::shown() {
-            return self.hide();
+            self.hide();
+            return self.report(Some(BarState::Keyboard));
         }
         let status = Status {
             clock: current,
@@ -585,6 +646,7 @@ impl Dock {
         // At Home a copy brings its own button.
         let steady = |old: &Status| !self.at_home || old.copy.is_some() == self.copy.is_some();
         if !pins_changed
+            && self.buttons_intact()
             && let Some((old, r, _)) = &self.shown
             && steady(old)
             && (Status {
@@ -597,6 +659,7 @@ impl Dock {
             if self.pressed.is_some_and(|p| p.cancelled(now())) {
                 self.cancel();
             } else if *old == status {
+                self.ready();
                 return;
             }
             self.paint(status, slot);
@@ -618,23 +681,26 @@ impl Dock {
     fn paint(&mut self, status: Status, slot: Rect) {
         self.finish_motion();
         let strip = self.draw(status, self.pressed.map(|p| p.action));
-        let changed = self.buttons.is_empty()
+        let changed = !self.buttons_intact()
             || self
                 .shown
                 .as_ref()
                 .is_none_or(|(_, r, old)| *r != slot || old.targets != strip.targets);
         if !self.upload(&strip.image, slot) {
+            self.report(None);
+            self.cover.hide();
             return self.hide();
         }
         if changed {
             self.arrange(&strip, slot);
         }
         unsafe {
-            if self.shown.is_none() {
+            if self.shown.is_none() || IsWindowVisible(self.hwnd) == 0 {
                 ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             }
         }
         self.shown = Some((status, slot, strip));
+        self.ready();
     }
     fn reserving(&self) -> bool {
         self.reserved && !self.folded && !self.floating_fallback
@@ -708,7 +774,9 @@ impl Dock {
     }
     fn clear_buttons(&mut self) {
         for hwnd in self.buttons.drain(..) {
-            unsafe { DestroyWindow(hwnd) };
+            if unsafe { GetParent(hwnd) } == self.hwnd {
+                unsafe { DestroyWindow(hwnd) };
+            }
         }
     }
 
@@ -961,9 +1029,15 @@ impl Drop for Dock {
     }
 }
 
-/// The bar goes to the screen in use. The one of a desktop stays with Home, on
-/// the main one, whatever there is on the others. None if a window covers it.
-fn available(reserved: bool, home: bool) -> Option<(Rect, Rect)> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Obstruction {
+    Busy,
+    Unknown,
+}
+
+/// A game has a right to hide the bar. A missing monitor or unreadable
+/// geometry is tolerated during rotation, but must not signal health.
+fn available(reserved: bool, home: bool) -> Result<(Rect, Rect), Obstruction> {
     unsafe {
         let mut front = GetForegroundWindow();
         let used = MonitorFromWindow(front, MONITOR_DEFAULTTOPRIMARY);
@@ -974,12 +1048,12 @@ fn available(reserved: bool, home: bool) -> Option<(Rect, Rect)> {
             ..Default::default()
         };
         if GetMonitorInfoW(if elsewhere { main } else { used }, &mut info) == 0 {
-            return None;
+            return Err(Obstruction::Unknown);
         }
         let (area, work) = (info.rcMonitor, info.rcWork);
         if work.right - work.left < 320 || work.bottom - work.top < if reserved { 180 } else { 240 }
         {
-            return None;
+            return Err(Obstruction::Unknown);
         }
         if elsewhere {
             // A game keeps this screen while the focus is on another one.
@@ -998,7 +1072,7 @@ fn available(reserved: bool, home: bool) -> Option<(Rect, Rect)> {
             && occupied(state)
             && !(state == QUNS_BUSY && (elsewhere || name == "LegionPanel.Home.v1"))
         {
-            return None;
+            return Err(Obstruction::Busy);
         }
         if !front.is_null()
             && !matches!(name.as_str(), "Progman" | "WorkerW" | "LegionPanel.Home.v1")
@@ -1012,7 +1086,7 @@ fn available(reserved: bool, home: bool) -> Option<(Rect, Rect)> {
                 size_of::<RECT>() as u32,
             ) >= 0;
             if !framed && GetWindowRect(front, &mut bounds) == 0 {
-                return None;
+                return Err(Obstruction::Unknown);
             }
             if bounds.left <= area.left
                 && bounds.top <= area.top
@@ -1020,10 +1094,10 @@ fn available(reserved: bool, home: bool) -> Option<(Rect, Rect)> {
                 && bounds.bottom >= area.bottom
                 && (framed || IsZoomed(front) == 0)
             {
-                return None;
+                return Err(Obstruction::Busy);
             }
         }
-        Some((from_rect(area), from_rect(work)))
+        Ok((from_rect(area), from_rect(work)))
     }
 }
 
@@ -1037,6 +1111,53 @@ fn occupied(state: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cover_and_real_strip_remain_distinguishable_with_no_visible_window() {
+        use legion_panel::rescue::windows::{bar_state, strip_buttons};
+        let mut dock = Dock::default();
+        assert!(dock.create());
+        dock.home = true;
+        let cover = surface(Layer::Cover);
+        assert!(!cover.is_null());
+        let class = |hwnd| {
+            let mut s = [0u16; 64];
+            let n = unsafe { GetClassNameW(hwnd, s.as_mut_ptr(), s.len() as i32) };
+            String::from_utf16_lossy(&s[..n as usize])
+        };
+        assert_eq!(class(cover), "LegionPanel.Cover.v1");
+        assert_eq!(class(dock.hwnd), "LegionPanel.Strip.v1");
+        let raw = dock.hwnd as isize;
+        assert!(bar_state(cover as isize).is_none());
+        assert!(bar_state(raw).is_none());
+        for state in [
+            BarState::Fullscreen,
+            BarState::Overlay,
+            BarState::Keyboard,
+            BarState::Suspended,
+        ] {
+            dock.report(Some(state));
+            assert_eq!(bar_state(raw), Some(state));
+        }
+        let b = named_button(dock.hwnd, 1, "Prueba", Rect::new(0, 0, 55, 50)).unwrap();
+        dock.buttons.push(b);
+        assert!(strip_buttons(raw, 1, false));
+        unsafe { EnableWindow(b, 0) };
+        assert!(!strip_buttons(raw, 1, false));
+        unsafe { EnableWindow(b, 1) };
+        assert!(strip_buttons(raw, 1, false));
+        assert!(!strip_buttons(raw, 1, true));
+        assert!(!strip_buttons(raw, 2, false));
+        assert!(bar_state(raw).is_none());
+        let other = named_button(dock.hwnd, 1, "Repetido", Rect::new(60, 0, 55, 50)).unwrap();
+        dock.buttons.push(other);
+        assert!(!strip_buttons(raw, 2, false));
+        dock.conceal();
+        assert_eq!(bar_state(raw), Some(BarState::Overlay));
+        assert_eq!(unsafe { IsWindowVisible(dock.hwnd) }, 0);
+        assert_eq!(unsafe { IsWindowVisible(cover) }, 0);
+        unsafe { DestroyWindow(cover) };
+    }
+
     #[test]
     fn dragging_back_or_losing_capture_cannot_launch_a_favorite() {
         let action = Shortcut::Favorite(2);

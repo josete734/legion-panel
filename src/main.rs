@@ -11,8 +11,8 @@ fn main() {
     use legion_panel::rescue::{
         self, Outcome,
         windows::{
-            FAILURE, Guardian, LAUNCHER, inspect, interactive, may_restore, permitted, restore,
-            supervisor_ready,
+            FAILURE, Guardian, LAUNCHER, inspect_stable, interactive, may_restore, permitted,
+            restore, supervisor_ready,
         },
     };
     let mut args = std::env::args_os().skip(1);
@@ -46,7 +46,7 @@ fn main() {
         if !owner.alive()
             && supervisor_ready()
             && may_restore()
-            && rescue::ensure(inspect, restore) == Outcome::Unverified
+            && rescue::ensure(inspect_stable, restore) == Outcome::Unverified
         {
             platform::warn(FAILURE);
         }

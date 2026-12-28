@@ -122,6 +122,7 @@ fn is_shell_class(class: &str) -> bool {
             | "LegionPanel.Window.v1"
             | "LegionPanel.Home.v1"
             | "LegionPanel.Strip.v1"
+            | "LegionPanel.Cover.v1"
             | "LegionPanel.Practice.v1"
             | "WorkerW"
             | "Shell_TrayWnd"
@@ -770,6 +771,7 @@ mod tests {
         assert!(is_shell_class("Shell_SecondaryTrayWnd"));
         assert!(is_shell_class("LegionPanel.Home.v1"));
         assert!(is_shell_class("LegionPanel.Strip.v1"));
+        assert!(is_shell_class("LegionPanel.Cover.v1"));
         assert!(is_shell_class("LegionPanel.Window.v1"));
         assert!(is_shell_class("LegionPanel.Practice.v1"));
         assert!(is_shell_class("#32768"));

@@ -32,7 +32,44 @@ enum Report {
     #[cfg(windows)]
     StillRunning = 15,
     #[cfg(windows)]
+    RecoveredAfterFault = 16,
+    #[cfg(windows)]
     Usage = 64,
+}
+
+#[cfg(any(test, windows))]
+#[derive(Default)]
+struct Stability {
+    identity: Option<[isize; 3]>,
+    consecutive: u8,
+    last_good: u64,
+}
+
+#[cfg(any(test, windows))]
+impl Stability {
+    /// Returning from lock, sleep or an inaccessible desktop earns a fresh
+    /// grace period. A single intermittent success never masks a failure.
+    fn pause(&mut self, time: u64) {
+        *self = Self {
+            last_good: time,
+            ..Self::default()
+        };
+    }
+
+    fn expired(&mut self, time: u64, sample: Option<[isize; 3]>, timeout: u64) -> bool {
+        self.consecutive = if sample.is_none() {
+            0
+        } else if sample == self.identity {
+            self.consecutive.saturating_add(1)
+        } else {
+            1
+        };
+        self.identity = sample;
+        if self.consecutive >= 3 {
+            self.last_good = time;
+        }
+        time.saturating_sub(self.last_good) >= timeout
+    }
 }
 
 #[cfg(any(test, windows))]
@@ -96,8 +133,9 @@ fn supervise(
 mod windows {
     use super::*;
     use legion_panel::rescue::windows::{
-        FAILURE, PANEL_CLASS as CLASS, TrayStop, active_desktop, inspect, may_restore,
-        recovery_permitted, responsive, restore, supervisor_ready,
+        FAILURE, PANEL_CLASS as CLASS, TrayStop, active_desktop, bar_state,
+        inspect_stable as inspect, may_restore, recovery_permitted, responsive, restore,
+        supervisor_ready,
     };
     use std::{
         os::windows::io::AsRawHandle,
@@ -132,6 +170,7 @@ mod windows {
         Panel,
         Home,
         Strip,
+        Cover,
     }
 
     fn surface(pid: u32, hwnd: HWND) -> Option<Surface> {
@@ -145,6 +184,7 @@ mod windows {
             "LegionPanel.Window.v1" => Some(Surface::Panel),
             "LegionPanel.Home.v1" => Some(Surface::Home),
             "LegionPanel.Strip.v1" => Some(Surface::Strip),
+            "LegionPanel.Cover.v1" => Some(Surface::Cover),
             _ => None,
         }
     }
@@ -170,28 +210,68 @@ mod windows {
         surfaces(pid).find_map(|(hwnd, kind)| (kind == Surface::Panel).then_some(hwnd))
     }
 
-    /// The base overlay is normally hidden. A surviving overlay alone
-    /// must not mask a lost desktop. The strip may pause or be recreated.
-    fn healthy(pid: u32) -> bool {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Fault {
+        Panel,
+        Home,
+        Strip,
+        Unstable,
+        Process,
+    }
+
+    impl Fault {
+        fn message(self) -> &'static str {
+            match self {
+                Self::Panel => "Windows recuperado. El panel dejó de responder.",
+                Self::Home => "Windows recuperado. Inicio dejó de estar disponible.",
+                Self::Strip => "Windows recuperado. Falló la barra de botones.",
+                Self::Unstable => "Windows recuperado. El escritorio no se estabilizó.",
+                Self::Process => "Windows recuperado. El panel se cerró con un error.",
+            }
+        }
+    }
+
+    /// A valid overlay can be hidden. A separate, non-interactive background
+    /// cannot speak for the strip. Revalidate each PID and class after ping.
+    fn health(pid: u32) -> Result<[isize; 3], Fault> {
         let mut main = None;
         let mut home = None;
+        let mut strip = None;
         for (hwnd, kind) in surfaces(pid) {
             let slot = match kind {
                 Surface::Panel => &mut main,
                 Surface::Home => &mut home,
-                Surface::Strip => continue,
+                Surface::Strip => &mut strip,
+                Surface::Cover => continue,
             };
             if slot.replace(hwnd).is_some() {
-                return false;
+                return Err(Fault::Unstable);
             }
         }
-        let (Some(main), Some(home)) = (main, home) else {
-            return false;
-        };
-        responsive(main as isize)
-            && responsive(home as isize)
-            && surface(pid, main) == Some(Surface::Panel)
-            && surface(pid, home) == Some(Surface::Home)
+        let main = main.ok_or(Fault::Panel)?;
+        let home = home.ok_or(Fault::Home)?;
+        let strip = strip.ok_or(Fault::Strip)?;
+        let windows = [
+            (main, Surface::Panel, Fault::Panel),
+            (home, Surface::Home, Fault::Home),
+            (strip, Surface::Strip, Fault::Strip),
+        ];
+        for (hwnd, _, fault) in windows {
+            if !responsive(hwnd as isize) {
+                return Err(fault);
+            }
+        }
+        let bar = bar_state(strip as isize).ok_or(Fault::Strip)?;
+        let suspended = bar == rescue::BarState::Suspended;
+        if (unsafe { IsWindowVisible(home) != 0 }) == suspended {
+            return Err(Fault::Home);
+        }
+        for (hwnd, kind, fault) in windows {
+            if surface(pid, hwnd) != Some(kind) {
+                return Err(fault);
+            }
+        }
+        Ok([main as isize, home as isize, strip as isize])
     }
 
     fn visible_surfaces(child: &Child) -> impl Iterator<Item = HWND> {
@@ -204,13 +284,31 @@ mod windows {
         })
     }
 
-    pub(super) fn wait(child: &mut Child) -> bool {
-        monitor(child, Duration::from_secs(3), Duration::from_secs(15))
+    pub(super) struct Watched {
+        pub(super) exited: bool,
+        fault: Option<Fault>,
     }
 
-    fn monitor(child: &mut Child, interval: Duration, timeout: Duration) -> bool {
+    pub(super) fn wait(child: &mut Child) -> Watched {
+        monitor(
+            child,
+            Duration::from_secs(3),
+            Duration::from_secs(15),
+            active_desktop,
+        )
+    }
+
+    fn monitor(
+        child: &mut Child,
+        interval: Duration,
+        timeout: Duration,
+        active: impl Fn() -> bool,
+    ) -> Watched {
         let handle = child.as_raw_handle();
-        let mut responsive_at = Instant::now();
+        let start = Instant::now();
+        let millis = || start.elapsed().as_millis() as u64;
+        let mut stable = Stability::default();
+        let mut fault = None;
         // The child's process handle remains open until this loop exits.
         // No COM or shared UI thread is required by the escape shortcut.
         unsafe {
@@ -219,12 +317,24 @@ mod windows {
                 // Check the deadline even with a continuously busy queue.
                 let now = Instant::now();
                 if now >= next {
-                    if healthy(child.id()) {
-                        responsive_at = Instant::now();
-                    } else if responsive_at.elapsed() >= timeout {
-                        break;
+                    let awake = active();
+                    if !awake || now.duration_since(next) >= interval.max(Duration::from_secs(2)) {
+                        stable.pause(millis());
                     }
-                    next = Instant::now() + interval;
+                    let mut delay = interval;
+                    if awake {
+                        let sample = health(child.id());
+                        if !active() {
+                            stable.pause(millis());
+                        } else if stable.expired(millis(), sample.ok(), timeout.as_millis() as u64)
+                        {
+                            fault = Some(sample.err().unwrap_or(Fault::Unstable));
+                            break;
+                        } else if sample.is_ok() && stable.consecutive < 3 {
+                            delay = delay.min(Duration::from_millis(250));
+                        }
+                    }
+                    next = Instant::now() + delay;
                 }
                 let remaining = next
                     .saturating_duration_since(Instant::now())
@@ -238,8 +348,11 @@ mod windows {
                     MWMO_INPUTAVAILABLE,
                 ) {
                     WAIT_OBJECT_0 => {
-                        let _ = child.wait();
-                        return true;
+                        let ok = child.wait().is_ok_and(|status| status.success());
+                        return Watched {
+                            exited: true,
+                            fault: (!ok).then_some(Fault::Process),
+                        };
                     }
                     WAIT_TIMEOUT => continue,
                     result if result == WAIT_OBJECT_0 + 1 => {
@@ -261,11 +374,17 @@ mod windows {
                             break;
                         }
                     }
-                    _ => break,
+                    _ => {
+                        fault = Some(Fault::Unstable);
+                        break;
+                    }
                 }
             }
         }
-        request_exit(child, 2000)
+        Watched {
+            exited: request_exit(child, 2000),
+            fault,
+        }
     }
 
     fn request_exit(child: &Child, grace_ms: u32) -> bool {
@@ -364,11 +483,13 @@ mod windows {
                     .spawn()
             },
             |child| {
-                let exited = wait(child);
-                if !exited && let Some(event) = &release {
+                let watched = wait(child);
+                if !watched.exited
+                    && let Some(event) = &release
+                {
                     event.release(child);
                 }
-                finished = Some(exited);
+                finished = Some(watched);
                 // Do not mistake a locked session or a flight for a verified
                 // recovery. This only waits in a real, explicitly configured
                 // replacement.
@@ -403,11 +524,14 @@ mod windows {
         } else if finished.is_none() {
             warn("No se pudo abrir legion-panel.exe. Comprueba los archivos del paquete.");
             Report::StartFailed
-        } else if finished == Some(false) {
+        } else if finished.as_ref().is_some_and(|result| !result.exited) {
             warn(
                 "No se pudo confirmar la salida del ensayo. Comprueba Legion Panel en el Administrador de tareas.",
             );
             Report::StillRunning
+        } else if let Some(fault) = finished.and_then(|result| result.fault) {
+            warn(fault.message());
+            Report::RecoveredAfterFault
         } else {
             Report::Ready
         }
@@ -437,7 +561,11 @@ mod windows {
                         } else {
                             w!("LegionPanel.Home.v1")
                         },
-                        w!("LegionPanel.Strip.v1"),
+                        if scenario == "missing-strip" {
+                            w!("LegionPanel.Cover.v1")
+                        } else {
+                            w!("LegionPanel.Strip.v1")
+                        },
                         w!("LegionPanel.Window.v1.extra"),
                         CLASS,
                     ]
@@ -466,6 +594,14 @@ mod windows {
                         assert!(!hwnd.is_null());
                         hwnd
                     });
+                    if scenario != "unreported" {
+                        let state = match scenario.to_str() {
+                            Some("empty-strip") => rescue::BarState::Open(4),
+                            Some("false-fold") => rescue::BarState::Folded,
+                            _ => rescue::BarState::Suspended,
+                        };
+                        rescue::windows::publish_bar(windows[1] as isize, Some(state));
+                    }
                     let start = Instant::now();
                     let mut defer = scenario == "defer";
                     if scenario == "hung" {
@@ -542,19 +678,40 @@ mod windows {
             let mut child = fixture("missing-home");
             let mut foreign = fixture("live");
             assert!(responsive(panel(child.id()).unwrap() as isize));
-            assert!(!healthy(child.id()));
-            assert!(healthy(foreign.id()));
+            assert_eq!(health(child.id()), Err(Fault::Home));
+            assert!(health(foreign.id()).is_ok());
             let start = Instant::now();
-            assert!(monitor(
+            let result = monitor(
                 &mut child,
                 Duration::from_millis(40),
-                Duration::from_millis(160)
-            ));
+                Duration::from_millis(160),
+                || true,
+            );
+            assert!(result.exited);
+            assert_eq!(result.fault, Some(Fault::Home));
             assert!(child.wait().unwrap().success());
             assert!(start.elapsed() < Duration::from_secs(4));
-            assert!(healthy(foreign.id()));
+            assert!(health(foreign.id()).is_ok());
             assert!(request_exit(&foreign, 2000));
             assert!(foreign.wait().unwrap().success());
+        }
+
+        #[test]
+        fn a_cover_a_missing_signal_or_a_broken_strip_are_never_a_desktop() {
+            let _guard = FIXTURE.lock().unwrap();
+            for scenario in ["missing-strip", "unreported", "empty-strip", "false-fold"] {
+                let mut child = fixture(scenario);
+                assert_eq!(health(child.id()), Err(Fault::Strip), "{scenario}");
+                let result = monitor(
+                    &mut child,
+                    Duration::from_millis(35),
+                    Duration::from_millis(135),
+                    || true,
+                );
+                assert_eq!(result.fault, Some(Fault::Strip));
+                assert!(result.exited);
+                assert!(child.wait().unwrap().success());
+            }
         }
 
         #[test]
@@ -562,11 +719,14 @@ mod windows {
             let _guard = FIXTURE.lock().unwrap();
             let mut child = fixture("hung");
             let start = Instant::now();
-            assert!(monitor(
+            let result = monitor(
                 &mut child,
                 Duration::from_millis(40),
-                Duration::from_millis(180)
-            ));
+                Duration::from_millis(180),
+                || true,
+            );
+            assert!(result.exited);
+            assert_eq!(result.fault, Some(Fault::Panel));
             assert!(child.wait().unwrap().success());
             assert!(start.elapsed() < Duration::from_secs(5));
         }
@@ -609,7 +769,9 @@ mod windows {
                     0
                 );
             }
-            assert!(wait(&mut child));
+            let result = wait(&mut child);
+            assert!(result.exited);
+            assert_eq!(result.fault, None);
             assert!(child.wait().unwrap().success());
         }
     }
@@ -619,6 +781,42 @@ mod windows {
 mod tests {
     use super::*;
     use std::{cell::Cell, process::Command};
+
+    #[test]
+    fn three_observations_of_the_same_windows_reset_the_watchdog() {
+        let mut stability = Stability::default();
+        let normal = Some([101, 102, 103]);
+        let new_strip = Some([101, 102, 203]);
+        for (now, sample) in [
+            (3000, normal),
+            (3250, normal),
+            (3500, normal),
+            (6500, None),
+            (9500, new_strip),
+            (9750, new_strip),
+            (10000, new_strip),
+        ] {
+            assert!(!stability.expired(now, sample, 15_000));
+        }
+        assert_eq!(stability.last_good, 10_000);
+        assert!(!stability.expired(24_999, None, 15_000));
+        assert!(stability.expired(25_000, None, 15_000));
+    }
+
+    #[test]
+    fn intermittent_or_recycled_handles_cannot_reset_the_timeout_but_unlock_does() {
+        let mut stability = Stability::default();
+        for n in 1..15 {
+            let sample = (n % 3 != 0).then_some([10, 11, 100 + n]);
+            assert!(!stability.expired(n as u64 * 1000, sample, 15_000));
+        }
+        assert!(stability.expired(15_000, Some([10, 11, 200]), 15_000));
+        stability.pause(800_000);
+        assert!(!stability.expired(811_000, None, 15_000));
+        assert!(!stability.expired(814_000, Some([10, 11, 200]), 15_000));
+        assert_eq!(stability.consecutive, 1);
+        assert_eq!(stability.last_good, 800_000);
+    }
 
     #[test]
     fn read_only_check_never_launches_or_succeeds_on_a_partial_desktop() {
@@ -702,7 +900,7 @@ mod tests {
     }
     fn wait(child: &mut Child) {
         #[cfg(windows)]
-        assert!(super::windows::wait(child));
+        assert!(super::windows::wait(child).exited);
         #[cfg(not(windows))]
         child.wait().unwrap();
     }

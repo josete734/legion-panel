@@ -494,6 +494,7 @@ mod platform {
             && ids == surfaces()
             && visible(ids[1])
             && visible(ids[2])
+            && rescue::bar_state(ids[2] as isize).is_some_and(|s| s.buttons() > 0)
             && let Some(parent) = supervisor(pid)
         {
             Panel::Ready(pid, parent)

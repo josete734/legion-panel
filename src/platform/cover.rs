@@ -91,7 +91,10 @@ impl Cover {
     /// Right below the strip, and over the taskbar if there is one to cover.
     pub fn show(&mut self, strip: HWND, tray: Option<HWND>, look: Look) {
         if self.hwnd.is_null() {
-            self.hwnd = super::dock::surface(null());
+            self.hwnd = super::dock::surface(super::dock::Layer::Cover);
+            if self.hwnd.is_null() {
+                return;
+            }
         }
         if let Some(tray) = tray {
             self.listen(tray);
