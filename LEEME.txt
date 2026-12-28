@@ -1,4 +1,7 @@
-LEGION PANEL 0.14.1   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
+LEGION PANEL 0.15.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
+
+Candidata local · next. El escritorio se abre manualmente.
+Pendiente de probar esta compilación en una Legion Go con Windows 11.
 
 ANTES DE EMPEZAR
 
@@ -169,7 +172,7 @@ ocupa el sitio de la barra de Windows.
 
 BANDEJA DEL SISTEMA
 
-La prueba «Bandeja sin Explorer» de la versión 0.14.1 se distribuye
+La prueba «Bandeja sin Explorer» de la versión 0.15.0 se distribuye
 por separado en Legion-Bandeja. No hace falta instalarla para usar
 el panel. El receptor de prueba nunca se inicia desde el panel.
 
@@ -236,6 +239,9 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   Se olvida al salir del panel. No se guarda en disco.
 • Si otra aplicación cambia la carpeta que estás viendo, la lista se
   actualiza sola. En un USB, una tarjeta SD u otro disco pulsa F5.
+  Si aparece «Carpeta no disponible», toca la flecha circular de la
+  cabecera, pulsa X o usa F5. Si ha cambiado de nombre, vuelve a la
+  carpeta anterior y elige el nombre nuevo.
 • En la lista de las seis carpetas toca «Unidades y tarjetas SD» o pulsa
   X o F2. El panel consulta las unidades locales cuando lo pides. Cada
   una dice su espacio libre, por ejemplo «320,0 GB libres de 511,0 GB».
@@ -276,7 +282,9 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   mantiene SmartScreen y el control de cuentas.
 • En un lnk o un url, «Abrir» lleva a la confirmación «Abrir acceso
   directo», que enseña entero a dónde lleva. También está en Información.
-  Si no cabe entero o lleva a algo que el panel no abre, se niega.
+  Antes de abrirlo, el panel comprueba de nuevo el destino y los
+  argumentos. Si han cambiado, no se leen enteros o el destino es
+  incompatible, el acceso queda cerrado.
 • Los guiones (cmd, ps1, vbs, js y similares) no se abren desde el panel.
 • Para consultar un elemento sin abrirlo usa Espacio o Ctrl + I fuera
   del teclado de búsqueda, o elige Vista previa o Información en Acciones.
@@ -338,7 +346,9 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   por igual y avanza según sus bytes. La cabecera de Archivos dice, por
   ejemplo, «Copiando · 64 %». Para volver al progreso elige Acciones →
   «Ver progreso». Si termina con el panel oculto, verás el aviso al
-  abrirlo.
+  abrirlo. El 99 % aún permite cancelar. El archivo recibe su nombre
+  definitivo después de comprobar el tamaño y la cancelación. Si paras
+  un lote, los archivos terminados se quedan en su destino.
 • Los demás cambios no siguen en segundo plano. Si ocultas el panel a
   mitad de un traslado o de un envío a la Papelera, se detiene. Al
   volver, el panel dice en qué quedó y deja deshacer lo ya hecho.
@@ -549,7 +559,7 @@ ENTREGA Y RETIRADA
 
 Antes de extraer el ZIP, abre PowerShell en la carpeta de la descarga.
 
-    Get-FileHash .\Legion-Panel-0.14.1-win-x64.zip -Algorithm SHA256
+    Get-FileHash .\Legion-Panel-0.15.0-win-x64.zip -Algorithm SHA256
 
 Compara el resultado con el .zip.sha256 externo. Si coincide, extrae el
 paquete completo. Desde la nueva carpeta local puedes comprobar los
@@ -574,10 +584,10 @@ retira la carpeta extraída. Los favoritos y las preferencias están en
 el panel cerrado cambia el nombre de library.txt. Se conserva favorites.txt.
 
 Compilado desde macOS para el procesador de la Legion Go (x86-64-v3).
-La 0.14.1 corrige los toques en la vista previa y la cancelación de
-copias, y mejora la colocación de ventanas. La bandeja propia se prueba
-en un escritorio aislado. Consulta DESARROLLO.md en el repositorio
-para distinguir las pruebas automáticas de las interactivas.
+La 0.15.0 incorpora selección múltiple, búsqueda en subcarpetas,
+extracción de ZIP y escritura en unidades extraíbles. Mejora el plegado
+de la barra, los atajos rápidos y los controles de brillo y sonido.
+Consulta DESARROLLO.md para ver qué se ha probado en cada equipo.
 Quedan por comprobar el tacto y los mandos físicos, la precisión del
 dictado y la recuperación tras iniciar sesión sin Explorer.
 Guía del modelo 8APU1 de Lenovo
