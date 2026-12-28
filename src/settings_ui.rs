@@ -12,6 +12,170 @@ fn row(icon: char, title: &str, tail: Tail, color: u32) -> Row {
 }
 
 impl Pen<'_> {
+    pub(super) fn maintenance(&mut self, s: &State) -> f32 {
+        use crate::files::size_text;
+        let m = &s.maintenance;
+        let y = self.header(s, Page::Maintenance.title(), "", &[]);
+        let pad = self.px(PAD);
+        let x = self.px(0.52);
+        let w = self.w - x * 2.;
+        let area = Shape::new(pad, y, self.w - 2. * pad, self.px(1.46), self.px(ROUND));
+        self.plate(area, self.p.inner);
+        self.text(Semi, 0.28, x, y + self.px(0.43), w, self.p.text, &m.disk());
+        let bar = Shape::new(x, y + self.px(0.75), w, self.px(0.11), self.px(0.055));
+        self.c.fill(bar, self.p.button);
+        let report = m.report();
+        if let Some(space) = report.and_then(|r| r.space).filter(|s| s.total > 0) {
+            let used = 1. - space.free.min(space.total) as f32 / space.total as f32;
+            self.c.fill(
+                Shape {
+                    w: bar.w * used,
+                    ..bar
+                },
+                self.p.blue,
+            );
+        }
+        let sub = report
+            .and_then(|r| Some((r.result.as_ref()?.before?, r.space?.free)))
+            .map(|(before, after)| {
+                let sign = if after >= before { "+" } else { "−" };
+                format!(
+                    "Variación del espacio libre · {sign}{}",
+                    size_text(after.abs_diff(before))
+                )
+            })
+            .unwrap_or_else(|| "Espacio ocupado en la unidad de Windows".into());
+        self.text(Medium, 0.22, x, y + self.px(1.13), w, self.p.dim, &sub);
+        let y = y + area.h + self.px(GUTTER);
+        let h = self.px(1.19);
+        let stats = [
+            ("CPU del panel", m.usage.cpu_label()),
+            ("Memoria privada", m.usage.private_label()),
+        ];
+        for (i, (label, value)) in stats.iter().enumerate() {
+            let r = self.tile(i, 2, y, h);
+            self.plate(r, self.p.inner);
+            let x = r.x + self.px(0.28);
+            let w = r.w - self.px(0.56);
+            self.text(Medium, 0.23, x, y + self.px(0.35), w, self.p.dim, label);
+            self.text(Semi, 0.37, x, y + self.px(0.79), w, self.p.blue, value);
+        }
+        let space = report
+            .map(|r| {
+                let g = r.selected(7);
+                if g.count == 0 {
+                    if r.limited {
+                        "Parcial"
+                    } else {
+                        "Sin duplicados"
+                    }
+                    .into()
+                } else {
+                    format!("{} · {}", g.count, size_text(g.allocated))
+                }
+            })
+            .unwrap_or_else(|| "—".into());
+        let rows = [
+            self.toggle(icons::ZAP, "Modo ligero", s.prefs.lightweight),
+            self.value(icons::FOLDER, "Revisar temporales", &space),
+            row(
+                icons::SQUARE_ARROW_OUT_UP_RIGHT,
+                "Limpieza de Windows",
+                Tail::Glyph(icons::ARROW_UP_RIGHT, self.p.dim),
+                self.p.text,
+            ),
+            self.value(icons::REFRESH_CW, "Actualizar", ""),
+        ];
+        let y = self.list(y + h + self.px(GUTTER), 0, &rows);
+        let note = if s.nav.selected() == 0 && report.is_some_and(|r| r.result.is_none()) {
+            "Ligero reduce lecturas, miniaturas y movimiento."
+        } else {
+            &m.status()
+        };
+        let y = self.setting_note(y, note);
+        self.reading(
+            CARD,
+            format!(
+                ". {}. CPU del panel {}. Memoria privada {}. {}",
+                m.disk(),
+                stats[0].1,
+                stats[1].1,
+                note
+            ),
+        );
+        self.legend(s, y)
+    }
+
+    pub(super) fn cleanup(&mut self, s: &State) -> f32 {
+        use crate::{files::size_text, maintenance::GROUPS};
+        let m = &s.maintenance;
+        let y = self.header(s, Page::Cleanup.title(), "", &[]);
+        let y = self.setting_note(y, "Copias idénticas a los ajustes, con más de 7 días.");
+        let rows: Vec<_> = GROUPS
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let g = m.report().map(|r| &r.groups[i]);
+                let tail = match g {
+                    Some(g) if g.count > 0 => Tail::Mark(
+                        m.selected & (1 << i) != 0,
+                        format!("{} · {}", g.count, size_text(g.allocated)),
+                    ),
+                    _ => Tail::Text("Sin copias".into()),
+                };
+                row(
+                    [icons::IMAGE, icons::STAR, icons::LAYOUT_GRID][i],
+                    name,
+                    tail,
+                    self.p.text,
+                )
+            })
+            .collect();
+        let y = self.list(y + self.px(0.18), 0, &rows);
+        let summary = m
+            .summary()
+            .map(|g| format!("Elegidos {} · {} en disco", g.count, size_text(g.allocated)))
+            .unwrap_or_else(|| "Marca los grupos que quieras eliminar.".into());
+        let y = self.setting_note(y, &summary);
+        let note = if m.report().is_some_and(|r| r.limited || r.protected > 0) {
+            m.status()
+        } else {
+            "Se conservan los originales y los cambios sin guardar.".into()
+        };
+        let y = self.setting_note(y, &note);
+        let y = self.setting_buttons(3, y + self.px(0.18), ["Cancelar", "Continuar"]);
+        self.legend(s, y)
+    }
+
+    pub(super) fn clean_confirm(&mut self, s: &State) -> f32 {
+        use crate::{files::size_text, maintenance::GROUPS};
+        let m = &s.maintenance;
+        let y = self.header(s, Page::CleanConfirm.title(), "", &[]);
+        let note = m
+            .summary()
+            .map(|g| {
+                format!(
+                    "{} temporales · {} en disco",
+                    g.count,
+                    size_text(g.allocated)
+                )
+            })
+            .unwrap_or_else(|| "No hay temporales elegidos".into());
+        let y = self.setting_note(y, &note);
+        let mut y = y + self.px(0.15);
+        for (i, title) in GROUPS.iter().enumerate() {
+            if m.selected & (1 << i) != 0
+                && let Some(r) = m.report()
+            {
+                y = self.setting_note(y, &format!("{} · {}", title, r.groups[i].count));
+            }
+        }
+        let y = self.setting_note(y, "El borrado es permanente. Se conservan tus ajustes.");
+        let y = self.setting_pair(0, y + self.px(0.25), ["Cancelar", "Eliminar"], true);
+        self.reading(CARD + 1, format!(". {note}. Borrado permanente."));
+        self.legend(s, y)
+    }
+
     fn value(&self, icon: char, title: &str, value: &str) -> Row {
         row(icon, title, Tail::Text(value.into()), self.p.text)
     }
@@ -32,10 +196,15 @@ impl Pen<'_> {
         top + self.px(0.65)
     }
     fn setting_buttons(&mut self, first: usize, y: f32, labels: [&str; 2]) -> f32 {
+        self.setting_pair(first, y, labels, false)
+    }
+    fn setting_pair(&mut self, first: usize, y: f32, labels: [&str; 2], destructive: bool) -> f32 {
         let h = self.px(0.9);
         for (i, label) in labels.into_iter().enumerate() {
             let r = self.tile(i, 2, y, h);
-            let (bg, fg) = if i == 1 {
+            let (bg, fg) = if i == 1 && destructive && !self.p.high {
+                (0xffaa_2536, 0xffff_ffff)
+            } else if i == 1 {
                 (self.p.blue, self.p.on_blue)
             } else {
                 (self.p.inner, self.p.text)

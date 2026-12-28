@@ -349,6 +349,7 @@ pub struct State {
     pub prefs: Preferences,
     pub pending_settings: Option<Preferences>,
     pub diagnostic: crate::input::Diagnostic,
+    pub maintenance: crate::maintenance::Maintenance,
     pub notice: String,
     pub palette: Option<Palette>,
 }
@@ -597,6 +598,9 @@ impl State {
             Page::Controller => 7,
             Page::Touch => 4,
             Page::PadTest => 2,
+            Page::Maintenance => 4,
+            Page::Cleanup => 5,
+            Page::CleanConfirm => 2,
             Page::Dock => crate::dock::Modules::COUNT + 1,
             Page::Help => HELP.len(),
             Page::Game => 2,
@@ -1778,7 +1782,11 @@ impl<'a> Pen<'a> {
     fn window(&mut self, s: &State, i: usize, tile: Shape, shot: f32) {
         let inset = self.px(0.14);
         // The compositor cannot round corners, so neither does what it covers.
-        let r = self.px(if s.prefs.previews { 0.05 } else { ROUND - 0.14 });
+        let r = self.px(if s.prefs.previews_enabled() {
+            0.05
+        } else {
+            ROUND - 0.14
+        });
         let view = Shape::new(tile.x + inset, tile.y + inset, tile.w - 2. * inset, shot, r);
         let mark = s.window_mark(i);
         self.c.fill(
@@ -1791,7 +1799,7 @@ impl<'a> Pen<'a> {
         );
         let size = (shot / self.u * 0.5).min(1.2);
         self.mark(&mark, size, view.x + view.w / 2., view.y + view.h / 2.);
-        if s.prefs.previews {
+        if s.prefs.previews_enabled() {
             self.thumbs.push((s.windows[i].hwnd, view.bounds()));
         }
         let cy = (view.y + view.h + tile.y + tile.h) / 2.;
@@ -3784,7 +3792,11 @@ impl<'a> Pen<'a> {
             switch(icons::IMAGE, "Ver el escritorio detrás", !p.solid),
             switch(
                 icons::PICTURE_IN_PICTURE_2,
-                "Miniaturas de las ventanas",
+                if p.lightweight {
+                    "Miniaturas al salir de ligero"
+                } else {
+                    "Miniaturas de las ventanas"
+                },
                 p.previews,
             ),
             // The desktop always has its own.
@@ -4289,6 +4301,9 @@ fn card(s: &State, p: &Palette, l: &Layout) -> Sheet {
             Page::Touch => pen.touch_settings(s),
             Page::Controller => pen.controller(s),
             Page::PadTest => pen.pad_test(s),
+            Page::Maintenance => pen.maintenance(s),
+            Page::Cleanup => pen.cleanup(s),
+            Page::CleanConfirm => pen.clean_confirm(s),
             Page::Dock => pen.modules(s),
         }
     })
@@ -4499,6 +4514,8 @@ fn default_hints(s: &State) -> Vec<(&'static str, &'static str)> {
         Page::Replace => vec![("A", "Sustituir"), b],
         Page::Options => vec![("A", "Cambiar"), b, ("X", "Apariencia")],
         Page::Settings => vec![("A", "Abrir"), b],
+        Page::Maintenance => vec![("A", "Elegir"), b, ("X", "Actualizar")],
+        Page::Cleanup | Page::CleanConfirm => return vec![("A", "Elegir"), b],
         Page::PadTest => return vec![("B", "Mantener para volver")],
         Page::Controller | Page::Appearance => vec![("A", "Elegir"), b, ("X", "Restablecer")],
         Page::Touch | Page::FileSettings => vec![("A", "Cambiar"), b],
@@ -4949,7 +4966,9 @@ fn way_out(s: &State) -> (char, &'static str) {
         }
         // Leaving the progress screen cancels nothing.
         Page::Confirm if s.showing_copy() => (icons::X, "Volver"),
-        Page::Replace | Page::Confirm | Page::Name => (icons::X, "Cancelar"),
+        Page::Replace | Page::Confirm | Page::Name | Page::Cleanup | Page::CleanConfirm => {
+            (icons::X, "Cancelar")
+        }
         Page::Library | Page::Files if s.typing => (icons::X, "Cerrar"),
         Page::Files if !s.files.query.is_empty() => (icons::X, "Borrar"),
         Page::Files if s.files.selecting() => (icons::X, "Terminar"),
@@ -5203,7 +5222,10 @@ pub(crate) mod tests {
     };
     use std::{collections::HashMap, sync::Arc};
 
-    const PAGES: [Page; 30] = [
+    const PAGES: [Page; 33] = [
+        Page::Maintenance,
+        Page::Cleanup,
+        Page::CleanConfirm,
         Page::Settings,
         Page::Appearance,
         Page::Controller,
@@ -6129,6 +6151,23 @@ pub(crate) mod tests {
         assert!(help(Page::Windows) && help(Page::Controls));
         assert!(!help(Page::Actions));
         assert!(!help(Page::Appearance) && !help(Page::Controller));
+    }
+
+    #[test]
+    fn light_mode_disables_real_dwm_slots_and_restores_the_original_setting() {
+        let mut s = state(Page::Windows, 4);
+        for enabled in [true, false] {
+            s.prefs.previews = enabled;
+            let saved = s.prefs.clone();
+            let expected = frame(&s, 1280, 800).thumbs;
+            assert_eq!(expected.is_empty(), !enabled);
+            s.prefs.lightweight = true;
+            assert!(s.prefs.reduced());
+            assert!(frame(&s, 1280, 800).thumbs.is_empty());
+            s.prefs.lightweight = false;
+            assert_eq!(s.prefs, saved);
+            assert_eq!(frame(&s, 1280, 800).thumbs, expected);
+        }
     }
 
     #[test]

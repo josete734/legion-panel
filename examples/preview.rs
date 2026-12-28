@@ -632,6 +632,37 @@ mod mac {
             }
         }
         show(&mut s, "pad-test", wide);
+        use legion_panel::maintenance::{Group, Report, Scan, Space, Usage};
+        s.discard_settings();
+        s.nav.tab(3);
+        s.nav.push(Page::Settings);
+        s.settings_page(Page::Maintenance);
+        let mut report = Report::default();
+        report.groups[0] = Group {
+            count: 2,
+            allocated: 4096,
+        };
+        report.groups[2] = Group {
+            count: 1,
+            allocated: 8192,
+        };
+        report.space = Some(Space {
+            disk: 'C',
+            free: 312 * 1024 * 1024 * 1024,
+            total: 475 * 1024 * 1024 * 1024,
+        });
+        s.maintenance.scan = Scan::Ready(report);
+        s.maintenance.usage = Usage {
+            private: Some(26_540_032),
+            cpu: Some(4),
+        };
+        show(&mut s, "performance", wide);
+        s.nav.push(Page::Cleanup);
+        s.maintenance.toggle(0);
+        s.maintenance.toggle(2);
+        show(&mut s, "cleanup", wide);
+        s.nav.push(Page::CleanConfirm);
+        show(&mut s, "confirm-cleanup", wide);
     }
 
     pub fn gallery(to: &Path, from: Option<&Path>) {

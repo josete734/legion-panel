@@ -169,7 +169,7 @@ impl Entry {
     }
 }
 
-fn size_text(n: u64) -> String {
+pub fn size_text(n: u64) -> String {
     match n {
         0..=999 => format!("{n} B"),
         1000..=999_999 => format!("{} kB", n / 1000),
@@ -1135,7 +1135,7 @@ fn directory(path: &Path) -> bool {
 // QueryDosDevice is local. Reject SUBST and redirectors *before* probing the
 // drive, including a network share mapped to a perfectly ordinary letter.
 #[cfg(any(windows, test))]
-fn disk_mapping(mapping: &str) -> bool {
+pub(crate) fn disk_mapping(mapping: &str) -> bool {
     mapping
         .strip_prefix(r"\Device\HarddiskVolume")
         .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))

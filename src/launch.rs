@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 const LIMIT: usize = FavoriteEditor::LIMIT;
-const VERSION: &str = "legion-panel-favorites-v1";
+pub(crate) const VERSION: &str = "legion-panel-favorites-v1";
 const APPS: &str = r"shell:AppsFolder\";
 /// How the shortcuts that game stores leave in Start begin.
 const GAMES: [&str; 3] = ["steam://", "com.epicgames.launcher://", "uplay://"];
@@ -730,6 +730,8 @@ fn settings_uri(section: &str) -> Option<&'static str> {
         "apps-volume" => "ms-settings:apps-volume",
         "battery" => "ms-settings:powersleep",
         "startupapps" => "ms-settings:startupapps",
+        "storagerecommendations" => "ms-settings:storagerecommendations",
+        "storagesense" => "ms-settings:storagesense",
         _ => return None,
     })
 }
@@ -1617,6 +1619,8 @@ mod tests {
             "apps-volume",
             "battery",
             "startupapps",
+            "storagerecommendations",
+            "storagesense",
         ] {
             assert!(settings_uri(option).unwrap().starts_with("ms-settings:"));
         }

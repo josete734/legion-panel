@@ -13,6 +13,7 @@ pub const HUB: &[(Page, char)] = &[
     (Page::Controller, icons::GAMEPAD_2),
     (Page::Touch, icons::HAND),
     (Page::Options, icons::PANEL_BOTTOM),
+    (Page::Maintenance, icons::ZAP),
 ];
 
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
@@ -119,6 +120,10 @@ impl Preferences {
     }
     pub fn reduced(&self) -> bool {
         self.lightweight || self.style.calm || self.style.surface == Surface::Contrast
+    }
+
+    pub fn previews_enabled(&self) -> bool {
+        self.previews && !self.lightweight
     }
     /// Keep the v1 prefix readable by the previous portable build. Refuse a
     /// truncated or otherwise malformed extension as one indivisible unit.

@@ -9,7 +9,7 @@ use std::{
 };
 
 const LIMIT: u64 = 512 * 1024;
-const VERSION: &str = "LegionPanel/library/1";
+pub(crate) const VERSION: &str = "LegionPanel/library/1";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Order {

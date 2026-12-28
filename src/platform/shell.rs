@@ -18,6 +18,7 @@ use legion_panel::{
     input::{Action, Input},
     keyboard::{self as kb, Cap},
     launch::{self, App, FavoriteEditor},
+    maintenance::{self, Scan},
     media::{self, Command, Watch},
     mixer,
     panel::{
@@ -343,6 +344,9 @@ pub(super) struct Shell {
     running_front: isize,
     next_tasks: u64,
     next_signals: u64,
+    maintenance: Option<Job<Option<maintenance::Report>>>,
+    meter: maintenance::windows::Meter,
+    next_meter: u64,
     details: Option<Job<tray::Details>>,
     channels: Option<Job<mixer::Listing>>,
     adjusting: Option<Job<Option<mixer::Channel>>>,
@@ -451,6 +455,9 @@ impl Shell {
             running_front: 0,
             next_tasks: 0,
             next_signals: 0,
+            maintenance: None,
+            meter: Default::default(),
+            next_meter: 0,
             details: None,
             channels: None,
             adjusting: None,
@@ -564,7 +571,17 @@ impl Shell {
 
     /// True if there is something different to show.
     fn poll_status(&mut self) -> bool {
-        self.next_update = now() + 3000;
+        self.next_update = now()
+            + if self.s.prefs.lightweight
+                && !matches!(
+                    self.s.nav.page(),
+                    Page::Tray | Page::Controls | Page::Music | Page::Mixer
+                )
+            {
+                7500
+            } else {
+                3000
+            };
         let s = &mut self.s;
         let new = (clock(), battery(), online(), audio::read());
         let old = (s.clock, s.battery, s.online, s.volume);
@@ -784,14 +801,14 @@ impl Shell {
         let time = now();
         if time >= self.next_signals {
             self.icons.ask(&Source::Signals);
-            self.next_signals = time + 3000;
+            self.next_signals = time + if self.s.prefs.lightweight { 7500 } else { 3000 };
         }
         if !self.s.rehearsal {
             return changed;
         }
         if time >= self.next_tasks {
             self.icons.ask(&Source::Running);
-            self.next_tasks = time + 1500;
+            self.next_tasks = time + if self.s.prefs.lightweight { 3000 } else { 1500 };
         }
         let front = unsafe { GetForegroundWindow() } as isize;
         if let Some(mut tasks) = self.icons.take_running() {
@@ -1204,6 +1221,7 @@ impl Shell {
         }
     }
     pub fn hide(&mut self) {
+        self.leave_maintenance();
         self.s.discard_settings();
         if self.visible {
             SESSION.invalidate();
@@ -1415,7 +1433,8 @@ impl Shell {
     }
 
     fn plan_hint(&mut self) {
-        if !self.s.prefs.folder_hints
+        if self.s.prefs.lightweight
+            || !self.s.prefs.folder_hints
             || !self.s.file_window()
             || self.s.pad != Pad::Ready
             || self.s.files.loading
@@ -2682,10 +2701,103 @@ impl Shell {
     }
     fn setting(&mut self, section: &str) {
         self.cancel_jobs();
-        if launch::open_settings(section, || self.may_write()) {
+        if launch::open_settings(section, || self.may_write())
+            || section == "storagerecommendations"
+                && launch::open_settings("storagesense", || self.may_write())
+        {
             self.hide();
         } else if self.permitted() && self.active() {
             self.tell("Windows no pudo abrir estos ajustes.");
+        }
+    }
+
+    fn leave_maintenance(&mut self) {
+        self.maintenance = None;
+        self.s.maintenance = Default::default();
+        self.meter = Default::default();
+        self.next_meter = 0;
+    }
+
+    fn review_space(&mut self, delete: bool) {
+        if self.maintenance.is_some() {
+            return;
+        }
+        let m = &mut self.s.maintenance;
+        let review = if delete {
+            if m.summary().is_none()
+                || self.s.nav.page() != Page::CleanConfirm
+                || now() < self.confirm_after
+            {
+                return;
+            }
+            if self.copy.is_some() || self.change.is_some() {
+                self.tell("Termina la operación de archivos antes de limpiar.");
+                return;
+            }
+            let Scan::Ready(r) = std::mem::replace(&mut m.scan, Scan::Cleaning) else {
+                return;
+            };
+            self.s.nav.back();
+            self.s.nav.back();
+            self.rearm_pad();
+            Some((r, self.s.maintenance.selected))
+        } else {
+            m.scan = Scan::Reading;
+            None
+        };
+        self.s.maintenance.selected = 0;
+        self.maintenance = Job::start(self.hwnd, self.session, move |permitted| {
+            maintenance::windows::execute(review, permitted)
+        });
+        if self.maintenance.is_none() {
+            self.s.maintenance.scan = Scan::Failed
+        }
+    }
+
+    fn poll_maintenance(&mut self, t: u64) -> bool {
+        if self.s.nav.page() != Page::Maintenance {
+            return false;
+        }
+        let mut changed = false;
+        if let Some(result) = self.maintenance.as_ref().and_then(Job::poll) {
+            self.maintenance = None;
+            self.s.maintenance.scan = result.flatten().map_or(Scan::Failed, Scan::Ready);
+            changed = true;
+        }
+        if t >= self.next_meter {
+            self.next_meter = t + 2000;
+            let usage = self.meter.sample(t);
+            changed |= self.s.maintenance.usage != usage;
+            self.s.maintenance.usage = usage;
+        }
+        changed
+    }
+
+    fn maintenance_option(&mut self, i: usize) {
+        match i {
+            0 => {
+                self.s.prefs.lightweight = !self.s.prefs.lightweight;
+                (self.next_update, self.next_signals, self.next_tasks) = (0, 0, 0);
+                self.tell(if self.s.prefs.lightweight {
+                    "Modo ligero activo. Se conservan tus preferencias."
+                } else {
+                    "Se ha restaurado tu configuración."
+                });
+                self.save();
+            }
+            1 if self
+                .s
+                .maintenance
+                .report()
+                .is_some_and(|r| r.selected(7).count > 0) =>
+            {
+                self.s.maintenance.selected = 0;
+                self.s.nav.push(Page::Cleanup);
+            }
+            1 => self.tell(&self.s.maintenance.status()),
+            2 => self.setting("storagerecommendations"),
+            3 => self.review_space(false),
+            _ => {}
         }
     }
 
@@ -3155,6 +3267,21 @@ impl Shell {
             Page::TrayIcons => self.choose_icon(i),
             Page::Options => self.option(i),
             Page::Settings => self.s.settings_page(legion_panel::settings::HUB[i].0),
+            Page::Maintenance => self.maintenance_option(i),
+            Page::Cleanup if i < 3 => self.s.maintenance.toggle(i),
+            Page::Cleanup if i == 3 => {
+                self.s.nav.back();
+            }
+            Page::Cleanup if self.s.maintenance.summary().is_some() => {
+                self.s.nav.push(Page::CleanConfirm);
+                self.confirm_after = now() + 500;
+                self.rearm_pad();
+            }
+            Page::Cleanup => self.tell("Elige al menos un grupo para continuar."),
+            Page::CleanConfirm if i == 0 => {
+                self.s.nav.back();
+            }
+            Page::CleanConfirm => self.review_space(true),
             Page::Appearance if i == 9 => {
                 self.s.discard_settings();
                 self.s.nav.back();
@@ -3253,6 +3380,7 @@ impl Shell {
                 self.save();
             }
             Page::Options => self.s.settings_page(Page::Appearance),
+            Page::Maintenance => self.review_space(false),
             Page::Appearance | Page::Controller => self.s.reset_trial(),
             Page::Windows if !self.s.windows.is_empty() => self.window_menu(self.s.nav.selected()),
             Page::Windows => {
@@ -3323,6 +3451,7 @@ impl Shell {
         let page = self.s.nav.page();
         match a {
             Action::Back if page == Page::PadTest => self.leave_test(),
+            Action::Help if matches!(page, Page::Cleanup | Page::CleanConfirm) => return,
             Action::Help if matches!(page, Page::Appearance | Page::Controller | Page::PadTest) => {
                 self.tell("Vuelve para salir sin guardar.");
             }
@@ -3811,6 +3940,7 @@ impl Shell {
             self.next_check = t + 450;
         }
         let mut repaint = self.update_tray(t);
+        repaint |= self.poll_maintenance(t);
         self.watch_light(t);
         repaint |= voice::poll(&mut self.dictation, self.s.board.as_mut());
         if !self.visible {
@@ -3939,6 +4069,14 @@ impl Shell {
             return;
         }
         self.request_apps();
+        let page = self.s.nav.page();
+        if page == Page::Maintenance && matches!(self.s.maintenance.scan, Scan::Idle) {
+            self.review_space(false);
+        } else if !matches!(page, Page::Maintenance | Page::Cleanup | Page::CleanConfirm)
+            && !matches!(self.s.maintenance.scan, Scan::Idle)
+        {
+            self.leave_maintenance();
+        }
         if self.s.pending_settings.is_some()
             && !matches!(
                 self.s.nav.page(),

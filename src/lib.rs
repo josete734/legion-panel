@@ -15,6 +15,7 @@ pub mod keyboard;
 pub mod launch;
 pub mod layout;
 pub mod library;
+pub mod maintenance;
 pub mod media;
 pub mod mixer;
 #[cfg(windows)]

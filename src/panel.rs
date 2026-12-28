@@ -34,6 +34,9 @@ pub enum Page {
     Controller,
     Touch,
     PadTest,
+    Maintenance,
+    Cleanup,
+    CleanConfirm,
 }
 
 fn rows_of(n: usize, count: usize) -> Vec<usize> {
@@ -66,6 +69,9 @@ impl Page {
             Self::Controller => "Mando",
             Self::Touch => "Controles táctiles",
             Self::PadTest => "Probar el mando",
+            Self::Maintenance => "Espacio y rendimiento",
+            Self::Cleanup => "Temporales del panel",
+            Self::CleanConfirm => "Confirmar limpieza",
             Self::Dock => "Barra de escritorio",
             Self::DesktopStatus => "Estado del escritorio",
             Self::Files => "Archivos",
@@ -101,6 +107,9 @@ impl Page {
             | Self::Controller
             | Self::Touch
             | Self::PadTest
+            | Self::Maintenance
+            | Self::Cleanup
+            | Self::CleanConfirm
             | Self::Options
             | Self::Dock
             | Self::DesktopStatus
@@ -140,7 +149,8 @@ impl Page {
             Self::Controls if count == CONTROLS => vec![1, 1, 5, 1, 1, 1],
             Self::Tray if count == TRAY => vec![2, 2, 1, 1, 1, 1, 1],
             Self::Appearance if count == 11 => vec![5, 1, 1, 1, 1, 2],
-            Self::PadTest => rows_of(2, count),
+            Self::PadTest | Self::CleanConfirm => rows_of(2, count),
+            Self::Cleanup if count == 5 => vec![1, 1, 1, 2],
             _ => vec![1; count],
         }
     }
