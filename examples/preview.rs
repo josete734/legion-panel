@@ -18,6 +18,9 @@ fn main() {
     if from == std::path::Path::new("--workspace") {
         return mac::workspace(&to);
     }
+    if from == std::path::Path::new("--onboarding") {
+        return mac::onboarding(&to);
+    }
     if from == std::path::Path::new("--gallery") {
         return mac::gallery(&to, args.next().as_deref());
     }
@@ -476,13 +479,87 @@ mod mac {
 
     fn panel_still(s: &State, size: (i32, i32)) -> Image {
         let (w, h) = size;
+        rendered(s, ui::frame(s, w, h))
+    }
+
+    fn rendered(s: &State, frame: Frame) -> Image {
+        let (w, h) = (frame.w, frame.h);
         let desk = Desk::new(home::wallpaper(w, h, s.clock, s.prefs.theme), h);
         let mut screen = Image::new(w, h, 0);
-        let frame = ui::frame(s, w, h);
         let mut stage = Stage::new(0., true);
         stage.aim(&frame, 0.);
         stage.draw(&mut screen.canvas(), &Ground::Desktop(&desk), 1.);
         screen
+    }
+
+    /// Generated examples only. This never runs device or account checks.
+    pub fn onboarding(to: &Path) {
+        use legion_panel::{
+            onboarding::{Command, Devices, Endpoint, Equipment, Guide, Scan, Sound, Step},
+            settings::{Style, Surface},
+            startup::Startup,
+        };
+        let mut s = demo_state(None);
+        let mut g = Guide::default();
+        g.devices = Devices {
+            pad: Some(0),
+            touch: Some(10),
+            panel_key: true,
+            keyboard_key: true,
+            ..Default::default()
+        };
+        g.scan = Scan::Ready(Equipment {
+            build: Some(26300),
+            package: true,
+            explorer: true,
+            startup: Startup::Off,
+            local_copy: true,
+            free: Some(311 << 30),
+            microphone: Endpoint::Found,
+            speaker: Endpoint::Found,
+            paired: true,
+            runtime: true,
+        });
+        let draw = |g: &Guide, name: &str| {
+            for (suffix, w, h, surface) in [
+                ("", 1280, 800, Surface::Dark),
+                ("-portrait", 800, 1280, Surface::Light),
+                ("-contrast", 1024, 600, Surface::Contrast),
+            ] {
+                let p = Style {
+                    surface,
+                    ..Default::default()
+                }
+                .palette(s.prefs.theme, 16);
+                let frame = g.frame(p, w, h);
+                still_png(
+                    &to.join(format!("{name}{suffix}.png")),
+                    &rendered(&s, frame),
+                );
+            }
+        };
+        for (i, step) in Step::ALL.into_iter().enumerate() {
+            g.step = step;
+            if step == Step::Summary {
+                g.reported = true;
+            }
+            draw(&g, &format!("setup-{}", i + 1));
+        }
+        g.step = Step::Sound;
+        g.command(Command::Listen);
+        g.heard(Ok("Hola, esta es una prueba de voz en español.".into()));
+        draw(&g, "setup-voice");
+        g.sound = Sound::Idle;
+        g.step = Step::Equipment;
+        g.scan = Scan::Ready(Equipment::default());
+        g.devices = Devices::default();
+        draw(&g, "setup-fail");
+        s.nav.tab(Page::Controls.tab());
+        s.nav.push(Page::Settings);
+        still_png(
+            &to.join("setup-settings.png"),
+            &panel_still(&s, (1280, 800)),
+        );
     }
 
     /// A small original seascape for the demo's sample JPEG. No access to

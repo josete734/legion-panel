@@ -204,7 +204,8 @@ impl Practice {
             NextTab => self.show(TABS[(self.tab as usize + 1) % 3]),
             Help => self.show(Tab::Guide),
             Back => self.show(Tab::Pad),
-            Context => (self.touched, self.contacts) = (0, 0),
+            Context if self.tab == Tab::Reach => (self.touched, self.contacts) = (0, 0),
+            Context => {}
             Left => self.selected = (self.selected + 5) % 6,
             Right => self.selected = (self.selected + 1) % 6,
             Up | Down if self.tab != Tab::Guide => self.selected = (self.selected + 3) % 6,
@@ -259,7 +260,8 @@ impl Practice {
             Some(Confirm) => "A · Elegir",
             Some(Back) => "B · Volver",
             Some(Help) => "Y · Ayuda",
-            Some(Context) => "X · Borrar las marcas",
+            Some(Context) if self.tab == Tab::Reach => "X · Borrar las marcas",
+            Some(Context) => "X",
             None => "Mueve un stick o pulsa un botón",
         }
         .into()
@@ -516,6 +518,13 @@ fn keyboard_or_mouse_marks_do_not_certify_the_touchscreen() {
         p.press_from(id, true);
     }
     assert_eq!(p.contacts.count_ones(), 10);
+    p.show(Tab::Pad);
+    p.act(Action::Context);
+    assert_eq!(p.contacts.count_ones(), 10);
+    p.show(Tab::Guide);
+    p.act(Action::Context);
+    assert_eq!(p.contacts.count_ones(), 10);
+    p.show(Tab::Reach);
     p.press(EXTRA);
     assert_eq!((p.contacts, p.touched), (0, 0));
 }

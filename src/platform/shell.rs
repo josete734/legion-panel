@@ -1,4 +1,6 @@
 //! Turns input into actions on the desktop, and what is known into frames.
+#[path = "onboarding.rs"]
+mod assistant;
 use super::{
     INPUT_TIMER, NEWS, SESSION, VERIFY_TIMER,
     icons::{self, Icons, Source},
@@ -338,6 +340,9 @@ pub(super) struct Shell {
     pub view: View,
     pub exit: bool,
     pub start_rehearsal: bool,
+    pub keyboard_key: bool,
+    pub welcome_requested: bool,
+    assistant: Option<assistant::Assistant>,
     hotkey: bool,
     visible: bool,
     session: usize,
@@ -443,6 +448,9 @@ impl Shell {
             view: View::new(hwnd),
             exit: false,
             start_rehearsal: false,
+            keyboard_key: false,
+            welcome_requested: false,
+            assistant: None,
             hotkey,
             visible: false,
             session: SESSION.id(),
@@ -1161,6 +1169,9 @@ impl Shell {
         self.next_check = now() + 400;
         self.poll_status();
         self.find_pad();
+        if std::mem::take(&mut self.welcome_requested) {
+            self.start_assistant();
+        }
         if !self.hotkey {
             self.tell("Atajo ocupado. Abre el panel desde su acceso directo.");
         } else if let Some(window) = self.verify.take()
@@ -1239,6 +1250,7 @@ impl Shell {
         }
     }
     pub fn hide(&mut self) {
+        self.assistant = None;
         self.leave_maintenance();
         self.s.discard_settings();
         if self.visible {
@@ -3478,6 +3490,7 @@ impl Shell {
             Page::Mixer => self.change_channel(i, mixer::Change::Toggle),
             Page::TrayIcons => self.choose_icon(i),
             Page::Options => self.option(i),
+            Page::Settings if i == legion_panel::settings::HUB.len() => self.start_assistant(),
             Page::Settings if legion_panel::settings::HUB[i].0 == Page::Neo => self.open_neo(),
             Page::Settings => self.s.settings_page(legion_panel::settings::HUB[i].0),
             Page::Neo => self.neo_action(i),
@@ -4307,6 +4320,16 @@ impl Shell {
 
     fn render(&mut self) {
         if !self.visible || self.exit {
+            return;
+        }
+        if let Some(assistant) = &self.assistant {
+            let p = self
+                .s
+                .palette
+                .unwrap_or_else(|| self.s.look().palette(self.s.clock.hour));
+            self.view.reduced = self.s.look().reduced();
+            self.view
+                .show(assistant.guide.frame(p, self.w, self.h), self.s.prefs.solid);
             return;
         }
         self.request_apps();

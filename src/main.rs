@@ -42,7 +42,7 @@ fn main() {
         if !permitted() {
             return;
         }
-        platform::run::<false>(Some(&owner));
+        platform::run::<false>(Some(&owner), false);
         if !owner.alive()
             && supervisor_ready()
             && may_restore()
@@ -53,7 +53,12 @@ fn main() {
         return;
     }
     // Drop the normal panel's mutex, windows and hotkey before rehearsing.
-    if mode.as_deref() == Some(std::ffi::OsStr::new("--escritorio")) || platform::run::<false>(None)
+    let setup = mode.as_deref() == Some(std::ffi::OsStr::new("--configurar"));
+    if setup && args.next().is_some() {
+        return;
+    }
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--escritorio"))
+        || platform::run::<false>(None, setup)
     {
         if !permitted() {
             return platform::warn("Cierra Cometa y abre el ensayo sin permisos de administrador.");

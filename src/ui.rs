@@ -22,6 +22,8 @@ use std::{rc::Rc, time::Duration};
 mod files_ui;
 #[path = "keyboard_ui.rs"]
 pub mod keyboard_ui;
+#[path = "onboarding_ui.rs"]
+mod onboarding_ui;
 #[path = "settings_ui.rs"]
 mod settings_ui;
 
@@ -610,7 +612,7 @@ impl State {
                 _ => 1,
             },
             Page::Options => OPTIONS,
-            Page::Settings => crate::settings::HUB.len(),
+            Page::Settings => crate::settings::HUB.len() + 1,
             Page::Appearance => 11,
             Page::FileSettings => 4,
             Page::Controller => 7,
@@ -7802,6 +7804,69 @@ pub(crate) mod tests {
         s.nav.select(1);
         s.set_catalog(all, vec![1, spotify, 0]);
         assert_eq!(s.nav.selected(), 1);
+    }
+
+    #[test]
+    fn setup_controls_fit_hit_regions_and_match_the_current_step() {
+        use crate::onboarding::{Command, Equipment, Guide, Scan, Sound, Step};
+        let mut g = Guide::default();
+        let test = |g: &Guide, tag: &str| {
+            for (w, h) in SCREENS {
+                let f = g.frame(DARK, w, h);
+                let what = format!("{tag} {w}×{h}");
+                check(&f, &what);
+                assert!(f.focus.is_some(), "{what}");
+                assert_eq!(f.targets.len(), g.commands().len(), "{what}");
+                for (i, c) in g.commands().iter().enumerate() {
+                    let t = f.target(CARD + i).unwrap();
+                    assert_eq!(t.name, c.label(), "{what}");
+                    assert!(t.area.h as f32 >= 0.76 * f.unit as f32, "{what}");
+                }
+                assert!(
+                    f.announcement
+                        .as_ref()
+                        .is_some_and(|(_, text)| !text.trim().is_empty())
+                );
+                if g.sound == Sound::Review {
+                    assert!(!f.announcement.unwrap().1.contains("privado"));
+                }
+            }
+        };
+        test(&g, "welcome");
+        g.command(Command::Check);
+        test(&g, "checking");
+        g.scanned(Some(Equipment::default()));
+        test(&g, "invalid");
+        g.command(Command::Retry);
+        test(&g, "retry");
+        g.scanned(None);
+        test(&g, "failed retry");
+        g.command(Command::Retry);
+        g.scanned(Some(Equipment {
+            package: true,
+            ..Default::default()
+        }));
+        assert!(matches!(g.scan, Scan::Ready(_)));
+        test(&g, "equipment");
+        g.command(Command::Next);
+        test(&g, "controls");
+        g.command(Command::Remember);
+        for sound in [
+            Sound::Idle,
+            Sound::Listening,
+            Sound::Speaking,
+            Sound::Linking,
+            Sound::Review,
+            Sound::Heard,
+        ] {
+            g.sound = sound;
+            g.phrase = "privado ".repeat(15);
+            test(&g, "sound");
+        }
+        g.sound = Sound::Idle;
+        g.command(Command::Next);
+        assert_eq!(g.step, Step::Summary);
+        test(&g, "summary");
     }
 
     #[test]

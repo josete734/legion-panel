@@ -26,6 +26,7 @@ pub mod neo;
 #[cfg(windows)]
 pub mod neo_link;
 pub mod network;
+pub mod onboarding;
 pub mod panel;
 pub mod practice;
 pub mod rescue;

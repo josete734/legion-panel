@@ -418,7 +418,7 @@ impl Pen<'_> {
     }
     pub(super) fn settings(&mut self, s: &State) -> f32 {
         let y = self.header(s, Page::Settings.title(), "", &[]);
-        let rows: Vec<_> = HUB
+        let mut rows: Vec<_> = HUB
             .iter()
             .map(|&(page, icon)| {
                 row(
@@ -429,6 +429,12 @@ impl Pen<'_> {
                 )
             })
             .collect();
+        rows.push(row(
+            icons::HISTORY,
+            "Asistente inicial",
+            Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim),
+            self.p.blue,
+        ));
         let y = self.list(y, 0, &rows);
         self.legend(s, y)
     }

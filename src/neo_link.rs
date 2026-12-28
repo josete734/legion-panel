@@ -178,6 +178,17 @@ pub fn linked() -> bool {
         .is_some_and(|m| (1..=MAX_FILE).contains(&m.len()))
 }
 
+/// Read-only, no subprocess, microphone, token or network access.
+pub fn runtime_present() -> bool {
+    let Some(dir) = launch::known_folder(Folder::Programs).map(|p| p.join("nodejs")) else {
+        return false;
+    };
+    let Some(_pins) = system_disk().and_then(|d| pin(&dir, d)) else {
+        return false;
+    };
+    ordinary(&dir.join("node.exe"), false).is_some()
+}
+
 struct Link(Child);
 impl Link {
     fn start() -> Option<Self> {
@@ -345,6 +356,16 @@ fn classify(line: &str) -> Issue {
         "error pairing" | "error scope" | "error rejected" | "error denied" | "error handshake"
         | "error target" | "error consult" | "error model" | "error busy" => Issue::Rejected,
         _ => Issue::Invalid,
+    }
+}
+
+/// Authenticate the already-paired device. Never issue an agent turn.
+pub fn verify_link(allow: &dyn Fn() -> bool) -> Result<(), Issue> {
+    let line = exchange(None, allow, &|| false)?;
+    if line.strip_prefix("ready ").is_some_and(public_id) {
+        Ok(())
+    } else {
+        Err(classify(&line))
     }
 }
 

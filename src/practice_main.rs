@@ -6,7 +6,7 @@ mod platform;
 #[cfg(windows)]
 fn main() {
     if legion_panel::rescue::windows::interactive() {
-        platform::run::<true>(None);
+        platform::run::<true>(None, false);
     }
 }
 

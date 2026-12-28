@@ -253,11 +253,20 @@ impl ReturnFocus {
     }
 }
 
-fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
+fn message_loop(
+    hwnd: HWND,
+    hotkey: bool,
+    keyboard_key: bool,
+    guardian: Option<&Guardian>,
+    setup: bool,
+) -> bool {
     use notification::Event;
     let mut dock = dock::Dock::default();
     let mut floating: Option<floating::Floating> = None;
     let mut shell = Shell::new(hwnd, hotkey);
+    shell.keyboard_key = keyboard_key;
+    shell.welcome_requested =
+        guardian.is_none() && (setup || legion_panel::onboarding::windows::first_run());
     // The guest desktop has its own strip. Never register the client
     // with an alternate shell or in the isolated practice mode.
     let mut icon = guardian.is_none().then(|| notification::Icon::new(hwnd));
@@ -314,6 +323,7 @@ fn message_loop(hwnd: HWND, hotkey: bool, guardian: Option<&Guardian>) -> bool {
             floating = None;
         }
         match next_message {
+            Some(true) if shell.assistant_message(&msg) => {}
             Some(true) if floating.as_ref().is_some_and(|k| k.owns(&msg)) => {
                 if !floating.as_mut().is_some_and(|k| k.handle(&msg)) {
                     floating = None;
@@ -632,7 +642,7 @@ pub(crate) fn warn(s: &str) {
     }
 }
 
-pub fn run<const PRACTICE: bool>(guardian: Option<&Guardian>) -> bool {
+pub fn run<const PRACTICE: bool>(guardian: Option<&Guardian>, setup: bool) -> bool {
     let mut rehearse = false;
     let class_name = if PRACTICE {
         w!("LegionPanel.Practice.v1")
@@ -756,7 +766,7 @@ pub fn run<const PRACTICE: bool>(guardian: Option<&Guardian>) -> bool {
             } else if PRACTICE {
                 practice::run(hwnd);
             } else {
-                rehearse = message_loop(hwnd, hotkey, guardian);
+                rehearse = message_loop(hwnd, hotkey, keyboard_key, guardian, setup);
             }
             if power != 0 {
                 UnregisterPowerSettingNotification(power);

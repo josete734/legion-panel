@@ -64,7 +64,7 @@ pub(crate) fn system_disk() -> Option<u8> {
     }
 }
 
-fn space(letter: u8) -> Option<Space> {
+pub(crate) fn space(letter: u8) -> Option<Space> {
     let root = [letter as u16, 58, 92, 0];
     let (mut free, mut total) = (0, 0);
     // SAFETY: one validated local drive only, query space for the user.

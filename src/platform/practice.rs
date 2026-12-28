@@ -8,7 +8,7 @@ use legion_panel::{desktop, input::Action, practice::Practice};
 
 /// Tablet-generated mouse events also include pens. Only bit 7 distinguishes
 /// a touch contact. See Microsoft "System Events and Mouse Messages".
-fn touch_contact(extra: usize) -> bool {
+pub(super) fn touch_contact(extra: usize) -> bool {
     extra as u32 & 0xffff_ff80 == 0xff51_5780
 }
 
