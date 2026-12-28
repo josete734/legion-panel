@@ -6,13 +6,13 @@ La interfaz está escrita en Rust. El mismo código calcula el diseño, dibuja c
 
 ## Estado de 0.15.0
 
-**Candidata local `next` · Inicio manual.** Las descargas de la portada corresponden a la 0.14.1. La 0.15.0 está pendiente de validación en la Legion Go con Windows 11 y Explorer activo.
+**Candidata local `daily` · Inicio de sesión opcional.** De forma predeterminada el escritorio se abre a mano. La variante `next` solo ofrece el inicio manual. Cada ZIP se identifica en la primera página de su guía. Las descargas de la portada corresponden a la 0.14.1. Falta validar la 0.15.0 en la Legion Go con Windows 11 y Explorer activo.
 
 | Comprobación | Resultado en el Mac |
 |---|---|
-| Rust 1.100.1 y Apple Silicon | 460 pruebas superadas en ocho ejecutables, incluidas 17 de integración y dos mediciones de dibujo |
+| Rust 1.100.1 y Apple Silicon | 462 pruebas superadas en ocho ejecutables, incluidas 17 de integración y dos mediciones de dibujo |
 | Formato y análisis estático | rustfmt y Clippy sin avisos en macOS y para Windows x64 |
-| Ejecutables de prueba de Windows x64 en Wine | 569 pruebas superadas, dos fallos de imagen y ocho pendientes. El total incluye 12 pruebas opcionales ejecutadas por separado |
+| Ejecutables de prueba de Windows x64 en Wine | 575 pruebas superadas, dos fallos de imagen y ocho pendientes. El total incluye 12 pruebas opcionales ejecutadas por separado |
 | Paquetes portátiles | 11 archivos del panel y cinco de la bandeja contrastados con sus manifiestos, más las dos sumas de los ZIP. `Laboratorio.exe verificar` detectó el cambio de un byte en una copia de la guía y aceptó la copia restaurada |
 
 Los ocho ejecutables de prueba de Windows se compilaron sin adaptaciones. A Wine le faltan las clases WinRT `BitmapDecoder` y `BitmapEncoder`. Fallaron la vista previa de PNG y JPEG y la prueba de orientación EXIF. Quedan por ejecutar en Windows las ocho pruebas de brillo, bloqueo de sesión, menú Inicio (dos), Papelera (dos) y bandeja en un escritorio aislado (dos). Los tiempos de dibujo con la emulación del Mac no miden la respuesta de la consola.
@@ -21,12 +21,22 @@ La prueba de plegado recorre cinco cambios de altura con la barra de Windows vis
 
 **Cómo interpretar el diagnóstico.** En el entorno de Wine, `Laboratorio.exe equipo` devolvió 0 porque el sistema declaraba Windows 11 Pro x64, compilación 22000, y Explorer. El [diagnóstico de sesión](LABORATORIO.md) con `base` devolvió 10. Solo se puede dar por comprobada la sesión al repetir la secuencia `base`, `ensayo`, `base` en la consola y comprobar la interacción.
 
+### Recorridos con datos de prueba
+
+Se usó una compilación aparte en Wine, con una sesión y un área de trabajo simuladas, unidades temporales y una Papelera de prueba. Los recorridos no se suman al recuento anterior. Los ZIP de distribución se construyeron por separado desde el código del proyecto.
+
+- **Inicio y barra.** En 24 transiciones, la altura de trabajo alternó entre 710 y 758 píxeles. En 605 muestras, Inicio conservó sus 1280 × 800 píxeles. Sus nueve botones mantuvieron las coordenadas y tres capturas de la superficie de Inicio coincidieron antes de plegar, con la barra plegada y después de desplegar.
+- **Archivos.** Se copiaron nueve archivos entre pestañas, se movieron tres y se deshizo el traslado. También se deshizo el cambio de nombre de una carpeta con tildes. La búsqueda encontró un archivo a dos niveles. Al cambiar desde otro proceso el nombre de la carpeta visible y después restaurarlo, «Actualizar carpeta» recuperó la lista.
+- **Cancelación.** En una copia de 13.000 archivos se comprobaron todos los originales y los 3.021 archivos que quedaron en la carpeta provisional. Una extracción cancelada había llegado a dejar vacío el último archivo. Tras corregirla, los 15.730 recuperables coincidieron byte por byte con el ZIP. Otra extracción se completó y se verificaron sus 20.000 archivos. «Salir del escritorio» avisó mientras había una operación en curso y permitió salir después.
+- **Inicio de sesión y salida.** Se intercalaron 36 pulsaciones del interruptor con lecturas mediante F5. Un acceso ajeno conservó su contenido. Uno ilegible mostró «Estado sin confirmar». El menú «Salir o apagar» se abrió desde Inicio y Ajustes. Se eligió únicamente «Salir del escritorio». El panel independiente conservó «Salir del panel».
+
 ### Casos para repetir en Windows
 
 1. **Barra y atajos.** Plegar y desplegar con una aplicación anclada y abierta. Debe conservar una sola entrada. Comprobar que Inicio y sus iconos quedan quietos mientras las otras ventanas recuperan el espacio de la barra. Pulsar y soltar rápidamente Ctrl y Mayús en Archivos. Comprobar el brillo al abrir, subir el volumen desde silencio y verificar la salida de emergencia con Ctrl + Mayús + F11.
 2. **Carpetas.** Cambiar el nombre de la carpeta visible desde otra ventana y eliminar una carpeta vacía de prueba. Verificar «Carpeta no disponible» y «Actualizar carpeta». Se vigilan los [cambios de contenido](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirstchangenotificationw) y los nombres de las carpetas del nivel superior. La vigilancia de una carpeta vacía se renueva a los cuatro segundos porque Windows puede [aplazar el borrado hasta cerrar el último identificador](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-removedirectoryw).
 3. **Copias y ZIP.** Cancelar durante la preparación, durante la escritura y al 99 %. Verificar los originales, el aviso y la ausencia del nombre definitivo en el destino. Comparar cada archivo recuperable con su entrada del ZIP. El panel [descarta por identificador](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileinformationbyhandle) el archivo cancelado a medio escribir. Repetir con una tarjeta extraíble y comprobar el aviso de operación en curso al intentar salir.
 4. **Accesos directos.** Revisar destino y [argumentos de un acceso](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishelllinkw-getarguments) antes de confirmar. Si el destino o los argumentos cambian durante la confirmación, o si no se pueden leer, el panel debe impedir la apertura.
+5. **Inicio de sesión.** Empezar por las pruebas de [startup.rs](src/startup.rs), que usan una carpeta temporal. Para comprobar un inicio de sesión completo, usar una cuenta de laboratorio con Explorer activo. Verificar el destino del acceso, la desactivación desde Windows y la vuelta al estado inicial.
 
 ## Estado de 0.14.1
 
@@ -196,7 +206,9 @@ Usa una sesión local desbloqueada, con Explorer y las protecciones de Windows a
 
 El [supervisor](src/recovery.rs) registra Ctrl + Mayús + F11 antes de iniciar el ensayo. Exige que respondan tanto el panel como Inicio. Si el cierre solicitado no progresa, intenta minimizar sus ventanas. Para un escritorio alternativo, una [señal independiente](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw) puede retirar el receptor propio aunque la interfaz se quede bloqueada. El [diagnóstico](src/rescue.rs) comprueba la identidad y la respuesta del escritorio y la barra. Si ambos faltan, el modo de rescate puede solicitar un único inicio de Explorer. En un escritorio alternativo, el supervisor espera a que termine un vuelo con Cometa antes de devolver Explorer. El programa no configura el shell de la cuenta.
 
-**Abrir al iniciar sesión es un acceso directo, no un cambio del sistema.** [startup.rs](src/startup.rs) guarda `Legion Panel.lnk` en la carpeta Inicio del usuario, con `Escritorio.exe` como destino y sin argumentos. Windows lo muestra en sus aplicaciones de inicio y puede desactivarlo; el panel lee ese estado del registro sin escribirlo. Un acceso con ese nombre que abra otra cosa no se toca. Solo se cambia si sigue como estaba en pantalla al pulsarlo.
+**Abrir al iniciar sesión.** [startup.rs](src/startup.rs) guarda `Legion Panel.lnk` en la carpeta Inicio del usuario. Identifica los accesos propios por la [descripción](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishelllinkw-setdescription), el destino local `Escritorio.exe` y la ausencia de argumentos. Un acceso sin esa descripción queda intacto aunque su destino se llame igual. «Otra copia» permite cambiar un acceso propio de versión. El panel vuelve a comprobar el estado antes de escribir.
+
+Windows puede desactivarlo desde Aplicaciones de inicio. El panel [consulta el registro](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-reggetvaluew) sin modificarlo. Si la lectura falla, muestra un guion y permite repetirla. Queda por contrastar la interpretación de `StartupApproved` en la versión de Windows de la consola.
 
 **Apagar lo hace Windows.** «Apagar o reiniciar…» llama a [`ShutdownWindows`](https://learn.microsoft.com/en-us/windows/win32/shell/shell-shutdownwindows), que abre el diálogo de Explorer. [package.py](scripts/package.py) sigue rechazando cualquier ejecutable que importe las funciones para cerrar la sesión o apagar.
 
