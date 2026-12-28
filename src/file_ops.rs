@@ -1934,6 +1934,8 @@ fn insist(allowed: &dyn Fn() -> bool, work: &dyn Fn() -> bool) -> Option<()> {
 }
 
 #[cfg(windows)]
+pub(crate) use os::{identity, lock_chain};
+#[cfg(windows)]
 mod os {
     use super::*;
     use std::{
@@ -2230,8 +2232,6 @@ mod os {
 /// The shell does both moves. It knows the bin of each volume, its limits and
 /// its records, and gives the item the permissions of the folder it goes to.
 #[cfg(windows)]
-pub(crate) use bin::{link, save_link};
-#[cfg(windows)]
 mod bin {
     use super::*;
     use std::os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle};
@@ -2242,12 +2242,11 @@ mod bin {
                 PKEY_Link_Arguments, PKEY_Link_TargetParsingPath, PKEY_Link_TargetUrl,
             },
             System::Com::{
-                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-                CoTaskMemFree, CoUninitialize, IPersistFile,
+                COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
             },
             UI::Shell::*,
         },
-        core::{HRESULT, Interface, PCWSTR, Result as Shell},
+        core::{HRESULT, PCWSTR, Result as Shell},
     };
     use windows_sys::Win32::{
         Storage::FileSystem::*, UI::WindowsAndMessaging::GetForegroundWindow,
@@ -2320,21 +2319,6 @@ mod bin {
             text(target)?,
             text(&PKEY_Link_Arguments).unwrap_or_default(),
         ])
-    }
-
-    /// Writes a shortcut to a program, without options, over whatever was there.
-    pub fn save_link(path: &Path, target: &Path) -> Shell<()> {
-        let (path, target) = (os::wide(path), os::wide(target));
-        // SAFETY: balanced by the guard, which outlives the interfaces.
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
-        let _apartment = Apartment;
-        // SAFETY: both names are NUL-terminated and outlive the calls.
-        unsafe {
-            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
-            link.SetPath(PCWSTR(target.as_ptr()))?;
-            link.cast::<IPersistFile>()?
-                .Save(PCWSTR(path.as_ptr()), true)
-        }
     }
 
     /// The «Open with» dialog of Windows, which opens the file with what is
