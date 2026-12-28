@@ -1488,7 +1488,13 @@ impl Shell {
             self.startup = None;
             match result.unwrap_or(Err(startup::UNREAD)) {
                 Ok(startup) => self.s.startup = startup,
-                Err(why) => self.tell(why),
+                Err(why) => {
+                    // What was on show may no longer be so.
+                    if why == startup::UNREAD {
+                        self.s.startup = Startup::Unknown;
+                    }
+                    self.tell(why)
+                }
             }
         }
         let any = completed

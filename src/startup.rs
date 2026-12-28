@@ -20,7 +20,10 @@ pub enum Startup {
 impl Startup {
     pub fn note(self) -> &'static str {
         match self {
-            Self::Unknown | Self::Off => {
+            Self::Unknown => {
+                "Con esto activado, el escritorio se abre solo al iniciar sesión en esta cuenta."
+            }
+            Self::Off => {
                 "Actívalo para que el escritorio se abra solo cuando inicies sesión en esta cuenta."
             }
             Self::On => {

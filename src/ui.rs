@@ -2385,7 +2385,11 @@ impl<'a> Pen<'a> {
         let Some(menu) = &s.work.menu else {
             return self.header(s, "Acciones", "", &[]);
         };
-        let y = self.header(s, "Acciones", &menu.note, &[]);
+        let heading = match menu.target {
+            crate::tasks::Target::Desktop => "Salir o apagar",
+            _ => "Acciones",
+        };
+        let y = self.header(s, heading, &menu.note, &[]);
         let title = self.label(y, &menu.title);
         let rows = menu
             .entries
