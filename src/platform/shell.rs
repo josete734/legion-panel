@@ -1371,7 +1371,7 @@ impl Shell {
             self.changed = Some((first, time));
         }
         let settled = |(first, last)| time >= last + 400 || time >= first + 2000;
-        if self.changed.is_some_and(settled)
+        if (self.changed.is_some_and(settled) || self.changes.as_ref().is_some_and(Changes::renew))
             && self.s.nav.page() == Page::Files
             && !self.s.files.loading
             && self.folder.is_none()
@@ -1379,8 +1379,11 @@ impl Shell {
             && !self.s.work.busy
             && !matches!(&self.s.copy, Some(copy) if copy.destination.same_folder(&self.s.files.location))
         {
-            self.changed = None;
+            // A notification is an open handle. Drop it before the worker
+            // checks whether the directory still exists.
+            self.changes = None;
             self.folder = self.start_reading();
+            self.changed = self.folder.is_none().then_some((time, time));
         }
     }
 
