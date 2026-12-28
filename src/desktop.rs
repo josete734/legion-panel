@@ -158,13 +158,18 @@ fn exclusions(mut mutex: impl FnMut() -> Flight, snapshot: impl FnOnce() -> Flig
     first.max(snapshot()).max(mutex())
 }
 
-// An unreadable pass says nothing about the flight app, and most callers
-// close the desktop over it. Only a pass that stays unreadable is an answer.
-fn insist(mut look: impl FnMut() -> Flight) -> Flight {
-    (0..3)
-        .map(|_| look())
-        .find(|flight| *flight != Flight::Unknown)
-        .unwrap_or(Flight::Unknown)
+// A process may still have no image name while starting. Back-to-back
+// snapshots can all catch the same gap. Retry the whole check, including
+// both mutex probes. A positive sighting never waits or gets voted down.
+fn insist(mut look: impl FnMut() -> Flight, mut wait: impl FnMut(std::time::Duration)) -> Flight {
+    for _ in 0..2 {
+        let flight = look();
+        if flight != Flight::Unknown {
+            return flight;
+        }
+        wait(std::time::Duration::from_millis(20));
+    }
+    look()
 }
 
 #[cfg(windows)]
@@ -271,7 +276,7 @@ mod native {
     }
 
     pub fn flight() -> Flight {
-        insist(|| exclusions(mutex, snapshot))
+        insist(|| exclusions(mutex, snapshot), std::thread::sleep)
     }
 
     /// False also covers inaccessible mutexes and incomplete process scans.
@@ -717,13 +722,39 @@ mod tests {
             ([Unknown, Unknown, Running], Running, 3),
             ([Unknown; 3], Unknown, 3),
         ] {
+            let elapsed = std::cell::Cell::new(0);
             let mut seen = 0;
-            let found = insist(|| {
-                seen += 1;
-                passes[seen - 1]
-            });
+            let found = insist(
+                || {
+                    assert_eq!(elapsed.get(), seen * 20);
+                    seen += 1;
+                    passes[seen - 1]
+                },
+                |delay| elapsed.set(elapsed.get() + delay.as_millis() as usize),
+            );
             assert_eq!((found, seen), (answer, read), "{passes:?}");
+            assert_eq!(elapsed.get(), (read - 1) * 20);
         }
+    }
+
+    #[test]
+    fn a_flight_starting_between_snapshots_stops_the_retry_before_another_scan() {
+        use Flight::*;
+        let started = std::cell::Cell::new(false);
+        let mut scans = 0;
+        let result = insist(
+            || {
+                exclusions(
+                    || if started.get() { Running } else { Clear },
+                    || {
+                        scans += 1;
+                        Unknown
+                    },
+                )
+            },
+            |_| started.set(true),
+        );
+        assert_eq!((result, scans), (Running, 1));
     }
 
     #[test]
