@@ -718,9 +718,19 @@ impl Dock {
         if changed {
             self.arrange(&strip, slot);
         }
-        unsafe {
-            if self.shown.is_none() || IsWindowVisible(self.hwnd) == 0 {
-                ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+        // The first ShowWindow may silently take STARTUPINFO.wShowWindow
+        // instead. Reveal without activating and never claim invisible buttons.
+        if unsafe { IsWindowVisible(self.hwnd) == 0 } {
+            unsafe {
+                SetWindowPos(
+                    self.hwnd,
+                    null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
             }
         }
         self.shown = Some((status, slot, strip));
@@ -1458,6 +1468,71 @@ mod tests {
             true
         };
         assert_eq!(bar.negotiate(screen, 108, true, other), None);
+    }
+
+    #[test]
+    #[ignore = "Requires a non-interactive Windows service session"]
+    fn supervisor_can_validate_the_real_strip_when_space_opens_and_closes() {
+        use legion_panel::rescue::windows::bar_state;
+        use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+        let mut session = u32::MAX;
+        assert_ne!(
+            unsafe { ProcessIdToSessionId(std::process::id(), &mut session) },
+            0
+        );
+        assert_eq!(session, 0);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let screen = unsafe {
+            let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+            assert_ne!(GetMonitorInfoW(monitor, &mut info), 0);
+            from_rect(info.rcMonitor)
+        };
+        let mut dock = Dock::default();
+        dock.home = true;
+        assert!(dock.create());
+        let raw = dock.hwnd as isize;
+        for (space, requested) in [
+            (false, false),
+            (true, false),
+            (true, true),
+            (true, false),
+            (false, false),
+        ] {
+            dock.space_mode(space, requested);
+            if dock.folded {
+                dock.edge.show(dock.hwnd, screen);
+            } else {
+                dock.edge.hide();
+            }
+            dock.paint(
+                Status {
+                    width: screen.w,
+                    height: screen.h,
+                    palette: legion_panel::ui::DARK,
+                    folded: dock.folded,
+                    battery: Some((80, true)),
+                    signals: Default::default(),
+                    clock: Default::default(),
+                    copy: None,
+                },
+                screen,
+            );
+            let expected = if dock.folded {
+                BarState::Folded
+            } else {
+                BarState::Open(dock.buttons.len())
+            };
+            assert_eq!(
+                bar_state(raw),
+                Some(expected),
+                "space={space} requested={requested}"
+            );
+        }
+        dock.conceal();
+        assert_eq!(bar_state(raw), Some(BarState::Overlay));
     }
 
     #[test]
