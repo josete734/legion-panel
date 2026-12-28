@@ -360,7 +360,8 @@ pub(super) struct Shell {
     adjusting: Option<Job<Option<mixer::Channel>>>,
     adjustments: mixer::Queue,
     next_details: u64,
-    area: Option<Job<area::Listing>>,
+    area: Option<Job<(area::Listing, usize)>>,
+    area_after: u64,
     tray_host: Option<legion_panel::native_area::Host>,
     supervisor: Option<u32>,
     status: Option<Job<legion_panel::shell_policy::Report>>,
@@ -475,6 +476,7 @@ impl Shell {
             adjustments: mixer::Queue::default(),
             next_details: 0,
             area: None,
+            area_after: 0,
             tray_host: None,
             supervisor: None,
             status: None,
@@ -2909,6 +2911,7 @@ impl Shell {
     }
 
     fn clear_tray(&mut self) {
+        self.area_after = 0;
         self.clear_mixer();
         self.details = None;
         self.area = None;
@@ -2918,21 +2921,24 @@ impl Shell {
         self.s.area = area::Listing::Loading;
     }
 
-    // Enumerate only on an explicit visit or refresh. Never retarget a
-    // displayed row by polling a changing Explorer tree under the finger.
+    // Enumerate on entry, explicit refresh or one rejected activation.
+    // Never poll a changing Explorer tree under the user's finger.
     fn read_area(&mut self) {
         if self.icon_action.is_some() || self.area.is_some() || !self.active() {
             return;
         }
+        let selection = self.s.area.selection(self.s.nav.selected());
         self.s.nav.select(0);
         let reader = self.tray_host.as_ref().and_then(|host| host.reader());
         self.s.own_tray = reader.is_some();
         self.area = Job::start(self.hwnd, self.session, move |permitted| {
-            if let Some(reader) = reader {
+            let listing = if let Some(reader) = reader {
                 reader.read(permitted)
             } else {
                 area::read(permitted)
-            }
+            };
+            let position = listing.position(selection);
+            (listing, position)
         });
         self.s.area = if self.area.is_some() {
             area::Listing::Loading
@@ -2942,7 +2948,11 @@ impl Shell {
     }
 
     fn choose_icon(&mut self, i: usize) {
-        if self.icon_action.is_some() || self.area.is_some() || !self.may_write() {
+        if self.icon_action.is_some()
+            || self.area.is_some()
+            || now() < self.area_after
+            || !self.may_write()
+        {
             return;
         }
         match &self.s.area {
@@ -2969,7 +2979,7 @@ impl Shell {
                         .and_then(|host| host.reader())
                         .is_some_and(|reader| reader.current(&icon))
                 {
-                    self.tell("El icono ha cambiado. Actualiza la lista.");
+                    self.refresh_stale_icon("El icono cambió. Vuelve a elegirlo.");
                     return;
                 }
                 // The user explicitly chooses a visible app window. Do not
@@ -2992,11 +3002,23 @@ impl Shell {
                     area::invoke(&entry, permitted)
                 });
                 if self.icon_action.is_none() {
-                    self.tell("No se pudo consultar la bandeja de Windows.");
+                    self.refresh_stale_icon("No se pudo consultar la bandeja de Windows.");
                 }
             }
             area::Listing::NoExplorer | area::Listing::Unavailable => self.read_area(),
             _ => (),
+        }
+    }
+
+    fn refresh_stale_icon(&mut self, message: &str) {
+        // A provider can finish after the deadline. Forget the pressed
+        // control and only read the area again, never replay the action.
+        self.rearm_pad();
+        if self.active() {
+            self.read_area();
+            self.tell(message);
+        } else {
+            self.s.area = area::Listing::Loading;
         }
     }
 
@@ -3022,8 +3044,10 @@ impl Shell {
                 }
                 if let Some(result) = self.area.as_ref().and_then(Job::poll) {
                     self.area = None;
-                    self.s.area = result.unwrap_or(area::Listing::Unavailable);
-                    self.s.nav.select(0);
+                    let (listing, index) = result.unwrap_or((area::Listing::Unavailable, 0));
+                    self.s.area = listing;
+                    self.s.nav.select(index);
+                    self.area_after = now() + 350;
                     self.rearm_pad();
                     return true;
                 }
@@ -3032,7 +3056,7 @@ impl Shell {
                     if result == Some(true) {
                         self.hide();
                     } else {
-                        self.tell("El icono cambió o no respondió. Actualiza la lista.");
+                        self.refresh_stale_icon("Comprueba la aplicación antes de repetir.");
                     }
                     return true;
                 }
@@ -4300,6 +4324,7 @@ impl Shell {
         }
         if self.s.nav.page() != Page::TrayIcons {
             self.area = None;
+            self.area_after = 0;
             self.icon_action = None;
             self.s.area = area::Listing::Loading;
         }

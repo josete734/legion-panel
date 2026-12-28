@@ -3544,7 +3544,11 @@ impl<'a> Pen<'a> {
                         Row {
                             mark,
                             title: entry.label.clone(),
-                            tail: Tail::Glyph(icons::ARROW_UP_RIGHT, p.dim),
+                            tail: if entry.menu_only {
+                                Tail::Text("Menú".into())
+                            } else {
+                                Tail::Glyph(icons::ARROW_UP_RIGHT, p.dim)
+                            },
                         }
                     })
                     .collect::<Vec<_>>();

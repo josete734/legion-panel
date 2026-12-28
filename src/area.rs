@@ -29,6 +29,7 @@ struct Identity {
 pub struct Entry {
     pub label: String,
     pub kind: Kind,
+    pub menu_only: bool,
     complete: bool,
     identity: Option<Identity>,
 }
@@ -61,6 +62,40 @@ pub enum Listing {
     ),
 }
 
+/// A refresh may reorder, remove, or re-create a button. A row number,
+/// display name, PID or icon on its own is never a stable selection.
+pub enum Selection {
+    Windows(Entry),
+    Native(crate::tray_host::Notification),
+}
+
+impl Listing {
+    pub fn selection(&self, index: usize) -> Option<Selection> {
+        match self {
+            Self::Ready(rows) => rows
+                .get(index)
+                .filter(|item| item.identity.is_some())
+                .cloned()
+                .map(Selection::Windows),
+            Self::Native(rows, _) => rows.get(index).cloned().map(Selection::Native),
+            _ => None,
+        }
+    }
+
+    pub fn position(&self, selection: Option<Selection>) -> usize {
+        match (self, selection) {
+            (Self::Ready(rows), Some(Selection::Windows(item))) => {
+                rows.iter().position(|row| row == &item)
+            }
+            (Self::Native(rows, _), Some(Selection::Native(item))) => {
+                rows.iter().position(|row| row == &item)
+            }
+            _ => None,
+        }
+        .unwrap_or(0)
+    }
+}
+
 fn label(kind: Kind, app: &str) -> String {
     match kind {
         Kind::App => app,
@@ -84,6 +119,7 @@ pub fn demo() -> Listing {
         .map(|(kind, name)| Entry {
             label: label(kind, name),
             kind,
+            menu_only: false,
             complete: true,
             identity: None,
         })
@@ -189,6 +225,7 @@ mod buttons {
         Some(Entry {
             label: label(kind, short),
             kind,
+            menu_only: false,
             complete: name.trim() == short,
             identity: Some(Identity {
                 explorer,
@@ -435,10 +472,12 @@ mod native {
         String::from_utf16(&s).ok()
     }
 
-    fn sample(
-        owner: Explorer,
-        button: &IUIAutomationElement,
-    ) -> Option<(Entry, IUIAutomationInvokePattern)> {
+    enum DirectAction {
+        Invoke(IUIAutomationInvokePattern),
+        Expand(IUIAutomationExpandCollapsePattern),
+    }
+
+    fn sample(owner: Explorer, button: &IUIAutomationElement) -> Option<(Entry, DirectAction)> {
         // SAFETY: the button belongs to this worker's apartment. Recheck
         // provider state after discovery, including the actual on-screen area.
         unsafe {
@@ -477,10 +516,31 @@ mod native {
                     return None;
                 }
             }
-            let pattern = button.GetCurrentPatternAs(UIA_InvokePatternId).ok()?;
+            // Choose one pattern during discovery. A failed invocation
+            // must never turn into a second action. ShowContextMenu can
+            // target an ancestor, so only use the button's own expander.
+            let pattern = if let Ok(invoke) = button.GetCurrentPatternAs(UIA_InvokePatternId) {
+                DirectAction::Invoke(invoke)
+            } else {
+                let can_invoke = button
+                    .GetCurrentPropertyValue(UIA_IsInvokePatternAvailablePropertyId)
+                    .ok()?;
+                if bool::try_from(&can_invoke).ok()? {
+                    return None;
+                }
+                let expander: IUIAutomationExpandCollapsePattern = button
+                    .GetCurrentPatternAs(UIA_ExpandCollapsePatternId)
+                    .ok()?;
+                if expander.CurrentExpandCollapseState().ok()? != ExpandCollapseState_Collapsed {
+                    return None;
+                }
+                DirectAction::Expand(expander)
+            };
             let runtime = runtime_id(button)?;
             let name = text(button.CurrentName().ok()?, 512)?;
-            Some((entry(owner, runtime, &id, &class, &name)?, pattern))
+            let mut item = entry(owner, runtime, &id, &class, &name)?;
+            item.menu_only = matches!(pattern, DirectAction::Expand(_));
+            Some((item, pattern))
         }
     }
 
@@ -585,7 +645,14 @@ mod native {
             // SAFETY: use only the freshly matched element's own pattern.
             // Never retry a timeout: the provider may have accepted the call.
             Some(activate(selected, &current, permitted, || unsafe {
-                pattern.Invoke().is_ok()
+                match pattern {
+                    DirectAction::Invoke(action) => action.Invoke().is_ok(),
+                    DirectAction::Expand(action) => {
+                        action.CurrentExpandCollapseState() == Ok(ExpandCollapseState_Collapsed)
+                            && permitted()
+                            && action.Expand().is_ok()
+                    }
+                }
             }))
         })
         .unwrap_or(false)
@@ -783,6 +850,26 @@ mod tests {
         ] {
             let current = make(changed, "NotifyItemIcon", "SystemTray.NotifyIconView");
             assert!(!activate(&chosen, &current, &|| true, || panic!()));
+        }
+    }
+
+    #[test]
+    fn refreshing_follows_the_original_button_but_never_a_replacement_or_other_action() {
+        let item = app(2, "Menu").unwrap();
+        let other = app(1, "Other").unwrap();
+        let old = Listing::Ready(vec![item.clone(), other.clone()]);
+        let next = Listing::Ready(vec![other.clone(), item.clone()]);
+        assert_eq!(next.position(old.selection(0)), 1);
+        assert_eq!(next.position(old.selection(8)), 0);
+        assert!(Listing::Loading.selection(0).is_none());
+        assert!(demo().selection(1).is_none());
+        assert_eq!(Listing::NoExplorer.position(old.selection(0)), 0);
+        let mut menu = item.clone();
+        menu.menu_only = true;
+        assert!(!activate(&item, &menu, &|| true, || panic!()));
+        for changed in [menu, app(3, "Menu").unwrap(), app(2, "Menu\nNew").unwrap()] {
+            let fresh = Listing::Ready(vec![other.clone(), changed]);
+            assert_eq!(fresh.position(old.selection(0)), 0);
         }
     }
 

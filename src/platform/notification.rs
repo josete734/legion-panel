@@ -16,7 +16,15 @@ use windows_sys::Win32::UI::Shell::{
     NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 
-const CALLBACK: u32 = WM_APP + 17;
+// Keep the same HWND + ID for Windows' icon preferences. Give each
+// registration a different callback so an old queued selection cannot
+// fire after TaskbarCreated, unlock or a DPI change. Reserve a private
+// range below the registered-message boundary (0xc000).
+const CALLBACK: u32 = WM_APP + 0x1000;
+const CALLBACK_END: u32 = CALLBACK + 0x2000;
+fn callback_message(generation: u32) -> u32 {
+    CALLBACK + generation % (CALLBACK_END - CALLBACK)
+}
 const RESTART: u32 = WM_APP + 18;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 const ID: u32 = 1;
@@ -93,13 +101,16 @@ impl Icon {
         if msg.message == RESTART {
             return Some(Event::Restart);
         }
-        if msg.message != CALLBACK {
+        if !(CALLBACK..CALLBACK_END).contains(&msg.message) {
             return None;
         }
         let Some(worker) = self.worker.as_ref() else {
             return Some(Event::Ignore);
         };
-        if !self.enabled || worker.state.live.load(SeqCst) != self.generation {
+        if !self.enabled
+            || worker.state.live.load(SeqCst) != self.generation
+            || msg.message != callback_message(self.generation)
+        {
             return Some(Event::Ignore);
         }
         Some(callback(
@@ -265,7 +276,7 @@ impl Worker {
                             && legion_panel::rescue::windows::inspect() == Desktop::Ready
                             && permitted()
                             && work.target.load(SeqCst) == target
-                            && add(hwnd)
+                            && add(hwnd, target)
                         {
                             work.live.store(target, SeqCst);
                         }
@@ -299,10 +310,10 @@ fn notify(hwnd: HWND, operation: u32) {
     unsafe { Shell_NotifyIconW(operation, &data(hwnd)) };
 }
 
-fn add(hwnd: HWND) -> bool {
+fn add(hwnd: HWND, generation: u32) -> bool {
     let mut icon = data(hwnd);
     icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
-    icon.uCallbackMessage = CALLBACK;
+    icon.uCallbackMessage = callback_message(generation);
     for (unit, value) in icon.szTip.iter_mut().zip("Legion Panel".encode_utf16()) {
         *unit = value;
     }
@@ -345,7 +356,7 @@ mod tests {
 
     fn message(code: u32) -> MSG {
         MSG {
-            message: CALLBACK,
+            message: callback_message(1),
             lParam: ((ID << 16) | code) as isize,
             ..Default::default()
         }
@@ -376,6 +387,14 @@ mod tests {
         icon.sync(true);
         assert_ne!(state.live.load(SeqCst), state.target.load(SeqCst));
         assert_eq!(icon.event(&message(NIN_SELECT)), Some(Event::Ignore));
+        state.live.store(state.target.load(SeqCst), SeqCst);
+        assert_ne!(
+            callback_message(icon.generation),
+            message(NIN_SELECT).message
+        );
+        for stale in [NIN_SELECT, NIN_KEYSELECT, WM_CONTEXTMENU] {
+            assert_eq!(icon.event(&message(stale)), Some(Event::Ignore));
+        }
         let command = MSG {
             message: WM_COMMAND,
             wParam: 3,
@@ -385,6 +404,17 @@ mod tests {
         finish.send(()).unwrap();
         drop(icon);
         assert_eq!(state.target.load(SeqCst), 0);
+    }
+
+    #[test]
+    fn new_registration_drops_old_callbacks_but_keeps_the_same_tray_id() {
+        assert_eq!(data(null_mut()).uID, ID);
+        for n in [1, 2, 4095, 8191, 8192, u32::MAX] {
+            let code = callback_message(n);
+            assert!((CALLBACK..CALLBACK_END).contains(&code));
+            assert!(code < 0xc000 && code != RESTART);
+            assert_ne!(code, callback_message(n.wrapping_add(1).max(1)));
+        }
     }
 
     #[test]

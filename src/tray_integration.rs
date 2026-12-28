@@ -11,8 +11,8 @@ use windows_sys::{
             Threading::GetCurrentThreadId,
         },
         UI::Shell::{
-            NIF_ICON, NIF_STATE, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIS_HIDDEN, NOTIFYICONDATAW,
-            Shell_NotifyIconW,
+            NIF_ICON, NIF_STATE, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIS_HIDDEN,
+            NOTIFYICONDATAW, Shell_NotifyIconW,
         },
     },
     core::GUID,
@@ -186,7 +186,22 @@ fn native_notification_lifetime() {
             data.uFlags = NIF_ICON;
             data.hIcon = LoadIconW(null_mut(), IDI_INFORMATION);
             assert_ne!(Shell_NotifyIconW(NIM_ADD, &data), 0);
+            data.Anonymous.uVersion = 3;
+            assert_ne!(Shell_NotifyIconW(NIM_SETVERSION, &data), 0);
+            // Same numeric ID on another window, then a different ID on
+            // the first. Each registration has its own version and life.
+            let mut other = data;
+            other.hWnd = hwnd;
+            other.hIcon = LoadIconW(null_mut(), IDI_WARNING);
+            assert_ne!(Shell_NotifyIconW(NIM_ADD, &other), 0);
+            other.Anonymous.uVersion = 4;
+            assert_ne!(Shell_NotifyIconW(NIM_SETVERSION, &other), 0);
+            let mut extra = data;
+            extra.uID = 28;
+            assert_ne!(Shell_NotifyIconW(NIM_ADD, &extra), 0);
             assert_ne!(Shell_NotifyIconW(NIM_DELETE, &data), 0);
+            assert_ne!(Shell_NotifyIconW(NIM_DELETE, &extra), 0);
+            assert_ne!(Shell_NotifyIconW(NIM_DELETE, &other), 0);
             assert_ne!(DestroyWindow(messages), 0);
             assert!(!member(messages));
             assert_ne!(DestroyWindow(hwnd), 0);
@@ -207,6 +222,19 @@ fn native_notification_lifetime() {
     assert_ne!(unsafe { RegisterClassW(&class) }, 0);
     let hwnd = window(CLASS, null_mut());
     let book = Arc::new(Mutex::new(Book::default()));
+    assert!(exclusive(hwnd));
+    // A competing tray (as on Explorer's return) immediately makes the
+    // reader ineligible. Both windows here are private and invisible.
+    let reader = Reader {
+        handle: hwnd as isize,
+        book: Arc::clone(&book),
+    };
+    let competitor = window(CLASS, null_mut());
+    assert!(!exclusive(hwnd));
+    assert!(!exclusive(competitor));
+    assert_eq!(reader.read(&|| true), Listing::Unavailable);
+    assert_ne!(unsafe { DestroyWindow(competitor) }, 0);
+    assert!(exclusive(hwnd));
     INBOX.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&book)));
     // A same-thread message with invalid pointers must be ignored.
     assert_eq!(unsafe { test_proc(hwnd, WM_COPYDATA, 1, 1) }, 0);
@@ -245,10 +273,17 @@ fn native_notification_lifetime() {
         let seen = log.borrow();
         assert_eq!(
             seen.iter().map(Vec::len).collect::<Vec<_>>(),
-            [1, 0, 1, 0, 1, 0, 1, 0]
+            [1, 0, 1, 0, 1, 0, 1, 1, 2, 2, 3, 2, 1, 0]
         );
         assert_ne!(seen[0][0].art, seen[2][0].art);
         assert_ne!(seen[2][0], seen[4][0]);
+        assert_eq!(seen[6], seen[7]);
+        assert_eq!(seen[8], seen[9]);
+        assert_ne!(seen[8][0].owner().hwnd, seen[8][1].owner().hwnd);
+        assert_eq!(seen[10][0].owner().hwnd, seen[10][2].owner().hwnd);
+        assert_ne!(seen[10][0], seen[10][2]);
+        assert_eq!(seen[11], seen[10][1..]);
+        assert_eq!(seen[12][0], seen[8][1]);
         assert!(!book.lock().unwrap().contains(&seen[0][0]));
     });
 }

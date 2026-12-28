@@ -1,6 +1,14 @@
-# Bandeja sin Explorer · 0.15.0
+# Bandeja sin Explorer · 0.16.0
 
 Esta herramienta portátil comprueba si otra aplicación puede enviar iconos a una bandeja propia en Windows 11 x64. La bandeja de prueba vive en un escritorio Win32 temporal sin Explorer. El escritorio habitual sigue visible con Explorer en marcha. No se configura el inicio de sesión, no se instala nada y no se necesita Hyper-V.
+
+## Qué hace la bandeja del panel
+
+- Con Explorer activo se leen los botones visibles de su área de notificación. X actualiza y conserva el foco solo si coincide la identidad completa. Un icono que ofrece únicamente un desplegable propio aparece con **Menú**. A lo abre mediante [Expand](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationexpandcollapsepattern-expand). Se evita [ShowContextMenu](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationelement3-showcontextmenu) porque puede actuar sobre un elemento superior. Win + B permite ir directamente a la bandeja de Windows.
+- Si cambia o caduca un botón, el panel vuelve a leer los iconos una vez. No repite la acción. Comprueba qué ha ocurrido en la aplicación antes de intentarlo otra vez. El icono propio renegocia la versión 4 al registrarse y descarta los avisos pendientes de la inscripción anterior.
+- En el modo experimental sin Explorer, los iconos se limitan a localizar ventanas abiertas del mismo proceso verificado. Un cambio de dibujo, una ocultación o una nueva alta invalidan el toque anterior. Se rechazan otras bandejas, mensajes de acción y textos de terceros. No se abren los menús de aplicaciones en segundo plano desde ese receptor.
+
+La prueba nativa de desarrollo añade dos ventanas ocultas, identificadores coincidentes, negociación de versiones 3 y 4 y una segunda bandeja temporal. Las catorce operaciones de ese caso se ejecutan en un escritorio no interactivo. El visor descrito a continuación mantiene su secuencia independiente de siete operaciones.
 
 ![Dos iconos recibidos por la bandeja de prueba en Windows 11, tras actualizar el primero y mostrar el segundo](https://raw.githubusercontent.com/josete734/legion-panel/v0.13.1/assets/tray-windows.png)
 

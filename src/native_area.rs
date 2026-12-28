@@ -211,6 +211,7 @@ impl Reader {
             && valid(source)
             && desktop::session_executable(source.pid).is_some_and(|exe| icon.from_executable(&exe))
             && self.book.try_lock().is_ok_and(|b| b.contains(icon))
+            && exclusive(self.handle as HWND)
     }
 }
 

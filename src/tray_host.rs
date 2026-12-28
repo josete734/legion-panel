@@ -161,15 +161,25 @@ impl Book {
                 None => return false,
             },
         };
+        // A tooltip-only refresh need not disrupt a press. A different
+        // picture or a hide/reveal cycle is a new visual target, even if
+        // the program recycles the same HWND, numeric ID and final art.
+        let changed = at.is_none_or(|i| {
+            let previous = &self.items[i];
+            p.hidden.is_some_and(|hidden| hidden != previous.hidden)
+                || (p.icon.is_some() && replacement != previous.art)
+        });
+        if changed {
+            let Some(next) = self.generation.checked_add(1) else {
+                return false;
+            };
+            self.generation = next;
+        }
         let item = match at {
             Some(i) => &mut self.items[i],
             None => {
-                let Some(next) = self.generation.checked_add(1) else {
-                    return false;
-                };
-                self.generation = next;
                 self.items.push(Slot {
-                    generation: next,
+                    generation: self.generation,
                     owner,
                     key,
                     id: p.id,
@@ -182,6 +192,9 @@ impl Book {
                 self.items.last_mut().unwrap()
             }
         };
+        if changed {
+            item.generation = self.generation;
+        }
         if let Some(hidden) = p.hidden {
             item.hidden = hidden;
         }
@@ -462,6 +475,7 @@ mod tests {
         assert!(book.contains(icon));
         assert!(book.receive(APP, 1, &data[4], artwork));
         assert_eq!(book.notifications(name)[0].art, artwork(3).unwrap());
+        assert!(!book.contains(icon));
         let mut window = crate::desktop::Window {
             hwnd: 15,
             pid: APP.pid,
@@ -484,6 +498,69 @@ mod tests {
         ] {
             assert!(book.notifications(|_| Some(bad.into())).is_empty());
         }
+    }
+
+    #[test]
+    fn a_hidden_and_restored_image_rejects_the_original_press_but_an_identical_update_does_not() {
+        let mut book = Book::default();
+        let icons = |book: &Book| book.notifications(|_| Some("Tool.exe".into()));
+        assert!(book.apply(APP, packet(0), false, artwork));
+        let initial = icons(&book).remove(0);
+        let mut change = packet(4);
+        change.icon = Some(1);
+        assert!(book.apply(APP, change.clone(), false, artwork));
+        assert!(book.contains(&initial));
+        for hidden in [true, false] {
+            change.hidden = Some(hidden);
+            assert!(book.apply(APP, change.clone(), false, artwork));
+            assert!(!book.contains(&initial));
+        }
+        let current = icons(&book).remove(0);
+        assert!(book.contains(&current));
+        assert_eq!(initial.art, current.art);
+        assert_ne!(initial, current);
+        book.generation = u64::MAX;
+        assert!(!book.apply(APP, packet(4), false, artwork));
+        assert!(book.contains(&current));
+    }
+
+    #[test]
+    fn independent_windows_ids_and_versions_survive_a_client_re_registration() {
+        let mut book = Book::default();
+        let second = Owner {
+            hwnd: APP.hwnd + 1,
+            ..APP
+        };
+        for (window, id, version) in [(APP, 7, 3), (second, 7, 4), (APP, 11, 4)] {
+            let mut add = packet(0);
+            add.id = id;
+            add.hwnd = window.hwnd;
+            assert!(book.apply(window, add, false, artwork));
+            let mut negotiate = packet(1);
+            negotiate.id = id;
+            negotiate.hwnd = window.hwnd;
+            negotiate.version = Some(version);
+            assert!(book.apply(window, negotiate, false, artwork));
+        }
+        let before = book.notifications(|_| Some("Tray.exe".into()));
+        assert_eq!(before.len(), 3);
+        assert_eq!(book.items[0].version, 3);
+        assert_eq!(book.items[1].version, 4);
+        assert!(book.apply(APP, packet(6), false, artwork));
+        assert!(book.apply(APP, packet(0), false, artwork));
+        assert_eq!(book.items[2].version, 0);
+        assert!(!book.contains(&before[0]));
+        assert!(book.contains(&before[1]));
+        assert!(book.contains(&before[2]));
+        assert!(book.items.iter().all(|i| i.callback.is_none()));
+        let mut version = packet(1);
+        let mut wide = packet(0);
+        version.id = 65536;
+        wide.id = version.id;
+        assert!(book.apply(APP, wide, false, artwork));
+        assert!(!book.apply(APP, version.clone(), false, artwork));
+        version.version = Some(3);
+        assert!(book.apply(APP, version, false, artwork));
     }
 
     #[test]
