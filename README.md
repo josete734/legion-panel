@@ -19,7 +19,7 @@
 
 [![Inicio con el tema Cobalto, cuatro favoritos y barra plegable](assets/desktop.webp)](https://github.com/josete734/legion-panel/releases/tag/v0.14.1)
 
-**Versión de prueba portátil** para la Legion Go 8APU1 con Windows 11 y procesador x86-64-v3. Conserva Explorer y la configuración de inicio de sesión. Los ejecutables carecen de firma. Consulta las [pruebas en una Legion Go real](DESARROLLO.md#pruebas-en-la-legion-go) y los límites del ensayo.
+**Versión de prueba portátil** para la Legion Go 8APU1 con Windows 11 y procesador x86-64-v3. Conserva Explorer y no cambia el escritorio de tu cuenta. Los ejecutables carecen de firma. Consulta las [pruebas en una Legion Go real](DESARROLLO.md#pruebas-en-la-legion-go) y los límites del ensayo.
 
 ## En dos minutos
 
@@ -39,7 +39,7 @@ Get-FileHash .\Legion-Panel-0.14.1-win-x64.zip -Algorithm SHA256
 
 Una suma correcta confirma la integridad del archivo. Si no coincide, descártalo. Si Windows bloquea la ejecución, revisa la procedencia antes de continuar. Una vez extraído el paquete, `.\Laboratorio.exe verificar` comprueba sus once archivos desde la carpeta nueva. La [comprobación](LABORATORIO.md) funciona incluso si Windows bloquea los scripts.
 
-El panel funciona sin instalador, servicio ni inicio automático. Para retirarlo, elige **Ajustes → Salir del panel** y retira la carpeta extraída. Si creaste un acceso directo, sigue la [guía de retirada](LEEME.txt). Las preferencias y los favoritos se conservan en `%LOCALAPPDATA%\LegionPanel`.
+El panel funciona sin instalador ni servicio, y solo se abre al iniciar sesión si lo activas. Para retirarlo, desactiva **Abrir al iniciar sesión** si lo usas, elige **Ajustes → Salir del panel** y retira la carpeta extraída. Si creaste un acceso directo, sigue la [guía de retirada](LEEME.txt). Las preferencias y los favoritos se conservan en `%LOCALAPPDATA%\LegionPanel`.
 </details>
 
 ## Dos carpetas a la vez

@@ -5887,9 +5887,8 @@ pub(crate) mod tests {
                 );
                 // Nothing of what goes under it is cut.
                 let (u, room) = (f.unit as f32, row.area.w as f32 - 0.6 * f.unit as f32);
-                for line in wrap(Medium, u * 0.24, startup.note(), room, 2) {
-                    assert!(measure(Medium, u * 0.24, &line) <= room, "{w}x{h}: {line}");
-                }
+                let lines = wrap(Medium, u * 0.24, startup.note(), room, 2);
+                assert_eq!(lines.join(" "), startup.note(), "{w}x{h}");
             }
         }
     }

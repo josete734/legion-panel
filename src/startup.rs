@@ -30,7 +30,7 @@ impl Startup {
                 "Está desactivado en las aplicaciones de inicio de Windows. Púlsalo para abrir ese ajuste."
             }
             Self::Elsewhere => {
-                "Al iniciar sesión se abre otra copia del panel. Púlsalo para que se abra esta."
+                "El acceso de inicio lleva a otra copia del panel. Púlsalo para que lleve a esta."
             }
             Self::Taken => {
                 "La carpeta Inicio de Windows ya tiene otro elemento con ese nombre. El panel no lo toca."
@@ -67,6 +67,9 @@ fn only_a_shortcut_to_this_copy_counts_and_any_other_is_told_apart() {
     assert_eq!(judge(None, HERE, true), Startup::Off);
     assert_eq!(judge(Some(&link(HERE, "")), HERE, false), Startup::On);
     assert_eq!(judge(Some(&link(HERE, "")), HERE, true), Startup::Stopped);
+    // It has to lead here before being switched on is of any use.
+    let other = link(r"D:\Otra\Escritorio.exe", "");
+    assert_eq!(judge(Some(&other), HERE, true), Startup::Elsewhere);
     for (target, options, expected) in [
         (
             r"c:\users\josÉ\legion panel\0.15.0\escritorio.EXE",

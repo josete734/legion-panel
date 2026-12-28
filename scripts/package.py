@@ -80,7 +80,9 @@ def executable(exe: Path, version: str) -> bytes:
     # change the logon policy. Fail packaging on accidental capability creep.
     system_writes = {"RegCreateKeyExW", "RegCreateKeyExA", "RegSetValueExW", "RegSetValueExA",
                      "RegSetKeyValueW", "RegDeleteValueW", "RegDeleteKeyW", "ExitWindowsEx",
-                     "InitiateSystemShutdownExW", "SetWindowsHookExW", "SetWindowsHookExA",
+                     "InitiateShutdownW", "InitiateShutdownA", "InitiateSystemShutdownW",
+                     "InitiateSystemShutdownA", "InitiateSystemShutdownExW", "InitiateSystemShutdownExA",
+                     "SetSuspendState", "SetWindowsHookExW", "SetWindowsHookExA",
                      "WriteProcessMemory", "ReadProcessMemory", "SwitchDesktop"}
     if system_writes & imports:
         raise SystemExit(f"Unexpected system APIs in {exe.name}: {sorted(system_writes & imports)}")

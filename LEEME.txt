@@ -578,7 +578,7 @@ y solo se usan si la política de ejecución ya lo permite.
 
 El primero exige las once entradas en SHA256SUMS.txt y comprueba los
 archivos. También muestra datos locales del equipo.
-El acceso directo del panel es manual, sin inicio automático. Para retirar
+El acceso directo de ese script no abre nada por su cuenta. Para retirar
 el panel, desactiva «Abrir al iniciar sesión» si lo usas, sal, vuelve al
 perfil original, quita el acceso si lo creaste y retira la carpeta
 extraída. Los favoritos y las preferencias están en
