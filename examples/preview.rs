@@ -719,6 +719,36 @@ mod mac {
             save("trash-portrait", &panel_still(&s, (800, 1280)));
             s.nav.back();
             s.work = Default::default();
+            let mut listing = Listing::sample_documents_with_photo("Viaje a la costa.zip");
+            listing.entries[2].glyph = listing.entries[3].glyph;
+            s.files.finish(Some(listing), None);
+            s.work.menu = s.file_actions(Some(2));
+            s.nav.push(Page::Actions);
+            show("zip-actions", &s);
+            s.nav.back();
+            let zip = s.files.item(2).unwrap();
+            let extract = s.files.extract(zip.clone()).unwrap();
+            s.work = Default::default();
+            s.work.request = Some(Request::Change(extract));
+            s.nav.push(Page::Confirm);
+            show("extract", &s);
+            save("extract-portrait", &panel_still(&s, (800, 1280)));
+            s.work.request = None;
+            s.copy = Some(legion_panel::tasks::Copying {
+                extracting: true,
+                item: zip,
+                destination: s.files.location.clone(),
+                stage: legion_panel::files::CopyStage::Copying(41),
+                at: 0,
+                of: 1,
+            });
+            show("extracting", &s);
+            save("extracting-portrait", &panel_still(&s, (800, 1280)));
+            s.nav.back();
+            show("files-extracting", &s);
+            s.copy.as_mut().unwrap().stage = legion_panel::files::CopyStage::Checking;
+            save("files-extracting-portrait", &panel_still(&s, (800, 1280)));
+            s.copy = None;
             let mut photos = Listing::sample_photos();
             photos
                 .entries
@@ -778,6 +808,7 @@ mod mac {
             show("batch-confirm", &s);
             s.work.request = None;
             s.copy = Some(legion_panel::tasks::Copying {
+                extracting: false,
                 item: items[0].clone(),
                 destination: s.files.location.clone(),
                 stage: legion_panel::files::CopyStage::Copying(41),
@@ -810,6 +841,7 @@ mod mac {
             s.work.busy = true;
             let request = s.work.request.take().unwrap();
             s.copy = Some(legion_panel::tasks::Copying {
+                extracting: false,
                 item: request.copy_source().unwrap().clone(),
                 destination: s.files.location.clone(),
                 stage: legion_panel::files::CopyStage::Copying(64),

@@ -31,6 +31,7 @@ pub enum Command {
     Undo,
     Copy,
     Duplicate,
+    Extract,
     Move,
     Trash,
     Select,
@@ -72,6 +73,7 @@ impl Command {
             Undo => ("Deshacer último cambio", icons::ROTATE_CCW),
             Copy => ("Copiar a…", icons::COPY),
             Duplicate => ("Duplicar", icons::COPY_PLUS),
+            Extract => ("Extraer todo", icons::ARCHIVE_RESTORE),
             Move => ("Mover a…", icons::ARROW_RIGHT),
             Trash => ("Enviar a la Papelera", icons::TRASH_2),
             Select => ("Seleccionar varios", icons::CHECK),
@@ -79,7 +81,7 @@ impl Command {
             EndSelection => ("Terminar selección", icons::X),
             Paste => ("Pegar aquí", icons::DOWNLOAD),
             CancelTransfer => ("Cancelar transferencia", icons::X),
-            CopyStatus => ("Copia en curso", icons::LAYERS),
+            CopyStatus => ("Ver progreso", icons::LAYERS),
             CloseTab => ("Cerrar pestaña", icons::X),
         }
     }
@@ -182,6 +184,9 @@ impl Menu {
             let note = if item.is_dir() {
                 "Carpeta".to_owned()
             } else {
+                if !b.read_only() && item.folder_name(1).is_some() {
+                    entries.push(Extract);
+                }
                 if item.can_open() {
                     entries.push(Open);
                 }
@@ -355,6 +360,15 @@ impl Request {
                 ),
                 "Duplicar",
             ),
+            Self::Change(Operation::Extract(item, n)) => (
+                "Extraer todo",
+                item.label(),
+                format!(
+                    "En una carpeta nueva · {}",
+                    item.folder_name(*n).unwrap_or_default()
+                ),
+                "Extraer",
+            ),
             Self::Change(Operation::Move(item)) => (
                 "Mover elemento",
                 item.label(),
@@ -413,15 +427,43 @@ pub(crate) fn selection_title(n: usize) -> String {
     }
 }
 
-/// A copy that goes on by itself, whatever the panel is showing.
+/// A copy, or what comes out of a ZIP, that goes on by itself whatever the
+/// panel is showing.
 #[derive(Clone, Debug)]
 pub struct Copying {
+    pub extracting: bool,
     pub item: Item,
     pub destination: Location,
     pub stage: CopyStage,
     /// From zero, the item at work and how many were asked for.
     pub at: usize,
     pub of: usize,
+}
+impl Copying {
+    pub fn what(&self) -> &'static str {
+        if self.extracting {
+            "extracción"
+        } else {
+            "copia"
+        }
+    }
+    /// How it goes, and how much of it is done when that is known.
+    pub(crate) fn status(&self) -> (String, Option<u8>) {
+        let what = self.what();
+        match self.stage {
+            CopyStage::Preparing => (format!("Preparando {what}…"), None),
+            CopyStage::Copying(n) => {
+                let doing = if self.extracting {
+                    "Extrayendo"
+                } else {
+                    "Copiando"
+                };
+                (doing.into(), Some(n.min(99)))
+            }
+            CopyStage::Checking => (format!("Verificando {what}…"), None),
+            CopyStage::Cancelling => ("Cancelando…".into(), None),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -653,6 +695,40 @@ mod tests {
             assert_eq!(detail.contains("todo su contenido"), folder);
             assert!(detail.ends_with("Puedes deshacerlo desde Acciones."));
         }
+    }
+    #[test]
+    fn a_zip_offers_what_it_has_first_where_it_can_be_written() {
+        use crate::files::Listing;
+        use Command::*;
+        let listing = || Some(Listing::sample_documents_with_photo("Viaje.zip"));
+        let mut b = Browser::default();
+        b.enter(1);
+        b.finish(listing(), None);
+        for (pending, before) in [(false, 0), (true, 2)] {
+            let menu = Menu::files(&b, Some(2), pending).unwrap();
+            assert_eq!(menu.entries[before], Extract);
+            let other = Menu::files(&b, Some(3), pending).unwrap();
+            assert!(!other.entries.contains(&Extract));
+        }
+        let extract = b.extract(b.item(2).unwrap()).unwrap();
+        assert_eq!(
+            Request::Change(extract).detail("Documentos"),
+            (
+                "Extraer todo".into(),
+                "Viaje.zip".into(),
+                "En una carpeta nueva · Viaje".into(),
+                "Extraer"
+            )
+        );
+        // There is nowhere to put it on a drive that is only read.
+        b = Browser::default();
+        assert!(b.drives());
+        b.finish(Some(Listing::sample_drives()), None);
+        assert!(b.enter(0));
+        b.finish(listing(), None);
+        let menu = Menu::files(&b, Some(2), false).unwrap();
+        assert!(!menu.entries.contains(&Extract));
+        assert!(b.extract(b.item(2).unwrap()).is_none());
     }
     #[test]
     fn a_selection_is_copied_moved_or_binned_and_nothing_else() {

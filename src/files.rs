@@ -215,6 +215,48 @@ fn local(time: SystemTime) -> Option<[String; 2]> {
     ])
 }
 
+/// The moment when the clock on the wall had this: year, month, day, hour,
+/// minute and second.
+#[cfg(windows)]
+fn moment([year, month, day, hour, minute, second]: [u16; 6]) -> Option<SystemTime> {
+    use windows_sys::Win32::{
+        Foundation::{FILETIME, SYSTEMTIME},
+        System::Time::{SystemTimeToFileTime, TzSpecificLocalTimeToSystemTime},
+    };
+    let here = SYSTEMTIME {
+        wYear: year,
+        wMonth: month,
+        wDay: day,
+        wHour: hour,
+        wMinute: minute,
+        wSecond: second,
+        ..Default::default()
+    };
+    let (mut utc, mut file) = (SYSTEMTIME::default(), FILETIME::default());
+    // SAFETY: every structure is ours, and no time zone means the current one.
+    let known = unsafe {
+        TzSpecificLocalTimeToSystemTime(std::ptr::null(), &here, &mut utc) != 0
+            && SystemTimeToFileTime(&utc, &mut file) != 0
+    };
+    let ticks = u64::from(file.dwHighDateTime) << 32 | u64::from(file.dwLowDateTime);
+    let start = SystemTime::UNIX_EPOCH - Duration::from_secs(11_644_473_600);
+    known.then(|| start.checked_add(Duration::from_secs(ticks / 10_000_000)))?
+}
+
+#[cfg(not(windows))]
+fn moment(here: [u16; 6]) -> Option<SystemTime> {
+    let [year, month, day, hour, minute, second] = here.map(u64::from);
+    let valid = (1..=12).contains(&month) && (1..=31).contains(&day);
+    if year < 1970 || !valid || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    // The other way round than above.
+    let (year, month) = (year - u64::from(month < 3), (month + 9) % 12);
+    let days = 365 * year + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day - 1;
+    let secs = (days - 719_468) * 86_400 + hour * 3600 + minute * 60 + second;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs))
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Location {
     // Each level remembers the cursor in its parent, including the root card.
@@ -1462,6 +1504,20 @@ fn scan(path: &Path, permitted: &dyn Fn() -> bool) -> Option<Listing> {
     Some(list)
 }
 
+/// Permission includes a process scan. For what asks for it all the time.
+fn seldom(permitted: &dyn Fn() -> bool) -> impl Fn() -> bool {
+    let asked = Cell::new(None::<Instant>);
+    move || {
+        let recent = |t: Instant| t.elapsed() < Duration::from_millis(20);
+        if asked.get().is_some_and(recent) {
+            return true;
+        }
+        let allowed = permitted();
+        asked.set(allowed.then(Instant::now));
+        allowed
+    }
+}
+
 /// What has the text in a folder and in those below, down to `room` levels. The
 /// nearest go first, so that a search cut short only misses the farthest.
 fn search(
@@ -1472,21 +1528,8 @@ fn search(
     permitted: &dyn Fn() -> bool,
 ) -> Option<Listing> {
     let start = Instant::now();
-    // Permission includes a process scan, so it is not asked for every folder.
-    let asked = Cell::new(None::<Instant>);
-    let go_on = || {
-        let now = Instant::now();
-        if asked
-            .get()
-            .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(20))
-        {
-            if !permitted() {
-                return false;
-            }
-            asked.set(Some(now));
-        }
-        now.duration_since(start) < budget
-    };
+    let allowed = seldom(permitted);
+    let go_on = || allowed() && start.elapsed() < budget;
     let text = crate::launch::normalize(text);
     let mut list = Listing::default();
     let mut pending = VecDeque::from([(root.to_path_buf(), None::<Arc<Entry>>, 0)]);
@@ -2370,6 +2413,42 @@ mod tests {
             );
         }
         assert_eq!(local(SystemTime::now()).unwrap()[0].len(), 10);
+        // And the other way round.
+        for (here, expected) in [
+            ([1980, 1, 1, 0, 0, 0], ["01/01/1980", "0:00"]),
+            ([2000, 2, 29, 9, 45, 59], ["29/02/2000", "9:45"]),
+            ([2026, 7, 1, 23, 59, 58], ["01/07/2026", "23:59"]),
+            ([2100, 3, 1, 12, 0, 0], ["01/03/2100", "12:00"]),
+        ] {
+            assert_eq!(moment(here).and_then(local).unwrap(), expected);
+        }
+        for wrong in [
+            [2026, 0, 1, 0, 0, 0],
+            [2026, 13, 1, 0, 0, 0],
+            [2026, 1, 0, 0, 0, 0],
+            [2026, 1, 1, 24, 0, 0],
+            [2026, 1, 1, 0, 60, 0],
+            [2026, 1, 1, 0, 0, 60],
+        ] {
+            assert_eq!(moment(wrong), None);
+        }
+    }
+
+    #[test]
+    fn a_no_is_never_remembered_as_a_yes() {
+        let (asked, answer) = (Cell::new(0), Cell::new(true));
+        let permitted = || {
+            asked.set(asked.get() + 1);
+            answer.get()
+        };
+        let allowed = seldom(&permitted);
+        assert!((0..1000).all(|_| allowed()));
+        assert!(asked.get() < 100);
+        answer.set(false);
+        std::thread::sleep(Duration::from_millis(30));
+        asked.set(0);
+        assert!(!allowed() && !allowed());
+        assert_eq!(asked.get(), 2);
     }
 
     #[test]

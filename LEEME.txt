@@ -144,7 +144,7 @@ ocupa el sitio de la barra de Windows.
   El espacio se libera al desactivar la barra o salir. La preferencia
   flotante de la 0.4.0 se conserva.
 
-• Mientras hay una copia, el acceso de Archivos muestra su avance
+• Mientras copia o extrae, el acceso de Archivos muestra el avance
   con un arco, en la barra y en Inicio.
 • La lupa abre la búsqueda de aplicaciones. El teclado permite escribir
   en otra aplicación sin cambiar de ventana.
@@ -254,6 +254,7 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
 • Las acciones de un archivo empiezan por «Abrir» y «Abrir con…». Las dos
   piden confirmación, con Cancelar seleccionado. «Abrir» usa la aplicación
   predeterminada. «Abrir con…» deja que Windows pregunte cuál.
+  En un zip, antes va «Extraer todo».
   «Localizar en el Explorador» solo aparece en el panel normal.
 • «Abrir» admite:
   - Documentos: txt, md, csv, log, json, xml, ini, rtf, pdf, doc, docx,
@@ -292,6 +293,18 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   Se mantiene la extensión y se propone un nombre libre. Si alguien lo
   usa después, la operación se detiene. La opción requiere una lista
   completa y sin transferencias pendientes. También sirve con carpetas.
+• «Extraer todo» saca lo que hay en un zip a una carpeta nueva, junto a
+  él y con su nombre. El zip no cambia. Si dentro ya viene todo en una
+  carpeta que se llama igual, no la mete en otra.
+  Mientras tanto verás «Extracción incompleta - …». La carpeta solo
+  recibe su nombre cuando no falta nada. Si la cancelas o el zip está
+  dañado, lo que había salido va a la Papelera.
+  Los zip con contraseña, los 7z, los rar y los tar no se extraen desde
+  el panel. Usa «Abrir con…».
+  Lo que viene en un zip descargado de Internet queda marcado también
+  como descargado, y Windows avisa antes de ejecutarlo.
+  Los nombres que Windows no admite cambian lo justo: «a:b» pasa a ser
+  «a_b». Los enlaces salen como un texto que dice a dónde llevaban.
 • Para copiar o mover un archivo o carpeta, elige la acción o pulsa
   Ctrl + C o Ctrl + X. Cambia a la otra pestaña o navega al destino.
   Pulsa «Pegar aquí» o Ctrl + V en una carpeta completa y sin filtro. Si está vacía,
@@ -306,29 +319,32 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   pestaña conserva lo que hayas marcado en ella.
   Se comprueba todo antes de empezar y se hace por orden. Si uno falla,
   el panel se detiene ahí y dice cuántos llevaba.
-• Copiar y Duplicar siguen en segundo plano y no tienen límite de tiempo.
-  Puedes cambiar de aplicación, ocultar el panel, bloquear la consola o
-  apagar la pantalla. Mientras copia, el panel pide a Windows que no se
-  suspenda. La pantalla sí puede apagarse.
+• Copiar, Duplicar y Extraer todo siguen en segundo plano y no tienen
+  límite de tiempo. Puedes cambiar de aplicación, ocultar el panel,
+  bloquear la consola o apagar la pantalla. Mientras tanto, el panel pide
+  a Windows que no se suspenda. La pantalla sí puede apagarse.
 • En la pantalla de progreso está seleccionado «Volver», que no cancela.
-  Para interrumpir la copia elige «Cancelar copia». El porcentaje indica
-  bytes copiados. Con varios elegidos, cada uno cuenta por igual y avanza
-  según sus bytes. La cabecera de Archivos dice, por ejemplo, «Copiando ·
-  64 %». Para volver al progreso elige Acciones → «Copia en curso». Si
-  termina con el panel oculto, verás el aviso al abrirlo.
+  Para interrumpirla elige «Cancelar copia» o «Cancelar extracción». El
+  porcentaje indica bytes escritos. Con varios elegidos, cada uno cuenta
+  por igual y avanza según sus bytes. La cabecera de Archivos dice, por
+  ejemplo, «Copiando · 64 %». Para volver al progreso elige Acciones →
+  «Ver progreso». Si termina con el panel oculto, verás el aviso al
+  abrirlo.
 • Los demás cambios no siguen en segundo plano. Si ocultas el panel a
   mitad de un traslado o de un envío a la Papelera, se detiene. Al
   volver, el panel dice en qué quedó y deja deshacer lo ya hecho.
-• Con una copia en marcha puedes navegar, buscar y abrir archivos, pero
+• Mientras copia o extrae puedes navegar, buscar y abrir archivos, pero
   no confirmar otro cambio. «Salir del panel», «Salir del ensayo» y
   probar el escritorio avisan: «Hay una copia en curso. Espera o
   cancélala antes.» Fuera del ensayo pasa lo mismo al abrir un juego, o
   un acceso directo a un juego, porque para eso se cierra el panel.
-• La copia se corta si la cancelas, si abres Cometa o si el panel se
-  cierra. Alt + F4 y Ctrl + Mayús + F11 lo cierran sin preguntar.
+• La copia y la extracción se cortan si las cancelas, si abres Cometa o
+  si el panel se cierra. Alt + F4 y Ctrl + Mayús + F11 lo cierran sin
+  preguntar.
 • Mientras se copia, el destino muestra «Copia incompleta - …». El nombre
   definitivo solo aparece al acabar. Tras apagar la consola a medias puede
-  quedar esa «Copia incompleta». Puedes borrarla.
+  quedar esa «Copia incompleta» o «Extracción incompleta». Puedes
+  borrarla.
 • «Enviar a la Papelera», en Acciones o con la tecla Supr, pide
   confirmación. Una carpeta va con todo su contenido. Lo que no cabe en
   la Papelera no se borra: se queda donde está y el panel lo dice. El
@@ -338,7 +354,7 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   elemento borrado o renombrado, o el destino del traslado. Confirma.
   No se sustituye ningún archivo si el nombre original está ocupado.
   Si eran varios, vuelven todos, del último al primero. Se puede deshacer
-  hasta que hagas otro cambio o salgas del panel. Crear o copiar archivos
+  hasta que hagas otro cambio o salgas del panel. Crear, copiar o extraer
   no tiene deshacer. En el teclado de búsqueda, Ctrl + Z se refiere al
   texto que se acaba de borrar.
 • «Copiar a…» admite carpetas vacías y árboles de hasta 2.048 elementos
@@ -448,7 +464,7 @@ TRABAJO
   Re Pág y Av Pág para cambiar de sección, F1 para la ayuda y F2 para la
   acción X. F5 actualiza Ventanas o la carpeta abierta. Mayús + Re Pág
   o Av Pág cambia de página. Tab recorre los
-  botones. Alt + F4 cierra la aplicación y corta la copia en curso.
+  botones. Alt + F4 cierra la aplicación y corta lo que esté copiando.
 
 TECLADO Y DICTADO
 
@@ -508,7 +524,7 @@ fondo liso, desactiva «Ver el escritorio detrás» en Preferencias.
 
 ANTES DE ABRIR COMETA
 
-Abrir Cometa corta cualquier copia en curso: espera a que termine.
+Abrir Cometa corta cualquier copia o extracción: espera a que termine.
 Comprueba que ni legion-panel.exe ni Practicar.exe siguen abiertos
 en el Administrador de tareas. Recupera el perfil original de Legion Space
 y comprueba que Steam Input y el cursor de Game Bar no intervienen.

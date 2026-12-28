@@ -87,3 +87,4 @@ pub const SPEAKER_HIGH: char = '\u{E053}';
 pub const TRASH_2: char = '\u{E054}';
 pub const COPY: char = '\u{E055}';
 pub const COPY_PLUS: char = '\u{E056}';
+pub const ARCHIVE_RESTORE: char = '\u{E057}';

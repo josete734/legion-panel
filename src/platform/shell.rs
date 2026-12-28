@@ -1605,6 +1605,7 @@ impl Shell {
             self.leave_actions();
         }
         let copied = matches!(done.operation.kind(), Operation::Copy(_));
+        let extracted = matches!(done.operation, Operation::Extract(..));
         let n = done.operation.steps().len();
         let name = match done.result {
             Ok(Change {
@@ -1615,6 +1616,8 @@ impl Shell {
                 } else {
                     self.tell(if copied {
                         "Copia completada."
+                    } else if extracted {
+                        "Extracción completada."
                     } else {
                         "Duplicado creado."
                     });
@@ -1683,11 +1686,12 @@ impl Shell {
         else {
             return self.tell("No se pudo iniciar la operación.");
         };
-        // The pending paste is under way. A duplicate leaves it alone.
+        // The pending paste is under way. The others leave it alone.
         if matches!(operation.kind(), Operation::Copy(_)) {
             self.s.work.transfer = None;
         }
         self.s.copy = Some(Copying {
+            extracting: matches!(operation, Operation::Extract(..)),
             item,
             destination,
             stage: CopyStage::Preparing,
@@ -1714,11 +1718,13 @@ impl Shell {
     /// True, and said, while leaving would cut a copy short.
     fn copy_holds_exit(&mut self) -> bool {
         self.poll_copy();
-        let held = self.copy.is_some();
-        if held {
-            self.tell("Hay una copia en curso. Espera o cancélala antes.");
+        let held = self.s.copy.as_ref().map(Copying::what);
+        if let Some(what) = held {
+            self.tell(&format!(
+                "Hay una {what} en curso. Espera o cancélala antes."
+            ));
         }
-        held
+        held.is_some()
     }
 
     /// Leaving by choice. Closing from outside does not come through here.
@@ -2067,6 +2073,13 @@ impl Shell {
                     self.tell("No hay un nombre libre para la copia. Revisa la carpeta.");
                 }
             }
+            (Task::Extract, Subject::Entry(item, _)) => {
+                if let Some(op) = self.s.files.extract(item) {
+                    self.prepare(Request::Change(op));
+                } else {
+                    self.tell("No hay un nombre libre para la carpeta nueva.");
+                }
+            }
             (Task::Trash, Subject::Entry(item, _)) => {
                 self.prepare(Request::Change(Operation::Trash(item)))
             }
@@ -2170,8 +2183,8 @@ impl Shell {
             Request::Close(w) => self.manage_window(Task::Close, &w),
             Request::Change(operation) => {
                 // One change of files at a time. What was prepared stays.
-                if self.copy.is_some() {
-                    return self.tell("Espera a que termine la copia en curso.");
+                if let Some(what) = self.s.copy.as_ref().map(Copying::what) {
+                    return self.tell(&format!("Espera a que termine la {what} en curso."));
                 }
                 // Cut by hiding the panel, but still busy with one item.
                 if self.stopped.is_some() {
@@ -3924,6 +3937,7 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         shell.s.copy = Some(Copying {
+            extracting: false,
             item: item.clone(),
             destination: files.location.clone(),
             stage: CopyStage::Preparing,

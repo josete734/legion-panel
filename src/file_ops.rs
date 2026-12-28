@@ -1,6 +1,8 @@
 //! Operations on a selected item or the folder shown in the panel. None of the
 //! public entry points accept a path or a command to execute.
 use super::{Browser, Entry, Location};
+#[path = "zip.rs"]
+mod zip;
 use std::{
     collections::BTreeMap,
     fs, io,
@@ -366,6 +368,8 @@ pub enum Operation {
     Rename(Item, String),
     Copy(Item),
     Duplicate(Item, u16),
+    /// To a new folder beside it.
+    Extract(Item, u16),
     Move(Item),
     Trash(Item),
     /// Single copies, moves or deletions of one folder's items, run in order.
@@ -411,9 +415,10 @@ impl Operation {
         }
     }
 
+    /// Of what goes on by itself, because it may take long.
     pub fn copy_source(&self) -> Option<&Item> {
         match self.kind() {
-            Self::Copy(item) | Self::Duplicate(item, _) => Some(item),
+            Self::Copy(item) | Self::Duplicate(item, _) | Self::Extract(item, _) => Some(item),
             _ => None,
         }
     }
@@ -764,15 +769,23 @@ impl Undo {
 }
 
 impl Browser {
-    /// Suggest a sibling name from the full snapshot, never just the search
-    /// results. The actual copy still requires an exclusive destination.
     pub fn duplicate(&self, item: Item) -> Option<Operation> {
-        if self.read_only()
-            || self.list.partial
-            || self.loading
-            || self.failed
-            || self.home()
-            || item.parent.read_only()
+        if self.list.partial {
+            return None;
+        }
+        let n = self.free(&item, Item::duplicate_name)?;
+        Some(Operation::Duplicate(item, n))
+    }
+
+    pub fn extract(&self, item: Item) -> Option<Operation> {
+        let n = self.free(&item, Item::folder_name)?;
+        Some(Operation::Extract(item, n))
+    }
+
+    /// Suggest a sibling name from the full snapshot, never just the search
+    /// results. The actual change still requires an exclusive destination.
+    fn free(&self, item: &Item, name: fn(&Item, u16) -> Option<String>) -> Option<u16> {
+        if self.read_only() || self.loading || self.failed || self.home() || item.parent.read_only()
         {
             return None;
         }
@@ -783,8 +796,8 @@ impl Browser {
             .filter_map(|entry| entry.name.to_str().map(str::to_lowercase))
             .collect();
         for n in 1..=u16::try_from(names.len() + 1).ok()? {
-            if !names.contains(&item.duplicate_name(n)?.to_lowercase()) {
-                return Some(Operation::Duplicate(item, n));
+            if !names.contains(&name(item, n)?.to_lowercase()) {
+                return Some(n);
             }
         }
         None
@@ -831,6 +844,13 @@ impl Browser {
     }
 }
 
+/// Not allowed in a name by Windows, or invisible in it.
+fn reserved(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'
+            | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200b}'..='\u{200f}' | '\u{feff}')
+}
+
 /// A single ordinary Win32 path component. Reject ambiguous device names even
 /// before an extension, trailing whitespace, alternate streams and bidi tricks.
 pub fn valid_name(name: &str) -> bool {
@@ -840,11 +860,7 @@ pub fn valid_name(name: &str) -> bool {
         || name.ends_with('.')
         || name.contains(".{")
         || name.encode_utf16().count() > 255
-        || name.chars().any(|c| {
-            c.is_control()
-                || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'
-                    | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200b}'..='\u{200f}' | '\u{feff}')
-        })
+        || name.chars().any(reserved)
     {
         return false;
     }
@@ -905,6 +921,21 @@ impl Item {
             format!(" ({number})")
         };
         let proposed = format!("{stem} - copia{suffix}{extension}");
+        valid_name(&proposed).then_some(proposed)
+    }
+    /// Of the new folder for what it has inside. None unless it is a ZIP.
+    pub(crate) fn folder_name(&self, number: u16) -> Option<String> {
+        let name = self.entry.name.to_str().filter(|name| valid_name(name))?;
+        let (stem, extension) = name.rsplit_once('.')?;
+        if self.is_dir() || !extension.eq_ignore_ascii_case("zip") {
+            return None;
+        }
+        let stem = stem.trim_end_matches([' ', '.']);
+        let proposed = if number > 1 {
+            format!("{stem} ({number})")
+        } else {
+            stem.into()
+        };
         valid_name(&proposed).then_some(proposed)
     }
     pub fn is_dir(&self) -> bool {
@@ -1097,6 +1128,13 @@ const OMITTED: &str = "Hay elementos ocultos, enlaces o nombres no admitidos.";
 const NESTED: &str = "No puedes copiar una carpeta dentro de sí misma.";
 const NESTED_MOVE: &str = "No puedes mover una carpeta dentro de sí misma.";
 const INCOMPLETE: &str = "Copia sin terminar. Revisa «Copia incompleta» en el destino.";
+const UNFINISHED: &str = "Sin terminar. Revisa «Extracción incompleta» en la carpeta.";
+const PROTECTED: &str = "Tiene contraseña. Ábrelo con la aplicación que lo creó.";
+const FOREIGN: &str = "El panel no sabe extraer este ZIP. Ábrelo con otra aplicación.";
+const BROKEN: &str = "Está dañado o incompleto. No se ha extraído.";
+const BROKEN_OFF: &str = "Está dañado o incompleto. Lo que ha salido está en la Papelera.";
+const CANCELLED_OFF: &str = "Extracción cancelada. Lo que ha salido está en la Papelera.";
+const EMPTY: &str = "Este ZIP está vacío.";
 const UNFOLLOWED: &str = "No se puede enseñar entero a dónde lleva. No se abre desde aquí.";
 const EMPTIED: &str = "Ya no está en la Papelera.";
 const UNCONFIRMED: &str = "No se pudo confirmar. Comprueba la carpeta y la Papelera.";
@@ -1210,6 +1248,7 @@ impl Location {
             }
             Operation::Copy(item) | Operation::Move(item) => item.label(),
             Operation::Duplicate(item, n) => item.duplicate_name(*n).ok_or(INVALID)?,
+            Operation::Extract(item, n) => item.folder_name(*n).ok_or(INVALID)?,
         };
         if !valid_name(&name) {
             return Err(INVALID);
@@ -1241,10 +1280,12 @@ impl Location {
                 }
                 fs::create_dir(&target).map_err(error)?;
             }
-            Operation::Copy(ref item) | Operation::Duplicate(ref item, _) => {
+            Operation::Copy(ref item)
+            | Operation::Duplicate(ref item, _)
+            | Operation::Extract(ref item, _) => {
                 let _quiet = super::media::Quiet::begin().ok_or(STALE)?;
                 let (parent, source, file) = item.locked(false)?;
-                if matches!(op, Operation::Duplicate(..))
+                if !matches!(op, Operation::Copy(_))
                     && (item.parent.read_only() || parent.identity()? != dest.identity()?)
                 {
                     return Err(STALE);
@@ -1253,7 +1294,13 @@ impl Location {
                 if !still_here() {
                     return Err(CANCELLED);
                 }
-                if item.is_dir() {
+                if matches!(op, Operation::Extract(..)) {
+                    if depth_limit {
+                        return Err(TOO_DEEP);
+                    }
+                    let same = item.folder_name(1).ok_or(INVALID)?;
+                    extract(&file, &source, &target, &same, &still_here, progress)?;
+                } else if item.is_dir() {
                     copy_folder(&source, &file, &target, self.depth(), &still_here, progress)?;
                 } else {
                     copy_file(
@@ -1553,11 +1600,11 @@ impl Tree {
 }
 
 /// A name of its own for what is still being written.
-fn incomplete(dest: &Path) -> CopyResult<PathBuf> {
+fn incomplete(dest: &Path, what: &str) -> CopyResult<PathBuf> {
     let nonce = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_err(|_| STALE)?;
-    Ok(dest.join(format!("Copia incompleta - {:x}", nonce.as_nanos())))
+    Ok(dest.join(format!("{what} incompleta - {:x}", nonce.as_nanos())))
 }
 
 /// Shutting down or losing power kills the copier halfway, so the final name
@@ -1570,7 +1617,7 @@ fn copy_file(
     permitted: &dyn Fn() -> bool,
     progress: &CopyProgress,
 ) -> CopyResult<()> {
-    let stage = incomplete(target.parent().ok_or(INVALID)?)?;
+    let stage = incomplete(target.parent().ok_or(INVALID)?, "Copia")?;
     Counter::new(u128::from(bytes), progress).file(bytes, file, source, &stage, permitted)?;
     os::source(&stage, true)
         .and_then(|output| os::rename(&output, &stage, target))
@@ -1598,7 +1645,7 @@ fn copy_folder(
     }
     // Create exclusively beside the final name. Never merge with an old
     // attempt, never recursively delete a tree someone else could have edited.
-    let stage = incomplete(dest)?;
+    let stage = incomplete(dest, "Copia")?;
     #[cfg(not(windows))]
     os::verify(dest, &directory)?;
     fs::create_dir(&stage).map_err(error)?;
@@ -1617,10 +1664,156 @@ fn copy_folder(
         }
         #[cfg(not(windows))]
         os::verify(&stage, &output)?;
-        // The entire folder becomes visible under its final name at once.
-        os::rename(&output, &stage, target).map_err(error)
+        publish(&output, &stage, target, permitted).ok_or(STALE)
     };
     copy().map_err(|_| INCOMPLETE)
+}
+
+/// The entire folder becomes visible under its final name at once, and never
+/// in the place of another.
+fn publish(
+    output: &fs::File,
+    stage: &Path,
+    target: &Path,
+    permitted: &dyn Fn() -> bool,
+) -> Option<()> {
+    let free = || permitted() && available(target).is_ok();
+    insist(&free, &|| os::rename(output, stage, target).is_ok())
+}
+
+/// All that a ZIP has, into a new folder that only gets its name when nothing
+/// is missing. A folder in it with that `same` name would be one too many.
+fn extract(
+    file: &fs::File,
+    source: &Path,
+    target: &Path,
+    same: &str,
+    permitted: &dyn Fn() -> bool,
+    progress: &CopyProgress,
+) -> CopyResult<()> {
+    let zone = os::zone(source).map_err(error)?;
+    let archive = zip::Archive::open(file)?;
+    // Nothing is written before all of its index has been understood.
+    let (mut bytes, mut files, mut all_in) = (0_u128, 0, true);
+    for member in archive.members() {
+        let member = member?;
+        // As deep as anyone goes on purpose. More would not fit in a path.
+        if member.path.len() > 128 {
+            return Err(TOO_DEEP);
+        }
+        all_in &= (member.folder || member.path.len() > 1)
+            && member.path.first().map(|name| name.to_lowercase()) == Some(same.to_lowercase());
+        bytes += u128::from(member.size);
+        files += 1;
+    }
+    if files == 0 {
+        return Err(EMPTY);
+    }
+    let parent = target.parent().ok_or(INVALID)?;
+    // Each one takes up whole clusters, and Windows needs some for itself.
+    let needed = bytes + files * 4096 + (256 << 20);
+    if needed > u128::from(os::free(parent).map_err(error)?) {
+        return Err(error(io::ErrorKind::StorageFull.into()));
+    }
+    let stage = incomplete(parent, "Extracción")?;
+    fs::create_dir(&stage).map_err(error)?;
+    let output = os::source(&stage, true).map_err(|_| UNFINISHED)?;
+    let stamp = Stamp::read(&output).map_err(|_| UNFINISHED)?;
+    let mut count = Counter::new(bytes, progress);
+    let allowed = super::seldom(permitted);
+    let mut write = || {
+        let mut last = None;
+        for member in archive.members() {
+            let member = member?;
+            if !allowed() {
+                return Err(CANCELLED);
+            }
+            let mut down = member.path.get(usize::from(all_in)..).unwrap_or_default();
+            let name = if member.folder {
+                None
+            } else {
+                down.split_off_last()
+            };
+            let mut folder = stage.clone();
+            folder.extend(down);
+            if last.as_ref() != Some(&folder) {
+                fs::create_dir_all(&folder).map_err(error)?;
+            }
+            if let Some(name) = name {
+                let (path, mut file) = create(&folder, name).map_err(error)?;
+                archive.read(&member, &mut |piece| {
+                    if !allowed() {
+                        return Err(CANCELLED);
+                    }
+                    io::Write::write_all(&mut file, piece).map_err(error)?;
+                    count.finished += piece.len() as u128;
+                    count.update(0);
+                    Ok(())
+                })?;
+                if let Some(zone) = zone {
+                    os::mark(&path, zone).map_err(error)?;
+                }
+                if let Some(time) = member.modified {
+                    // The file is good without its date.
+                    let _ = file.set_modified(time);
+                }
+            }
+            last = Some(folder);
+        }
+        Ok(())
+    };
+    let Err(why) = write() else {
+        progress.publish(CopyStage::Checking);
+        return publish(&output, &stage, target, permitted).ok_or(UNFINISHED);
+    };
+    drop(output);
+    // The ZIP still has it all, so it is only in the way. Not even that is
+    // deleted for good.
+    if fs::remove_dir(&stage).is_ok() {
+        return Err(why);
+    }
+    // It may have been cancelled, but not because of a flight.
+    insist(&os::clear, &|| recycle(&stage, &stamp).is_ok()).ok_or(UNFINISHED)?;
+    Err(match why {
+        BROKEN => BROKEN_OFF,
+        CANCELLED => CANCELLED_OFF,
+        why => why,
+    })
+}
+
+/// Two names that only differ in capitals fit in a ZIP, but not in a folder.
+fn create(folder: &Path, name: &str) -> io::Result<(PathBuf, fs::File)> {
+    let (stem, extension) = match name.rfind('.') {
+        Some(at) if at > 0 => name.split_at(at),
+        _ => (name, ""),
+    };
+    let mut path = folder.join(name);
+    for n in 2..100 {
+        match fs::File::create_new(&path) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                path = folder.join(format!("{stem} ({n}){extension}"));
+            }
+            file => return Ok((path, file?)),
+        }
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
+/// An antivirus looks into what has just been written, and meanwhile its folder
+/// can neither change its name nor go.
+fn insist(allowed: &dyn Fn() -> bool, work: &dyn Fn() -> bool) -> Option<()> {
+    for turn in 0..20 {
+        if turn > 0 {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        if !allowed() {
+            return None;
+        }
+        if work() {
+            return Some(());
+        }
+    }
+    None
 }
 
 #[cfg(windows)]
@@ -1822,6 +2015,53 @@ mod os {
             return Err(io::ErrorKind::Interrupted.into());
         }
         Err(err)
+    }
+
+    /// Where Windows notes down that a file came from the Internet.
+    fn origin(path: &Path) -> PathBuf {
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        stream.into()
+    }
+
+    /// From how far it came, if it is far enough to be warned about.
+    pub fn zone(path: &Path) -> io::Result<Option<u8>> {
+        use {io::Read, windows_sys::Win32::Foundation::ERROR_INVALID_NAME};
+        let mut text = Vec::new();
+        match fs::File::open(origin(path)) {
+            Ok(file) => file.take(1 << 16).read_to_end(&mut text)?,
+            // The second is what a disk without room for these notes says.
+            Err(e)
+                if e.kind() == io::ErrorKind::NotFound
+                    || e.raw_os_error() == Some(ERROR_INVALID_NAME as i32) =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        let text = String::from_utf8_lossy(&text);
+        let zone = text.lines().find_map(|line| line.strip_prefix("ZoneId="));
+        Ok(zone.and_then(|n| n.trim().parse().ok()).filter(|n| *n > 2))
+    }
+
+    /// Or Windows would run without a warning a program that came in a ZIP.
+    pub fn mark(path: &Path, zone: u8) -> io::Result<()> {
+        fs::write(origin(path), format!("[ZoneTransfer]\r\nZoneId={zone}\r\n"))
+    }
+
+    pub fn clear() -> bool {
+        crate::desktop::allowed()
+    }
+
+    /// For this user, on the disk of that folder.
+    pub fn free(folder: &Path) -> io::Result<u64> {
+        let folder = wide(folder);
+        let mut free = 0;
+        // SAFETY: the path is NUL-terminated and the output outlives the call.
+        match unsafe { GetDiskFreeSpaceExW(folder.as_ptr(), &mut free, null_mut(), null_mut()) } {
+            0 => Err(io::Error::last_os_error()),
+            _ => Ok(free),
+        }
     }
 }
 
@@ -2056,6 +2296,9 @@ mod bin {
 mod pretend {
     use super::*;
 
+    #[cfg(test)]
+    thread_local!(pub static BIN: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) });
+
     pub fn recycle(path: &Path, expected: &Stamp) -> CopyResult<PathBuf> {
         #[cfg(windows)]
         if tests::REAL_BIN.get() {
@@ -2067,6 +2310,8 @@ mod pretend {
         let bin =
             std::env::temp_dir().join(format!("legion-panel-bin-{}-{id}", std::process::id()));
         relocate(path, expected, &bin)?;
+        #[cfg(test)]
+        BIN.with_borrow_mut(|all| all.push(bin.clone()));
         Ok(bin)
     }
 
@@ -2097,6 +2342,22 @@ use pretend::{recycle, restore};
 mod os {
     use super::*;
     use std::io::{Read, Write};
+
+    pub fn zone(_: &Path) -> io::Result<Option<u8>> {
+        Ok(None)
+    }
+
+    pub fn mark(_: &Path, _: u8) -> io::Result<()> {
+        Ok(())
+    }
+
+    pub fn clear() -> bool {
+        true
+    }
+
+    pub fn free(_: &Path) -> io::Result<u64> {
+        Ok(u64::MAX)
+    }
 
     pub fn identity(file: &fs::File) -> CopyResult<Identity> {
         use std::os::unix::fs::MetadataExt;
@@ -2218,11 +2479,13 @@ mod os {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{zip::made::member, *};
     use std::{
         cell::Cell,
         sync::atomic::{AtomicUsize, Ordering},
     };
+
+    const STAGE: &str = "Extracción incompleta - ";
 
     struct Fixture(PathBuf);
 
@@ -2252,6 +2515,9 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
+            for left in pretend::BIN.take() {
+                let _ = fs::remove_dir_all(&left).or_else(|_| fs::remove_file(&left));
+            }
         }
     }
 
@@ -3384,6 +3650,266 @@ mod tests {
         assert_eq!(result.unwrap_err(), INCOMPLETE);
         assert_eq!(fs::read(dir.0.join("A/1")).unwrap(), [5; 32]);
         assert!(!dir.0.join("B/A").exists());
+    }
+
+    /// «Viaje.zip» on its own in a folder, and how to extract it.
+    fn zipped(bytes: &[u8]) -> (Fixture, Location, Operation) {
+        let dir = Fixture::new();
+        fs::write(dir.0.join("Viaje.zip"), bytes).unwrap();
+        let b = dir.browser();
+        let op = b.extract(b.item(0).unwrap()).unwrap();
+        (dir, b.location, op)
+    }
+
+    #[test]
+    fn a_zip_comes_out_whole_in_a_new_folder_beside_it() {
+        let members = [
+            member("Fotos/Vacía/", ""),
+            member("Fotos/Mar/ola.txt", "azul"),
+            member("notas.txt", "una"),
+            // Here they are the same.
+            member("Notas.TXT", "otra"),
+            member(".oculto", ""),
+            member(".oculto", "x"),
+        ];
+        let dir = Fixture::new();
+        fs::write(dir.0.join("Viaje.zip"), zip::made::zip(&members, false)).unwrap();
+        fs::create_dir(dir.0.join("viaje")).unwrap();
+        let b = dir.browser();
+        let op = b.extract(b.item(1).unwrap()).unwrap();
+        let progress = CopyProgress::default();
+        let staged = Cell::new(false);
+        let permit = || {
+            let all = names(&dir.0);
+            staged.set(all.iter().any(|name| name.starts_with(STAGE)));
+            assert!(!all.contains(&"Viaje (2)".into()));
+            true
+        };
+        let done = b
+            .location
+            .change_with_progress(op.clone(), &permit, &progress)
+            .unwrap();
+        assert!(staged.get());
+        assert_eq!(done.name, "Viaje (2)");
+        assert!(done.undo.is_none() && done.stop.is_none());
+        assert_eq!(progress.current(), CopyStage::Checking);
+        assert_eq!(names(&dir.0), ["Viaje (2)", "Viaje.zip", "viaje"]);
+        let folder = dir.0.join("Viaje (2)");
+        let expected = [
+            ".oculto",
+            ".oculto (2)",
+            "Fotos",
+            "Notas (2).TXT",
+            "notas.txt",
+        ];
+        assert_eq!(names(&folder), expected);
+        assert!(folder.join("Fotos/Vacía").is_dir());
+        for (name, content) in [
+            (".oculto", ""),
+            (".oculto (2)", "x"),
+            ("Fotos/Mar/ola.txt", "azul"),
+            ("notas.txt", "una"),
+            ("Notas (2).TXT", "otra"),
+        ] {
+            let path = folder.join(name);
+            assert_eq!(fs::read_to_string(&path).unwrap(), content);
+            assert_eq!(
+                fs::metadata(&path).unwrap().modified().ok(),
+                super::super::moment([2024, 12, 31, 23, 59, 58])
+            );
+        }
+        // The name was free when it was offered.
+        assert_eq!(b.location.apply(op, &|| true), Err(CONFLICT));
+        assert_eq!(names(&folder), expected);
+    }
+
+    #[test]
+    fn a_folder_with_the_name_of_the_zip_does_not_go_inside_another() {
+        for (members, expected) in [
+            (["viaje/", "Viaje/Mar/a"], "Mar/a"),
+            (["Otro/", "Otro/Mar/a"], "Otro/Mar/a"),
+            (["b", "Viaje/a"], "Viaje/a"),
+            // A file is not a folder.
+            (["Viaje", "viaje"], "Viaje"),
+        ] {
+            let members = members.map(|name| member(name, ""));
+            let (dir, _, _) = zipped(&zip::made::zip(&members, false));
+            // Whatever the name of its own that it gets.
+            for name in ["Viaje", "Viaje (2)"] {
+                let b = dir.browser();
+                let op = b.extract(b.item(b.count() - 1).unwrap()).unwrap();
+                assert_eq!(b.location.apply(op, &|| true).unwrap(), name);
+                assert!(dir.0.join(name).join(expected).is_file(), "{expected}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_zip_that_cannot_come_out_is_known_before_writing_anything() {
+        let good = zip::made::zip(&[member("a", "x")], false);
+        let one = |change: fn(&mut zip::made::Member)| {
+            let mut made = member("b", "x");
+            change(&mut made);
+            zip::made::zip(&[member("a", "x"), made], true)
+        };
+        let room = error(io::ErrorKind::StorageFull.into());
+        for (bytes, why) in [
+            (one(|made| made.flags = 1), PROTECTED),
+            (one(|made| made.method = 14), FOREIGN),
+            (one(|made| made.size = u64::MAX), room),
+            (one(|made| made.name = b"a/".repeat(9999)), TOO_DEEP),
+            (zip::made::zip(&[], false), EMPTY),
+            (zip::made::zip(&[member("__MACOSX/a", "x")], false), EMPTY),
+            (good[..good.len() - 1].into(), BROKEN),
+        ] {
+            let (dir, folder, op) = zipped(&bytes);
+            let writing = || assert_eq!(names(&dir.0), ["Viaje.zip"]);
+            let permit = || {
+                writing();
+                true
+            };
+            assert_eq!(folder.apply(op, &permit), Err(why));
+            writing();
+        }
+        let (dir, folder, op) = zipped(&good);
+        assert_eq!(folder.apply(op, &|| false), Err(CANCELLED));
+        assert_eq!(names(&dir.0), ["Viaje.zip"]);
+        assert!(pretend::BIN.take().is_empty());
+    }
+
+    #[test]
+    fn what_came_out_of_a_damaged_or_cancelled_zip_goes_to_the_bin() {
+        let mut bad = member("Fotos/b", "damaged");
+        bad.crc ^= 1;
+        let damaged = [member("Fotos/a", "good"), bad, member("c", "never")];
+        // Both take longer than there is between two questions. The second is
+        // full of zeros, 258 at a time.
+        let many: Vec<_> = (0..5000).map(|n| member(format!("{n}"), "")).collect();
+        let round = [5, 163, 96, 20, 140, 130, 81, 48, 10, 70, 193, 40, 24];
+        let mut long = member("0", [&[99, 24][..], &round.repeat(130_000)].concat());
+        (long.method, long.size) = (8, 1 << 28);
+        for (members, stop, why) in [
+            (&damaged[..], false, BROKEN_OFF),
+            (&many, true, CANCELLED_OFF),
+            (&[long], true, CANCELLED_OFF),
+        ] {
+            let (dir, folder, op) = zipped(&zip::made::zip(members, false));
+            let written = || {
+                let mut all = names(&dir.0).into_iter();
+                all.find(|name| name.starts_with(STAGE))
+                    .is_some_and(|stage| !names(&dir.0.join(stage)).is_empty())
+            };
+            let progress = CopyProgress::default();
+            let permit = || !(stop && written());
+            let done = folder.change_with_progress(op, &permit, &progress);
+            assert_eq!(done.unwrap_err(), why);
+            assert_eq!(names(&dir.0), ["Viaje.zip"]);
+            let bin = pretend::BIN.with_borrow(|all| all[0].clone());
+            if stop {
+                assert!(names(&bin).len() < many.len());
+                assert!(fs::metadata(bin.join("0")).unwrap().len() < 1 << 27);
+            } else {
+                assert_eq!(names(&bin), ["Fotos"]);
+                assert_eq!(fs::read(bin.join("Fotos/a")).unwrap(), b"good");
+                // It had written 11 of the 16.
+                assert_eq!(progress.current(), CopyStage::Copying(68));
+            }
+        }
+    }
+
+    #[test]
+    fn a_whole_extraction_that_loses_its_name_stays_where_it_is() {
+        let (dir, folder, op) = zipped(&zip::made::zip(&[member("a", "x")], false));
+        let stage = || names(&dir.0).into_iter().find(|n| n.starts_with(STAGE));
+        // Another takes it when there is nothing left to write.
+        let permit = || {
+            let done = stage().is_some_and(|name| dir.0.join(name).join("a").exists());
+            !done || fs::create_dir(dir.0.join("Viaje")).is_ok()
+        };
+        assert_eq!(folder.apply(op, &permit), Err(UNFINISHED));
+        assert_eq!(
+            fs::read(dir.0.join(stage().unwrap()).join("a")).unwrap(),
+            b"x"
+        );
+        assert!(names(&dir.0.join("Viaje")).is_empty());
+        assert!(pretend::BIN.take().is_empty());
+    }
+
+    #[test]
+    fn what_an_antivirus_holds_for_a_moment_is_tried_again() {
+        let tries = Cell::new(0);
+        let work = || tries.replace(tries.get() + 1) == 1;
+        assert!(insist(&|| true, &work).is_some());
+        assert_eq!(tries.get(), 2);
+        assert!(insist(&|| false, &work).is_none());
+        assert_eq!(tries.get(), 2);
+    }
+
+    #[test]
+    fn only_a_zip_offers_to_come_out_and_with_a_free_name() {
+        let dir = Fixture::new();
+        for (name, expected) in [
+            ("Viaje.zip", Some("Viaje (3)")),
+            ("a.b.ZIP", Some("a.b")),
+            ("fin .zip", Some("fin")),
+            (".zip", None),
+            ("CON.x.zip", None),
+            ("zip", None),
+            ("a.zip.exe", None),
+            ("a.7z", None),
+        ] {
+            fs::write(dir.0.join(name), []).unwrap();
+            for taken in ["VIAJE", "viaje (2)", "carpeta.zip"] {
+                let _ = fs::create_dir(dir.0.join(taken));
+            }
+            let b = dir.browser();
+            let at = (0..b.count()).find(|i| b.at(*i).unwrap().label() == name);
+            let Some(item) = at.and_then(|at| b.item(at)) else {
+                assert_eq!(expected, None);
+                continue;
+            };
+            let to = b.extract(item).map(|op| match op {
+                Operation::Extract(item, n) => item.folder_name(n).unwrap(),
+                _ => unreachable!(),
+            });
+            assert_eq!(to.as_deref(), expected, "{name}");
+        }
+        let b = dir.browser();
+        let folder = b.item(0).unwrap();
+        assert_eq!(folder.label(), "carpeta.zip");
+        assert!(folder.is_dir() && b.extract(folder).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_a_zip_from_the_internet_brings_is_from_there_too() {
+        let members = [member("Juego/instalar.exe", "MZ"), member("a", "")];
+        for (note, zone) in [
+            ("", None),
+            ("[ZoneTransfer]\r\nZoneId=1\r\n", None),
+            (
+                "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://a/\r\n",
+                Some(3),
+            ),
+        ] {
+            let (dir, _, _) = zipped(&zip::made::zip(&members, false));
+            let stream = dir.0.join("Viaje.zip:Zone.Identifier");
+            if !note.is_empty() {
+                fs::write(stream, note).unwrap();
+            }
+            // It changes its date, so this is another item.
+            let b = dir.browser();
+            let op = b.extract(b.item(0).unwrap()).unwrap();
+            b.location.apply(op, &|| true).unwrap();
+            for name in ["Viaje/Juego/instalar.exe", "Viaje/a"] {
+                let path = dir.0.join(name);
+                assert_eq!(os::zone(&path).unwrap(), zone);
+                assert_eq!(
+                    fs::metadata(&path).unwrap().modified().ok(),
+                    super::super::moment([2024, 12, 31, 23, 59, 58])
+                );
+            }
+        }
     }
 
     /// Files «0»… in «A», each full of its number, all marked, and «B» to go to.

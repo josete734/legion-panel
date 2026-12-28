@@ -1833,7 +1833,11 @@ impl<'a> Pen<'a> {
             actions = format!("{actions}, {pending}");
         }
         let open = (EXTRA, icons::SLIDERS_HORIZONTAL, actions.as_str());
-        let copying = s.copy.as_ref().map(|c| copy_status(c.stage));
+        // As short as the header needs it.
+        let copying = s.copy.as_ref().map(|copy| match copy.status() {
+            (doing, Some(n)) => format!("{doing} · {n} %"),
+            (doing, None) => doing,
+        });
         let find = (FIND, icons::SEARCH, find);
         let y = if files.is_drive_list() {
             let refresh = [(EXTRA, icons::REFRESH_CW, "Actualizar unidades")];
@@ -2652,14 +2656,8 @@ impl<'a> Pen<'a> {
     }
 
     fn copying(&mut self, s: &State, copy: &crate::tasks::Copying) -> f32 {
-        use crate::files::CopyStage;
-        let (item, stage) = (&copy.item, copy.stage);
-        let (heading, value) = match stage {
-            CopyStage::Preparing => ("Preparando copia…", None),
-            CopyStage::Copying(n) => ("Copiando", Some(n.min(99))),
-            CopyStage::Checking => ("Verificando copia…", None),
-            CopyStage::Cancelling => ("Cancelando…", None),
-        };
+        let (item, what) = (&copy.item, copy.what());
+        let (heading, value) = copy.status();
         let pad = self.px(PAD);
         let (name, place) = if copy.of > 1 {
             let place = format!("{} de {}", copy.at + 1, copy.of);
@@ -2667,7 +2665,7 @@ impl<'a> Pen<'a> {
         } else {
             (item.label(), String::new())
         };
-        let y = self.header(s, heading, &place, &[]);
+        let y = self.header(s, &heading, &place, &[]);
         let well = Shape::new(pad, y, self.w - 2. * pad, self.px(2.94), self.px(ROUND));
         self.plate(well, self.p.inner);
         let x = well.x + self.px(0.32);
@@ -2720,7 +2718,7 @@ impl<'a> Pen<'a> {
             y + self.px(2.34),
             width,
             self.p.dim,
-            "La copia sigue aunque cierres el panel.",
+            &format!("La {what} sigue aunque cierres el panel."),
         );
         let bottom = y + well.h + self.px(GUTTER);
         if !s.can_cancel_copy() {
@@ -2738,7 +2736,7 @@ impl<'a> Pen<'a> {
                 },
                 Row {
                     mark: Lead::Glyph(icons::X, self.p.text),
-                    title: "Cancelar copia".into(),
+                    title: format!("Cancelar {what}"),
                     tail: Tail::Text(String::new()),
                 },
             ],
@@ -4742,17 +4740,6 @@ fn side(s: &State, p: &Palette, l: &Layout, i: usize, area: Rect) -> Sheet {
 }
 
 /// What B does here. The panel stays ready when it is only hidden.
-/// The progress of the copy, as short as the header needs it.
-fn copy_status(stage: crate::files::CopyStage) -> String {
-    use crate::files::CopyStage;
-    match stage {
-        CopyStage::Preparing => "Preparando copia…".into(),
-        CopyStage::Copying(n) => format!("Copiando · {} %", n.min(99)),
-        CopyStage::Checking => "Comprobando copia…".into(),
-        CopyStage::Cancelling => "Cancelando copia…".into(),
-    }
-}
-
 fn way_out(s: &State) -> (char, &'static str) {
     match s.nav.page() {
         Page::Edit | Page::Visibility => (icons::X, "Descartar"),
@@ -5948,6 +5935,7 @@ pub(crate) mod tests {
 
     fn copying(s: &State, item: crate::files::Item, percent: u8) -> crate::tasks::Copying {
         crate::tasks::Copying {
+            extracting: false,
             item,
             destination: s.files.location.clone(),
             stage: crate::files::CopyStage::Copying(percent),
@@ -6019,6 +6007,53 @@ pub(crate) mod tests {
         s.work.request = Some(crate::tasks::Request::Rehearse);
         assert!(!s.showing_copy() && !s.can_cancel_copy());
         assert_eq!(s.items(), 2);
+    }
+
+    #[test]
+    fn an_extraction_says_so_from_the_question_to_the_end() {
+        use crate::{
+            files::{CopyStage, Listing},
+            tasks::Request,
+        };
+        let mut s = state(Page::Files, 0);
+        assert!(s.files.enter(1));
+        let listing = Listing::sample_documents_with_photo("Viaje.zip");
+        s.files.finish(Some(listing), None);
+        let item = s.files.item(2).unwrap();
+        let extract = s.files.extract(item.clone()).unwrap();
+        for (w, h) in SCREENS {
+            s.work.request = Some(Request::Change(extract.clone()));
+            s.nav.push(Page::Confirm);
+            let f = frame(&s, w, h);
+            check(&f, "extraction confirmation");
+            assert_eq!(
+                f.target(CARD + 1).unwrap().name,
+                "Extraer · Viaje.zip · En una carpeta nueva · Viaje"
+            );
+            s.work.request = None;
+            s.copy = Some(crate::tasks::Copying {
+                extracting: true,
+                ..copying(&s, item.clone(), 37)
+            });
+            for (stage, doing) in [
+                (CopyStage::Preparing, "Preparando extracción…"),
+                (CopyStage::Copying(37), "Extrayendo"),
+                (CopyStage::Checking, "Verificando extracción…"),
+            ] {
+                s.copy.as_mut().unwrap().stage = stage;
+                let f = frame(&s, w, h);
+                check(&f, "extracting");
+                let label = f.target(CARD).unwrap().label();
+                assert!(label.contains(doing), "{label}");
+                assert_eq!(f.target(CARD + 1).unwrap().name, "Cancelar extracción");
+            }
+            s.nav.back();
+            let f = frame(&s, w, h);
+            check(&f, "files while extracting");
+            let label = f.target(EXTRA).unwrap().label();
+            assert!(label.ends_with("Verificando extracción…"), "{label}");
+            s.copy = None;
+        }
     }
 
     #[test]
