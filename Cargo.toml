@@ -16,6 +16,10 @@ name = "escritorio"
 path = "src/recovery.rs"
 
 [[bin]]
+name = "rescate"
+path = "src/rescue_main.rs"
+
+[[bin]]
 name = "laboratorio"
 path = "src/lab.rs"
 

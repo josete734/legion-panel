@@ -50,6 +50,8 @@ Salvo `verificar` y `equipo`, se toman dos muestras con un segundo de separació
 
 ## Validación pendiente antes de sustituir Explorer
 
+El ZIP independiente de Rescate permite comprobar y recuperar Explorer en la sesión actual aunque falte la carpeta del panel. Guárdalo por separado y ensaya su acceso desde el Administrador de tareas. Para revertir el siguiente inicio sigue haciendo falta una cuenta de recuperación o un punto de control.
+
 **No cambies el escritorio de la cuenta de uso diario.** El ensayo anterior conserva Explorer. Antes de probar un inicio sin él, hace falta una cuenta de prueba separada y una vía independiente y comprobada para volver a entrar con Explorer y retirar la configuración, incluso si se pierde el paquete. No hagas cambios de cuenta, directiva, cierre de sesión ni reinicios durante una prueba remota desatendida.
 
 Windows Pro admite una [interfaz personalizada por usuario](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-winlogon#customshell). [Shell Launcher](https://learn.microsoft.com/en-us/windows/configuration/shell-launcher/) requiere otras ediciones. El diagnóstico solo reconoce la ruta absoluta de este `Escritorio.exe`, con o sin comillas, sin parámetros. Requiere el valor normal de Winlogon del equipo y la ausencia de otras sustituciones. Nunca ejecuta lo que lee del registro.
@@ -62,4 +64,6 @@ Las medidas siguientes documentan un ensayo futuro en una cuenta de prueba que y
 | Tras volver a Windows durante esa sesión | `.\Laboratorio.exe vuelta` | Explorer responde, sin ventanas del panel. Sigue seleccionada la interfaz alternativa para el siguiente inicio. |
 | Después de retirar la directiva y volver a iniciar sesión | `.\Laboratorio.exe reversion` | Estado normal como en la base. Repetir tras reiniciar. |
 
-Ensaya por separado la salida normal, el atajo, el cierre inesperado del panel, el bloqueo de la interfaz, la pérdida de Inicio, la pérdida del supervisor, el ejecutable ausente y el bloqueo y desbloqueo de la sesión. Comprueba en cada vuelta que Inicio, la barra y una carpeta de Windows funcionan. Registra el tiempo, los fallos y cualquier intervención manual. Verifica la reversión en dos inicios de sesión, incluido uno tras reiniciar. Si necesitas la vía de rescate, anota que la recuperación automática falló.
+Ensaya por separado la salida normal, el atajo, el cierre inesperado del panel, el bloqueo de la interfaz, la pérdida de Inicio, la desaparición de la barra y sus botones, la pérdida del supervisor, la carpeta ausente y el bloqueo y desbloqueo de la sesión. Prueba también el plegado, el teclado táctil, la pantalla completa y la reanudación. El supervisor exige tres observaciones estables y distingue la cubierta de fondo de los botones de la barra. El código 16 indica que Windows respondió tras un fallo del panel. Anótalo como incidente.
+
+Comprueba en cada vuelta que Inicio, la barra y una carpeta de Windows funcionan. Registra el tiempo, los fallos y cualquier intervención manual. Verifica la reversión en dos inicios de sesión, incluido uno tras reiniciar. Si necesitas la vía de rescate, anota que la recuperación automática falló.

@@ -52,6 +52,7 @@ def executable(exe: Path, version: str) -> bytes:
     identity = exe.name
     variants = {"practicar.exe": (b"LegionPractice", b"Practicar"),
                 "escritorio.exe": (b"LegionDesktop", b"Escritorio"),
+                "rescate.exe": (b"LegionRescue", b"Rescate"),
                 "laboratorio.exe": (b"LegionLab", b"Laboratorio"),
                 "bandeja.exe": (b"LegionTrayLab", b"Bandeja")}
     if identity in variants:
@@ -100,8 +101,14 @@ def executable(exe: Path, version: str) -> bytes:
     if identity == "escritorio.exe" and not {"EnumWindows", "ShowWindowAsync", "QueryFullProcessImageNameW",
                                               "CreateEventW", "SetEvent"} <= imports:
         raise SystemExit("Missing desktop ownership or recovery checks")
-    if identity in {"escritorio.exe", "legion-panel.exe"} and not {"GetThreadDesktop", "GetUserObjectInformationW"} <= imports:
+    if identity in {"escritorio.exe", "legion-panel.exe", "rescate.exe"} and not {"GetThreadDesktop", "GetUserObjectInformationW"} <= imports:
         raise SystemExit(f"Missing input desktop check in {exe.name}")
+    if identity == "rescate.exe":
+        required_rescue = {"CreateProcessW", "CreateMutexW", "FindWindowW", "GetWindowsDirectoryW",
+                           "MessageBoxW", "QueryFullProcessImageNameW", "SendMessageTimeoutW"}
+        forbidden = {"RegisterHotKey", "ShowWindowAsync", "PostMessageW", "SetEvent", "RegGetValueW"}
+        if forbidden & imports or not required_rescue <= imports:
+            raise SystemExit(f"Unexpected manual rescue imports: {forbidden & imports} missing {required_rescue - imports}")
     desktop_apis = {"CreateDesktopW", "SetThreadDesktop", "GetThreadDesktop", "CloseDesktop"}
     if identity == "bandeja.exe":
         required_tray = desktop_apis | {"GetUserObjectInformationW", "EnumDesktopWindows", "CreateProcessW",
@@ -121,6 +128,7 @@ def executable(exe: Path, version: str) -> bytes:
         if forbidden & imports or not probes <= imports:
             raise SystemExit("Unexpected capabilities in the lab probe")
     required = {"practicar.exe": input_apis, "escritorio.exe": rescue_apis,
+                "rescate.exe": {"GetShellWindow"},
                 "laboratorio.exe": {"GetShellWindow"},
                 "bandeja.exe": {"GetShellWindow", "Shell_NotifyIconW"},
                 "legion-panel.exe": live_apis | input_apis | rescue_apis}
@@ -157,8 +165,14 @@ def package(exe: Path) -> None:
         "BANDEJA.md": (ROOT / "BANDEJA.md").read_bytes(),
         **{k: v for k, v in files.items() if k.startswith("licenses/")},
     }
+    rescue = {
+        "Rescate.exe": executable(exe.with_name("rescate.exe"), version),
+        "RESCATE.md": (ROOT / "RESCATE.md").read_bytes(),
+        **{k: v for k, v in files.items() if k.startswith("licenses/")},
+    }
     write_archive(f"Legion-Panel-{version}-win-x64", files)
     write_archive(f"Legion-Bandeja-{version}-win-x64", tray)
+    write_archive(f"Legion-Rescate-{version}-win-x64", rescue)
 
 
 def write_archive(name: str, files: dict[str, bytes]) -> None:

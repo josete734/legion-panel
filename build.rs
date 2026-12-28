@@ -14,6 +14,7 @@ fn main() {
         "legion-panel",
         "practicar",
         "escritorio",
+        "rescate",
         "laboratorio",
         "bandeja",
     ] {
@@ -25,6 +26,7 @@ fn main() {
             let (identity, description) = match name {
                 "practicar" => ("LegionPractice", "Legion Panel - Practicar"),
                 "escritorio" => ("LegionDesktop", "Legion Panel - Escritorio"),
+                "rescate" => ("LegionRescue", "Legion Panel - Rescate"),
                 "laboratorio" => ("LegionLab", "Legion Panel - Laboratorio"),
                 "bandeja" => ("LegionTrayLab", "Legion Panel - Bandeja"),
                 _ => unreachable!(),

@@ -6,6 +6,7 @@ const BLUE: [Color; 3] = [[53., 135., 255.], [22., 66., 202.], [8., 21., 95.]];
 const MINT: [Color; 3] = [[47., 210., 172.], [7., 132., 109.], [1., 54., 62.]];
 const SKY: [Color; 3] = [[24., 195., 252.], [4., 107., 191.], [3., 37., 96.]];
 const AMBER: [Color; 3] = [[255., 178., 79.], [222., 94., 22.], [115., 27., 14.]];
+const CORAL: [Color; 3] = [[255., 148., 112.], [208., 59., 37.], [113., 18., 36.]];
 const SLATE: [Color; 3] = [[124., 143., 174.], [62., 74., 98.], [20., 25., 46.]];
 
 fn mix(a: Color, b: Color, by: f32) -> Color {
@@ -22,6 +23,11 @@ fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
 fn glyph(name: &str, x: f32, y: f32) -> (f32, Color) {
     let white = [255., 255., 255.];
     match name {
+        "rescate" => {
+            let ring = (x.hypot(y) - 0.235).abs() - 0.083;
+            let gap = (x.abs() - y.abs()).abs() - 0.055;
+            (ring.max(-gap), white)
+        }
         "escritorio" => {
             let frame = rounded(x, y + 0.045, 0.319, 0.222, 0.062);
             let screen = rounded(x, y + 0.045, 0.25, 0.155, 0.016);
@@ -71,6 +77,7 @@ fn sample(name: &str, x: f32, y: f32, n: u32) -> Option<Color> {
     let [light, middle, base] = match name {
         "practicar" => MINT,
         "escritorio" => SKY,
+        "rescate" => CORAL,
         "bandeja" => AMBER,
         "laboratorio" => SLATE,
         _ => BLUE,

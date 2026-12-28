@@ -1018,13 +1018,23 @@ pub mod windows {
     }
 
     pub fn restore() -> bool {
+        restore_when(may_restore)
+    }
+
+    /// The standalone escape route cannot inherit the configured shell's
+    /// exception. Recheck its stricter guard even under the shared lock.
+    pub fn restore_manually(idle: impl Fn() -> bool) -> bool {
+        restore_when(|| recovery_permitted() && idle())
+    }
+
+    fn restore_when(allowed: impl Fn() -> bool) -> bool {
         let Some(explorer) = system_explorer() else {
             return false;
         };
         let Some(directory) = explorer.parent() else {
             return false;
         };
-        if !may_restore() {
+        if !allowed() {
             return false;
         }
         let Some((_attempt, first)) = Attempt::claim(r"Local\LegionPanel.Recovery.v1") else {
@@ -1033,7 +1043,7 @@ pub mod windows {
         // Explorer may have recovered on its own since the previous check.
         if first
             && inspect_stable() == Desktop::Absent
-            && may_restore()
+            && allowed()
             && Command::new(&explorer)
                 .current_dir(directory)
                 .spawn()
@@ -1042,7 +1052,7 @@ pub mod windows {
             return false;
         }
         let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(10) && may_restore() {
+        while started.elapsed() < Duration::from_secs(10) && allowed() {
             if inspect() == Desktop::Ready && inspect_stable() == Desktop::Ready {
                 return true;
             }
