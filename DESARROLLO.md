@@ -6,22 +6,22 @@ La interfaz está escrita en Rust. El mismo código calcula el diseño, dibuja c
 
 ## Estado de 0.15.0
 
-**Candidata local `next` · Inicio manual.** Las descargas de la portada corresponden a la 0.14.1. La 0.15.0 está pendiente de validación en la Legion Go con Windows 11 y Explorer activo.
+**Candidata local `next` · Inicio manual.** Las descargas de la portada corresponden a la 0.14.1. Se probó en la Legion Go con Explorer activo.
 
-| Comprobación | Resultado en el Mac |
+| Comprobación | Resultado |
 |---|---|
-| Rust 1.100.1 y Apple Silicon | 460 pruebas superadas en ocho ejecutables, incluidas 17 de integración y dos mediciones de dibujo |
+| Rust 1.100.1 y Apple Silicon | 462 pruebas superadas en ocho ejecutables, incluidas 17 de integración y dos mediciones de dibujo |
 | Formato y análisis estático | rustfmt y Clippy sin avisos en macOS y para Windows x64 |
-| Ejecutables de prueba de Windows x64 en Wine | 569 pruebas superadas, dos fallos de imagen y ocho pendientes. El total incluye 12 pruebas opcionales ejecutadas por separado |
+| Windows 11 Pro x64 en la Legion Go | 581 de 581 pruebas superadas en ocho ejecutables. Las 561 ordinarias y las 20 opcionales se cotejaron por nombre, sin contar dos veces ninguna prueba |
 | Paquetes portátiles | 11 archivos del panel y cinco de la bandeja contrastados con sus manifiestos, más las dos sumas de los ZIP. `Laboratorio.exe verificar` detectó el cambio de un byte en una copia de la guía y aceptó la copia restaurada |
 
-Los ocho ejecutables de prueba de Windows se compilaron sin adaptaciones. A Wine le faltan las clases WinRT `BitmapDecoder` y `BitmapEncoder`. Fallaron la vista previa de PNG y JPEG y la prueba de orientación EXIF. Quedan por ejecutar en Windows las ocho pruebas de brillo, bloqueo de sesión, menú Inicio (dos), Papelera (dos) y bandeja en un escritorio aislado (dos). Los tiempos de dibujo con la emulación del Mac no miden la respuesta de la consola.
+Las pruebas de vista previa y orientación EXIF que fallaban en Wine por falta de clases WinRT pasaron en Windows. También pasaron las ocho comprobaciones que requerían Windows real, incluidas las de brillo, estado de bloqueo, menú Inicio, Papelera y bandeja en un escritorio aislado. La prueba de bloqueo solo consulta el estado de la sesión.
 
 La prueba de plegado recorre cinco cambios de altura con la barra de Windows visible y oculta en cuatro tamaños de pantalla, incluida la orientación vertical. Comprueba que se mantienen tanto el área de Inicio como el espacio para los iconos aunque Windows tarde en actualizar su área de trabajo.
 
-**Cómo interpretar el diagnóstico.** En el entorno de Wine, `Laboratorio.exe equipo` devolvió 0 porque el sistema declaraba Windows 11 Pro x64, compilación 22000, y Explorer. El [diagnóstico de sesión](LABORATORIO.md) con `base` devolvió 10. Solo se puede dar por comprobada la sesión al repetir la secuencia `base`, `ensayo`, `base` en la consola y comprobar la interacción.
+**Diagnóstico.** El modo `equipo` lee la configuración de Windows. Para comprobar la sesión, ejecuta [`base`, `ensayo` y `base`](LABORATORIO.md) antes, durante y después de abrir el escritorio. Durante `ensayo` muestra Inicio con Ctrl + Mayús + F9 y deja visible la barra. Si solo se ve la barra o hay un menú superpuesto puede salir «Panel sin verificar» aunque el proceso esté abierto.
 
-### Casos para repetir en Windows
+### Protocolo para repetir las pruebas en Windows
 
 1. **Barra y atajos.** Plegar y desplegar con una aplicación anclada y abierta. Debe conservar una sola entrada. Comprobar que Inicio y sus iconos quedan quietos mientras las otras ventanas recuperan el espacio de la barra. Pulsar y soltar rápidamente Ctrl y Mayús en Archivos. Comprobar el brillo al abrir, subir el volumen desde silencio y verificar la salida de emergencia con Ctrl + Mayús + F11.
 2. **Carpetas.** Cambiar el nombre de la carpeta visible desde otra ventana y eliminar una carpeta vacía de prueba. Verificar «Carpeta no disponible» y «Actualizar carpeta». Se vigilan los [cambios de contenido](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirstchangenotificationw) y los nombres de las carpetas del nivel superior. La vigilancia de una carpeta vacía se renueva a los cuatro segundos porque Windows puede [aplazar el borrado hasta cerrar el último identificador](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-removedirectoryw).
@@ -123,6 +123,18 @@ El [estado del teclado](src/keyboard.rs) y las [teclas visibles](src/keyboard_ui
 - Si el antivirus tiene cogido algo de la carpeta, Windows no deja cambiarle el nombre. Se insiste durante cinco segundos, también al copiar carpetas. Si aun así no puede, se queda como «Extracción incompleta - …» con todo dentro.
 
 ## Pruebas en la Legion Go
+
+### 0.15.0 · next · 28 de diciembre de 2026
+
+Windows 11 Pro x64, compilación 26300, con Explorer y StartAllBack. El paquete se abrió desde una carpeta temporal sin cambiar el inicio de sesión. Se usaron el árbol de accesibilidad y medidas de las ventanas y del disco. Las pruebas interactivas se contabilizan aparte de las automáticas.
+
+- **Paquete.** Se verificaron los dos ZIP y sus 16 archivos. En copias de prueba, `Laboratorio.exe verificar` rechazó una guía modificada o ausente y cuatro manifiestos incorrectos. Aceptó los archivos restaurados. Las seis medidas interactivas devolvieron 10 en la sesión de SSH.
+- **Escritorio.** Las medidas `base`, `bandeja`, `ensayo` y `base` devolvieron 0. El diagnóstico encontró tres botones de aplicaciones. Ctrl + Mayús + F11 devolvió la barra, el área de trabajo y la ventana original. El proceso de Explorer se mantuvo.
+- **Favoritos.** Al pasar tres veces de Inicio a una aplicación anclada que ya estaba en uso, 55 lecturas de la barra con la aplicación delante dieron un solo botón para ella. En 28 lecturas con Inicio delante, el favorito estaba en Inicio. La segunda ventana de la clase `LegionPanel.Strip.v1` es el [fondo](src/platform/cover.rs) que cubre la barra de Windows. Solo la [barra del panel](src/platform/dock.rs) tenía botones.
+- **Entrada simulada.** Se abrió Bandeja con ocho clics y ocho toques inyectados. No se perdió ninguno. Desde que se soltó el botón hasta detectar la ventana visible pasaron de 35 a 53 ms con ratón (mediana de 41,5 ms) y de 35 a 50 ms con toque simulado (mediana de 39 ms). Falta medir la respuesta de la pantalla táctil física y el tiempo hasta el primer fotograma visible.
+- **Archivos.** En la raíz de la unidad de Windows, «Volver» expuso el aviso de solo lectura. Tras pulsar la flecha abajo, «Fila actual» pasó a la fila siguiente y desapareció de la primera.
+
+Quedan por probar los mandos y el tacto físicos, una barra de Windows sin personalizar, una tarjeta de prueba y la recuperación sin Explorer en una cuenta aislada.
 
 ### 0.14.1 · Pruebas en pantalla
 
