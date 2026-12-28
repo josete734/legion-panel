@@ -968,9 +968,23 @@ mod tests {
     #[test]
     fn updates_revert_reactivate_and_retire_only_the_requested_release() {
         let home = Sandbox::new();
-        let first = fake("0.0.1");
+        // Release QA can run the exact same transaction against the last
+        // shipped payload. Neither executable is launched by this test.
+        let prior = std::env::var("LP_TEST_PREVIOUS_VERSION").ok();
+        let first = if let Some(number) = &prior {
+            assert!(version(number) && number != VERSION);
+            let path = std::env::current_exe()
+                .unwrap()
+                .with_file_name("legion-panel-previous.payload");
+            let data = fs::read(path).unwrap();
+            assert!(parse(&data, number).file(PANEL).unwrap().starts_with(b"MZ"));
+            data
+        } else {
+            fake("0.0.1")
+        };
         let later = payload();
-        let (old, new) = (parse(&first, "0.0.1"), parse(&later, VERSION));
+        let old = parse(&first, prior.as_deref().unwrap_or("0.0.1"));
+        let new = parse(&later, VERSION);
         home.run(&old, Choice::Install);
         home.run(&new, Choice::Install);
         assert_eq!(home.review(&new).state.prior.unwrap(), owner(&old).unwrap());
