@@ -19,16 +19,17 @@
 
 [![Inicio con el tema Cobalto, cuatro favoritos y barra plegable](assets/desktop.webp)](https://github.com/josete734/legion-panel/releases/tag/v0.14.1)
 
-> **0.17.0 en pruebas locales.** La descarga pública y el vídeo de arriba siguen en la 0.14.1. El [informe de la candidata](DESARROLLO.md#estado-de-0170) recoge las pruebas y los límites.
+> **0.17.1 en pruebas locales.** La descarga pública y el vídeo de arriba siguen en la 0.14.1. El [informe de la candidata](DESARROLLO.md#estado-de-0171) recoge las pruebas y los límites.
 
 Para la Legion Go 8APU1 con Windows 11 y procesador x86-64-v3. El panel convive con Explorer. Los ejecutables carecen de firma. Mantén activas las protecciones de Windows y comprueba la procedencia y la suma del archivo antes de abrirlo.
 
-## Primer uso de la 0.17.0
+## Primer uso de la 0.17.1
 
-Elige una de las dos formas de abrir el panel. Cierra antes Cometa, incluso en modo demo, y sal de cualquier otra copia desde Ajustes.
+Elige entre instalación y portátil. Cierra antes Cometa, incluso en modo demo, y sal de cualquier otra copia desde Ajustes.
 
-- **Instalación para tu cuenta.** Abre `Legion-Instalar-0.17.0-win-x64.exe` sin elevar permisos. Revisa la ubicación, elige **Instalar 0.17.0 para mí** y luego **Abrir el asistente**. También puedes abrirlo después desde el menú Inicio. El panel solo se abrirá al iniciar sesión si lo activas aparte.
-- **Portátil.** Extrae el ZIP en una carpeta nueva. Comprueba los once archivos con `.\Laboratorio.exe verificar`. Abre `legion-panel.exe` y entra en **Ajustes → Preferencias → Asistente inicial**. El comando `.\legion-panel.exe --configurar` abre directamente el asistente y admite que esa misma copia esté oculta.
+- **Instalación para tu cuenta.** Abre `Legion-Instalar-0.17.1-win-x64.exe` sin elevar permisos. Revisa la ubicación, elige **Instalar 0.17.1 para mí** y luego **Abrir el asistente**. También puedes abrirlo después desde el menú Inicio. El panel solo se abrirá al iniciar sesión si lo activas aparte.
+- **Actualizar desde la 0.17.0 instalada.** Elige **Instalar 0.17.1 y usarla en Inicio**. La versión anterior queda en su carpeta y el acceso de Inicio pasa a la nueva. La bienvenida ya completada se conserva. Para volver, sal del panel y abre el instalador de la 0.17.1. Elige **Volver a 0.17.0**.
+- **Portátil.** Extrae el ZIP en una carpeta nueva. Comprueba los once archivos con `.\Laboratorio.exe verificar`. Abre `legion-panel.exe` y entra en **Ajustes → Preferencias → Asistente inicial**. El comando `.\legion-panel.exe --configurar` abre el asistente incluso si esa misma copia está oculta.
 
 **Comprobar equipo** revisa Windows, el paquete, Explorer, el inicio de sesión, los atajos y una copia de 32 KiB en la carpeta temporal. En **Mandos y tacto**, elige **Ya hice Práctica** si ya lo comprobaste o **Abrir Práctica** si quieres probar los controles. Puedes saltar el micrófono, la salida de audio y la conexión a Neo por separado. El resumen distingue lo probado de lo pendiente. **Ahora no** permite aplazar la guía.
 
