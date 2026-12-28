@@ -10,9 +10,9 @@ La interfaz está escrita en Rust. El mismo código calcula el diseño, dibuja c
 
 | Comprobación | Resultado |
 |---|---|
-| Rust 1.100.1 y Apple Silicon | 462 pruebas superadas en ocho ejecutables, incluidas 17 de integración y dos mediciones de dibujo |
+| Rust 1.100.1 y Apple Silicon | 463 pruebas superadas en ocho ejecutables, incluidas 18 de integración y dos mediciones de dibujo |
 | Formato y análisis estático | rustfmt y Clippy sin avisos en macOS y para Windows x64 |
-| Windows 11 Pro x64 en la Legion Go | 583 de 583 pruebas superadas en ocho ejecutables. Se cotejaron las 563 ordinarias y las 20 opcionales por nombre y ejecutable |
+| Windows 11 Pro x64 en la Legion Go | 584 de 584 pruebas superadas en ocho ejecutables. Se cotejaron las 564 ordinarias y las 20 opcionales por nombre y ejecutable |
 | Paquetes portátiles | 11 archivos del panel y cinco de la bandeja contrastados con sus manifiestos, más las dos sumas de los ZIP. `Laboratorio.exe verificar` detectó el cambio de un byte en una copia de la guía y aceptó la copia restaurada |
 
 Las pruebas de vista previa y orientación EXIF que fallaban en Wine por falta de clases WinRT pasaron en Windows. También pasaron las ocho comprobaciones que requerían Windows real, incluidas las de brillo, estado de bloqueo, menú Inicio, Papelera y bandeja en un escritorio aislado. La prueba de bloqueo solo consulta el estado de la sesión.
@@ -134,8 +134,9 @@ Windows 11 Pro x64, compilación 26300, con Explorer y StartAllBack. Se probaron
 - **Entrada simulada.** Se abrió Bandeja con ocho clics y ocho toques inyectados. No se perdió ninguno. Desde que se soltó el botón hasta detectar la ventana visible pasaron de 35 a 53 ms con ratón (mediana de 41,5 ms) y de 35 a 50 ms con toque simulado (mediana de 39 ms). Falta medir la respuesta de la pantalla táctil física y el tiempo hasta el primer fotograma visible.
 - **Archivos.** En la raíz de la unidad de Windows, «Volver» expuso el aviso de solo lectura. Tras pulsar la flecha abajo, «Fila actual» pasó a la fila siguiente y desapareció de la primera.
 - **Posición tras extraer.** En la primera prueba con un ZIP cifrado, Archivos volvió a la primera página tras el aviso de contraseña. Una [prueba de regresión](src/platform/shell.rs) reprodujo el salto al reordenar una lista. Tras la corrección, el ZIP quedó seleccionado en la tercera página en dos intentos, sin crear carpeta. Entre ambos se extrajo otro ZIP. La selección pasó a la carpeta nueva «Solo (2)» en la segunda página y se mantuvo al entrar y volver con Esc. Se comprobaron los nombres y los contenidos de los dos archivos de la carpeta original y de la nueva.
+- **Contador de Tacto.** En la versión manual se observaron las zonas 1 a 5 marcadas tras tocar la pantalla. En sesiones nuevas con el ratón, el contador que anuncia Windows avanzó de 0 a 10 en las dos variantes al pulsar las seis tarjetas y los cuatro laterales. Repetir una pulsación no sumó otra marca. «Borrar las marcas» restableció el contador y las diez zonas. En la versión manual también se marcó solo «Elegir». Al pasar a Mando se ocultaron las marcas y al volver a Tacto se conservó esa única selección. `Laboratorio.exe verificar` y `base` devolvieron 0 antes y después en ambas variantes.
 
-Quedan por probar los mandos y el tacto físicos, una barra de Windows sin personalizar, una tarjeta de prueba y la recuperación sin Explorer en una cuenta aislada.
+Falta recorrer las diez zonas con los dedos y probar los mandos físicos, una barra de Windows sin personalizar, una tarjeta de prueba y la recuperación sin Explorer en una cuenta aislada.
 
 ### 0.14.1 · Pruebas en pantalla
 
