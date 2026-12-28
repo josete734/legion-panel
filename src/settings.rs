@@ -225,6 +225,24 @@ impl State {
         self.pending_settings = None;
         self.diagnostic = Diagnostic::default();
     }
+    pub fn reset_selection(&mut self) {
+        if self.nav.page() != Page::Controller || self.nav.selected() >= 4 {
+            return self.reset_trial();
+        }
+        if let Some(p) = &mut self.pending_settings {
+            let before = p.profile;
+            match self.nav.selected() {
+                0 => p.profile.zone = Zone::default(),
+                1 => p.profile.pace = Pace::default(),
+                2 => p.profile.swap_xy = false,
+                3 => p.profile.swap_banks = false,
+                _ => return,
+            }
+            if p.profile != before {
+                self.diagnostic = Diagnostic::default();
+            }
+        }
+    }
     pub fn reset_trial(&mut self) {
         if let Some(p) = &mut self.pending_settings {
             match self.nav.page() {
@@ -409,6 +427,57 @@ mod tests {
         let mut other = Preferences::default();
         other.read_extension(text.split_whitespace()).unwrap();
         assert_eq!(other, p);
+    }
+
+    #[test]
+    fn a_single_factory_reset_keeps_the_other_fields_and_never_approves_a_new_setting() {
+        let initial = Profile {
+            zone: Zone::Precise,
+            pace: Pace::Single,
+            swap_xy: true,
+            swap_banks: true,
+        };
+        for (index, expected) in [
+            Profile {
+                zone: Zone::Normal,
+                ..initial
+            },
+            Profile {
+                pace: Pace::Normal,
+                ..initial
+            },
+            Profile {
+                swap_xy: false,
+                ..initial
+            },
+            Profile {
+                swap_banks: false,
+                ..initial
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut s = State::default();
+            s.prefs.profile = initial;
+            s.settings_page(Page::Controller);
+            s.nav.select(index);
+            s.reset_selection();
+            assert_eq!(s.prefs.profile, initial);
+            assert_eq!(s.trial(), expected);
+            assert!(s.apply_settings());
+            assert_eq!(s.prefs.profile, expected);
+            s.nav.back();
+            s.settings_page(Page::Controller);
+            s.change_setting(0, -1);
+            s.nav.select(1);
+            s.reset_selection();
+            assert!(!s.apply_settings());
+            s.nav.select(5);
+            s.reset_selection();
+            assert!(s.apply_settings());
+            assert_eq!(s.prefs.profile, Profile::default());
+        }
     }
 
     #[test]

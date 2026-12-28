@@ -287,17 +287,23 @@ impl Diagnostic {
     /// Proof for every affected pair. Direction, cancellation and acceptance
     /// are never remapped. Resetting to defaults always remains available.
     pub fn required(&self, before: Profile, after: Profile) -> Option<usize> {
-        if after == Profile::default() || after == before {
+        // Rolling a single field back to its factory value must work even
+        // with no controller connected. Every new mapping still needs proof.
+        let changed_axis = (before.zone != after.zone && after.zone != Zone::default())
+            || (before.pace != after.pace && after.pace != Pace::default());
+        let changed_xy = before.swap_xy != after.swap_xy && after.swap_xy;
+        let changed_banks = before.swap_banks != after.swap_banks && after.swap_banks;
+        if !(changed_axis || changed_xy || changed_banks) {
             return None;
         }
         let mut needed = 1u32;
-        if before.zone != after.zone || before.pace != after.pace {
+        if changed_axis {
             needed |= (1 << 16) | (1 << 17);
         }
-        if before.swap_xy != after.swap_xy {
+        if changed_xy {
             needed |= 0b1100;
         }
-        if before.swap_banks != after.swap_banks {
+        if changed_banks {
             needed |= 0b1111_0000;
         }
         (0..CHECKS.len()).find(|&i| needed & (1 << i) != 0 && !self.passed(i))

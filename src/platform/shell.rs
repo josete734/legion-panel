@@ -1529,6 +1529,17 @@ impl Shell {
         }
     }
 
+    fn replace_listing(&mut self, listing: Listing) {
+        // Even a new file under the old name can draw identically. An
+        // empty watchdog renewal, however, has no entries to retarget.
+        if !listing.entries.is_empty() || !self.s.files.list.entries.is_empty() {
+            self.view.invalidate_commands();
+            self.rearm_pad();
+        }
+        let at = self.s.nav.selected();
+        self.s.nav.select(self.s.files.refresh(listing, at));
+    }
+
     fn finish_jobs(&mut self) -> bool {
         self.follow_folder();
         let change = self.change.as_ref().and_then(|(_, job)| job.poll());
@@ -1660,7 +1671,7 @@ impl Shell {
                 self.rearm_pad();
                 self.changes = changes;
             } else if let Some(listing) = listing {
-                self.s.nav.select(self.s.files.refresh(listing, at));
+                self.replace_listing(listing);
                 self.changes = changes;
             } else {
                 // The folder is gone, or slow. Either way it has to be seen.
@@ -3578,7 +3589,7 @@ impl Shell {
             }
             Page::Options => self.s.settings_page(Page::Appearance),
             Page::Maintenance => self.review_space(false),
-            Page::Appearance | Page::Controller => self.s.reset_trial(),
+            Page::Appearance | Page::Controller => self.s.reset_selection(),
             Page::Windows if !self.s.windows.is_empty() => self.window_menu(self.s.nav.selected()),
             Page::Windows => {
                 self.refresh_windows();
@@ -4688,6 +4699,40 @@ mod tests {
         shell.hide();
         assert!(cancel.load(Ordering::Acquire));
         assert!(shell.copy.is_none() && shell.s.copy.is_none());
+    }
+
+    #[test]
+    fn a_fresh_file_snapshot_cannot_inherit_a_held_button_or_a_queued_click() {
+        use legion_panel::input::Sample;
+        let mut shell = Shell::new(null_mut(), false);
+        shell.files(None);
+        assert!(shell.s.files.enter(1));
+        shell.s.files.finish(Some(Browser::default().list), None);
+        shell.s.nav.select(2);
+        let pads = |buttons| {
+            [
+                Some(Sample {
+                    buttons,
+                    ..Default::default()
+                }),
+                None,
+                None,
+                None,
+            ]
+        };
+        for (now, buttons) in [(0, 0), (150, 0), (180, 0x1000)] {
+            assert_eq!(shell.input.poll(now, pads(buttons)), None);
+        }
+        assert!(shell.input.ready());
+        let queued = super::super::view::generation();
+        shell.replace_listing(Browser::default().list);
+        assert_eq!(shell.s.nav.selected(), 2);
+        assert_ne!(super::super::view::generation(), queued);
+        assert!(!shell.input.ready());
+        assert_eq!(shell.input.poll(200, pads(0)), None);
+        assert_eq!(shell.input.poll(360, pads(0)), None);
+        assert_eq!(shell.input.poll(390, pads(0x1000)), None);
+        assert_eq!(shell.input.poll(430, pads(0)), Some(Action::Confirm));
     }
 
     #[test]

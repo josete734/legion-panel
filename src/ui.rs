@@ -4534,6 +4534,9 @@ fn default_hints(s: &State) -> Vec<(&'static str, &'static str)> {
         Page::Maintenance => vec![("A", "Elegir"), b, ("X", "Actualizar")],
         Page::Cleanup | Page::CleanConfirm => return vec![("A", "Elegir"), b],
         Page::PadTest => return vec![("B", "Mantener para volver")],
+        Page::Controller if s.nav.selected() < 4 => {
+            vec![("A", "Elegir"), b, ("X", "Restaurar fila")]
+        }
         Page::Controller | Page::Appearance => vec![("A", "Elegir"), b, ("X", "Restablecer")],
         Page::Touch | Page::FileSettings => vec![("A", "Cambiar"), b],
         Page::Dock => vec![("A", "Cambiar"), b, ("X", "Restablecer")],

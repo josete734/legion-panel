@@ -402,6 +402,13 @@ impl View {
         }
     }
 
+    /// Two file snapshots can have the same pixels and labels. Commands
+    /// already queued for the first must not reach the second.
+    pub(super) fn invalidate_commands(&mut self) {
+        self.cancel_press();
+        advance_generation();
+    }
+
     fn cancel_press(&mut self) {
         self.swipe = None;
         self.pressed = None;
@@ -486,8 +493,7 @@ impl View {
             && let (Some(area), Some(stage)) = (self.areas[id], &self.stage)
             && stage.covered(area, now)
         {
-            self.cancel_press();
-            advance_generation();
+            self.invalidate_commands();
         }
         let (Some(surface), Some(stage), Some(frame)) =
             (&mut self.surface, &mut self.stage, &self.frame)
@@ -768,6 +774,12 @@ mod tests {
             assert_eq!(GetCapture(), pressed, "the clock took the press away");
             assert_eq!(generation(), queued, "the clock dropped the click");
             assert!(view.areas[ui::FILE_TAB].is_some());
+            view.invalidate_commands();
+            assert!(GetCapture().is_null());
+            assert_ne!(generation(), queued);
+            let queued = generation();
+            SendMessageW(pressed, WM_LBUTTONDOWN, 1, 0);
+            assert_eq!(GetCapture(), pressed);
             s.nav.push(Page::Preview);
             view.show(ui::frame(&s, 1280, 800), false);
             assert!(GetCapture().is_null());

@@ -549,6 +549,7 @@ impl Pen<'_> {
     }
     pub(super) fn controller(&mut self, s: &State) -> f32 {
         let p = s.trial();
+        let single = s.nav.selected() < 4;
         let note = if s.required_control().is_some() {
             "Prueba pendiente"
         } else if p != s.prefs.profile {
@@ -560,7 +561,15 @@ impl Pen<'_> {
             s,
             "Mando",
             note,
-            &[(EXTRA, icons::ROTATE_CCW, "Probar valores iniciales")],
+            &[(
+                EXTRA,
+                icons::ROTATE_CCW,
+                if single {
+                    "Restablecer esta fila"
+                } else {
+                    "Restablecer todo el mando"
+                },
+            )],
         );
         let rows = [
             self.value(icons::CROSSHAIR, "Zona muerta", p.zone.label()),
@@ -575,7 +584,7 @@ impl Pen<'_> {
             ),
             row(
                 icons::ROTATE_CCW,
-                "Restablecer",
+                "Restablecer todo el mando",
                 Tail::Text(String::new()),
                 self.p.text,
             ),
@@ -594,7 +603,14 @@ impl Pen<'_> {
             ),
         ];
         let y = self.list(y, 0, &rows);
-        let y = self.setting_note(y, "Solo en el panel. A elige y B vuelve. Salir descarta.");
+        let y = self.setting_note(
+            y,
+            if single {
+                "La flecha restaura esta fila. B descarta los cambios."
+            } else {
+                "Solo en el panel. A elige y B descarta los cambios."
+            },
+        );
         self.legend(s, y)
     }
     pub(super) fn pad_test(&mut self, s: &State) -> f32 {
