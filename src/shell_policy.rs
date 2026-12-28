@@ -53,7 +53,7 @@ impl Report {
     pub fn rows(self) -> [(&'static str, &'static str); 4] {
         use crate::rescue::Desktop;
         let mut rows = [
-            ("Inicio de sesión", "—"),
+            ("Escritorio de la cuenta", "—"),
             ("Explorer", "—"),
             ("Bandeja", "—"),
             ("Supervisor", "—"),
@@ -94,7 +94,7 @@ impl Report {
                 explorer: Desktop::Ready,
                 supervised: true,
                 own_tray: false,
-            } => "Ensayo con Explorer",
+            } => "Escritorio con Explorer",
             Report::Observed {
                 policy: Policy::Package,
                 explorer: Desktop::Absent,
@@ -116,7 +116,7 @@ fn desktop_reading_distinguishes_ownership_from_a_recovery_test() {
         own_tray,
     };
     let normal = sample(Policy::Default, Desktop::Ready, true, false);
-    assert_eq!(normal.title(), "Ensayo con Explorer");
+    assert_eq!(normal.title(), "Escritorio con Explorer");
     assert_eq!(normal.rows()[2].1, "Explorer");
     let own = sample(Policy::Package, Desktop::Absent, true, true);
     assert_eq!(own.title(), "Escritorio alternativo");

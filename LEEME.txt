@@ -47,7 +47,7 @@ PROBAR EL ESCRITORIO
 
 En Ajustes toca «Probar escritorio». Lee el aviso y elige «Probar».
 También puedes abrir Escritorio.exe con el panel cerrado. Aparecen el
-reloj, Biblioteca, Ventanas, Archivos, Ajustes y «Salir del ensayo».
+reloj, Biblioteca, Ventanas, Archivos, Ajustes y «Salir o apagar».
 Las aplicaciones y los archivos son reales. Las preferencias y los
 cambios en archivos, favoritos y biblioteca se conservan. Explorer y el
 inicio de sesión siguen como estaban.
@@ -72,7 +72,7 @@ inicio de sesión siguen como estaban.
   accesos sin icono conservan su sitio.
 • Izquierda y derecha recorren una fila. Arriba y abajo cambian de fila.
   Tab y Mayús + Tab o RB y LB recorren todos los botones. Fin lleva a
-  «Salir del ensayo». X o F2 abre la bandeja. Y o F1 abre la ayuda.
+  «Salir o apagar». X o F2 abre la bandeja. Y o F1 abre la ayuda.
 • En Ajustes → Preferencias toca el icono de imagen o pulsa X o F2.
   Cada pulsación cambia el tema de Inicio y el color de los controles.
   Puedes elegir Automático, Cobalto, Jade, Ámbar o Grafito. Automático
@@ -92,13 +92,24 @@ inicio de sesión siguen como estaban.
   «Archivos».
   Las seis carpetas de la biblioteca se abren en el panel. Las apps de
   Microsoft Store compatibles usan el identificador de Windows.
-• En Ajustes → Estado del escritorio pulsa Actualizar o F5. Comprueba
-  qué se abrirá al iniciar sesión, si responden Explorer y el supervisor
-  y de quién es la bandeja. «Ensayo con Explorer» es el estado normal.
-  Cada medida confirmada lleva un número y la hora de la consulta.
-  La lectura no cambia ajustes ni prueba la recuperación.
-• Sal con «Salir del ensayo» en Inicio o Ajustes, o Ctrl + Mayús + F11. Este
-  atajo pertenece a un proceso independiente que solo dura el ensayo.
+• En Ajustes → Estado del escritorio pulsa X, F5 o el botón de la esquina
+  para repetir la lectura. Dice cuál es el escritorio de la cuenta, si
+  responden Explorer y el supervisor y de quién es la bandeja. Lo normal
+  es «Escritorio con Explorer». Cada medida confirmada lleva un número y
+  la hora de la consulta. La lectura no prueba la recuperación.
+• En esa misma página, «Abrir al iniciar sesión» hace que el escritorio
+  se abra solo en tu cuenta. Está apagado mientras no lo actives. Deja un
+  acceso directo a Escritorio.exe en tu carpeta Inicio de Windows, como
+  otros programas que se abren solos, y lo quita al desactivarlo. También
+  puedes hacerlo en Configuración → Aplicaciones → Inicio. Si lo apagas
+  allí, el panel lo dice y te lleva a ese ajuste. Desactívalo antes de
+  borrar la carpeta del panel. Al estrenar una versión, púlsalo en ella
+  para que sea la que se abra.
+• Sal con «Salir o apagar» en Inicio o Ajustes. «Salir del escritorio»
+  vuelve al de Windows. «Apagar o reiniciar…» abre el diálogo de Windows,
+  que es quien lo hace cuando lo confirmas. El panel no apaga nada.
+• También puedes salir con Ctrl + Mayús + F11, sin preguntas. Ese atajo
+  pertenece a un proceso independiente que solo dura el ensayo.
   Si el atajo ya está ocupado, el ensayo no empieza. Al salir, el panel
   intenta devolver el foco a la ventana que cubrió al entrar. Si cambias
   de aplicación o bloqueas la consola, deja la elección a Windows.
@@ -106,7 +117,7 @@ inicio de sesión siguen como estaban.
   Si no sale, intenta minimizar sus ventanas visibles, incluida la barra.
   Cuando faltan tanto el escritorio como la barra de Windows, intenta
   abrir Explorer una vez. Si el supervisor termina, el panel también
-  comprueba el escritorio al salir. Ninguno cambia el inicio de sesión.
+  comprueba el escritorio al salir. Ninguno cambia el shell de la cuenta.
 • Si falla el ensayo, abre el Administrador de tareas con Ctrl + Alt +
   Supr. Usa «Ejecutar nueva tarea» para abrir explorer.exe sin elevar
   permisos. Si Explorer se está recuperando, espera a que vuelva la barra.
@@ -343,11 +354,11 @@ En Ventanas toca la carpeta. Con el mando entra en Favoritos y elige
   mitad de un traslado o de un envío a la Papelera, se detiene. Al
   volver, el panel dice en qué quedó y deja deshacer lo ya hecho.
 • Mientras copia o extrae puedes navegar, buscar y abrir archivos, pero
-  no confirmar otro cambio. «Salir del panel», «Salir del ensayo» y
-  probar el escritorio avisan de que hay una copia o una extracción en
-  curso: espera o cancélala antes. Fuera del ensayo pasa lo mismo al
-  abrir un juego, o un acceso directo a un juego, porque para eso se
-  cierra el panel.
+  no confirmar otro cambio. «Salir del panel», «Salir del escritorio»,
+  «Apagar o reiniciar…» y probar el escritorio avisan de que hay una
+  copia o una extracción en curso: espera o cancélala antes. Fuera del
+  ensayo pasa lo mismo al abrir un juego, o un acceso directo a un juego,
+  porque para eso se cierra el panel.
 • La copia y la extracción se cortan si las cancelas, si abres Cometa o
   si el panel se cierra. Alt + F4 y Ctrl + Mayús + F11 lo cierran sin
   preguntar.
@@ -568,8 +579,9 @@ y solo se usan si la política de ejecución ya lo permite.
 El primero exige las once entradas en SHA256SUMS.txt y comprueba los
 archivos. También muestra datos locales del equipo.
 El acceso directo del panel es manual, sin inicio automático. Para retirar
-el panel, sal, vuelve al perfil original, quita el acceso si lo creaste y
-retira la carpeta extraída. Los favoritos y las preferencias están en
+el panel, desactiva «Abrir al iniciar sesión» si lo usas, sal, vuelve al
+perfil original, quita el acceso si lo creaste y retira la carpeta
+extraída. Los favoritos y las preferencias están en
 %LOCALAPPDATA%\LegionPanel. Para restablecer solo la biblioteca, con
 el panel cerrado cambia el nombre de library.txt. Se conserva favorites.txt.
 

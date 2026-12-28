@@ -647,7 +647,7 @@ pub fn themed(
         if exit {
             let size = h * 0.29;
             let start = cx - (h * 0.58 + measure(Semi, size, action.label(pins))) / 2.;
-            c.icon(icons::LOG_OUT, h * 0.39, start + h * 0.19, cy, ink);
+            c.icon(icons::POWER, h * 0.39, start + h * 0.19, cy, ink);
             c.text(Semi, size, start + h * 0.58, cy, ink, action.label(pins));
         } else {
             let (page, _) = LINKS[i];

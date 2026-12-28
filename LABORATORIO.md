@@ -28,7 +28,7 @@ La medida **equipo** solo lee la arquitectura, la edición, la compilación y la
 | Antes de abrir el panel | `.\Laboratorio.exe base` | Explorer responde, sin ventanas del panel ni sustitución configurada. |
 | Antes de abrir el panel, con los desplegables cerrados | `.\Laboratorio.exe bandeja` | Lo anterior y al menos un botón compatible estable. |
 | Abre `Escritorio.exe`. Cierra el menú superpuesto y mantén visibles Inicio y la barra | `.\Laboratorio.exe ensayo` | Explorer sigue respondiendo. El panel, Inicio y la barra pertenecen al mismo proceso supervisado. |
-| Tras elegir «Salir del ensayo» | `.\Laboratorio.exe base` | Explorer responde y ya no hay ventanas del panel. |
+| Tras elegir «Salir o apagar» y «Salir del escritorio» | `.\Laboratorio.exe base` | Explorer responde y ya no hay ventanas del panel. |
 | Repite el ensayo y sal con Ctrl + Mayús + F11 | `.\Laboratorio.exe base` | El mismo resultado. Prueba también Inicio y una carpeta de Windows. |
 
 Durante el ensayo, **Ajustes → Estado del escritorio** contrasta dos muestras del sistema. Pulsa Actualizar o F5 para repetir la consulta. Cada resultado confirmado muestra el número de lectura y la hora. Una consulta fallida oculta la hora anterior. Esta vista comprueba si el proceso supervisor sigue vivo. Para comprobar la propia salida de emergencia hay que utilizar el atajo.

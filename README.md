@@ -26,7 +26,7 @@
 1. Cierra Cometa si la usas, incluido el modo demo. Descarga el [ZIP del panel](https://github.com/josete734/legion-panel/releases/download/v0.14.1/Legion-Panel-0.14.1-win-x64.zip) y compara su [SHA-256](https://github.com/josete734/legion-panel/releases/download/v0.14.1/Legion-Panel-0.14.1-win-x64.zip.sha256) antes de extraerlo en una carpeta nueva. Mantén activas las protecciones de Windows.
 2. Con ambos mandos conectados y el modo FPS desactivado, abre `Practicar.exe`. Comprueba los controles y las zonas táctiles. Sal con Esc.
 3. Abre `legion-panel.exe` sin elevar permisos. Mueve la selección con la cruceta, pulsa **A** para entrar y **B** para volver. También puedes tocar la pantalla.
-4. En **Ajustes → Preferencias** activa la barra y elige sus accesos. Para ver el escritorio de la portada, entra en **Ajustes → Probar escritorio**. Al terminar elige **Salir del ensayo**.
+4. En **Ajustes → Preferencias** activa la barra y elige sus accesos. Para ver el escritorio de la portada, entra en **Ajustes → Probar escritorio**. Al terminar elige **Salir o apagar → Salir del escritorio**.
 
 <details>
 <summary>Verificar la descarga y retirar el panel</summary>
@@ -140,14 +140,14 @@ Una ventana del panel tapa la barra de tareas de Windows y la barra del panel oc
 
 | Estado del escritorio | Copia en curso |
 |:---|:---|
-| [![El ensayo comprueba el inicio de sesión, Explorer, la bandeja y el supervisor](assets/desktop-status.webp)](assets/desktop-status.webp) | [![Copia al 64 por ciento, con destino Imágenes y las opciones Volver y Cancelar copia](assets/copying.webp)](assets/copying.webp) |
-| En **Ajustes → Estado del escritorio**, pulsa **F5** para ver una nueva lectura con su hora. Explorer sigue a cargo de la sesión. Puedes salir con **Ctrl + Mayús + F11**. | **Volver** está seleccionado y no cancela la copia. El porcentaje se calcula con los bytes. Si copias varios elementos, cada uno cuenta por igual. Antes de dar por terminada una carpeta, el panel vuelve a comprobar el origen y el destino. |
+| [![Escritorio de la cuenta, Explorer, bandeja y supervisor, con «Abrir al iniciar sesión» activado](assets/desktop-status.webp)](assets/desktop-status.webp) | [![Copia al 64 por ciento, con destino Imágenes y las opciones Volver y Cancelar copia](assets/copying.webp)](assets/copying.webp) |
+| En **Ajustes → Estado del escritorio**, activa **Abrir al iniciar sesión** si quieres que el escritorio se abra solo. Explorer sigue a cargo de la sesión. **F5** repite la lectura y **Ctrl + Mayús + F11** sale. | **Volver** está seleccionado y no cancela la copia. El porcentaje se calcula con los bytes. Si copias varios elementos, cada uno cuenta por igual. Antes de dar por terminada una carpeta, el panel vuelve a comprobar el origen y el destino. |
 
 **La bandeja tiene dos modos.** Con Explorer activo puedes consultar los botones visibles compatibles de Windows. El receptor alternativo solo se inicia bajo una configuración de escritorio específica y sin las dos ventanas del shell de Windows. Se ha probado la recepción de iconos entre dos procesos en un escritorio aislado. La prueba visual [Bandeja sin Explorer](BANDEJA.md) se [descarga aparte](https://github.com/josete734/legion-panel/releases/download/v0.14.1/Legion-Bandeja-0.14.1-win-x64.zip).
 
 **Aún necesitas Explorer.** Queda pendiente comprobar un inicio de sesión real sin él y la recuperación tras fallos. El receptor permite volver a ventanas existentes. Faltan menús de terceros, aplicaciones que solo tienen icono y avisos emergentes. Archivos no borra para siempre ni gestiona rutas de red. Consulta los [límites de Archivos](LEEME.txt) y el [protocolo de recuperación](LABORATORIO.md).
 
-**No configures el panel como único escritorio de la cuenta.** El paquete no cambia el inicio de sesión ni crea servicios.
+**No configures el panel como único escritorio de la cuenta.** El paquete no cambia el shell de Windows ni crea servicios. Solo se abre al iniciar sesión si lo activas, con un acceso directo en tu carpeta Inicio que quitas desde el panel o desde Windows. Para apagar o reiniciar abre el diálogo de Windows: no lo hace por su cuenta.
 
 ---
 

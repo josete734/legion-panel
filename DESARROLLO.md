@@ -170,7 +170,11 @@ Usa una sesión local desbloqueada, con Explorer y las protecciones de Windows a
 
 ## Recuperación
 
-El [supervisor](src/recovery.rs) registra Ctrl + Mayús + F11 antes de iniciar el ensayo. Exige que respondan tanto el panel como Inicio. Si el cierre solicitado no progresa, intenta minimizar sus ventanas. Para un escritorio alternativo, una [señal independiente](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw) puede retirar el receptor propio aunque la interfaz se quede bloqueada. El [diagnóstico](src/rescue.rs) comprueba la identidad y la respuesta del escritorio y la barra. Si ambos faltan, el modo de rescate puede solicitar un único inicio de Explorer. En un escritorio alternativo, el supervisor espera a que termine un vuelo con Cometa antes de devolver Explorer. El programa no configura el inicio de sesión.
+El [supervisor](src/recovery.rs) registra Ctrl + Mayús + F11 antes de iniciar el ensayo. Exige que respondan tanto el panel como Inicio. Si el cierre solicitado no progresa, intenta minimizar sus ventanas. Para un escritorio alternativo, una [señal independiente](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw) puede retirar el receptor propio aunque la interfaz se quede bloqueada. El [diagnóstico](src/rescue.rs) comprueba la identidad y la respuesta del escritorio y la barra. Si ambos faltan, el modo de rescate puede solicitar un único inicio de Explorer. En un escritorio alternativo, el supervisor espera a que termine un vuelo con Cometa antes de devolver Explorer. El programa no configura el shell de la cuenta.
+
+**Abrir al iniciar sesión es un acceso directo, no un cambio del sistema.** [startup.rs](src/startup.rs) guarda `Legion Panel.lnk` en la carpeta Inicio del usuario, con `Escritorio.exe` como destino y sin argumentos. Windows lo muestra en sus aplicaciones de inicio y puede desactivarlo; el panel lee ese estado del registro sin escribirlo. Un acceso con ese nombre que abra otra cosa no se toca. Solo se cambia si sigue como estaba en pantalla al pulsarlo.
+
+**Apagar lo hace Windows.** «Apagar o reiniciar…» llama a [`ShutdownWindows`](https://learn.microsoft.com/en-us/windows/win32/shell/shell-shutdownwindows), que abre el diálogo de Explorer. [package.py](scripts/package.py) sigue rechazando cualquier ejecutable que importe las funciones para cerrar la sesión o apagar.
 
 Esta comprobación es de solo lectura y devuelve un código de salida.
 
