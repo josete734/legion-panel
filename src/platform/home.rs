@@ -180,10 +180,14 @@ fn place(taskbar: bool) -> Option<(Rect, i32)> {
     }
     let screen = from_rect(info.rcMonitor);
     let work = clipped_area(info.rcMonitor, info.rcWork)?;
-    let area = Rect::new(work.x, work.y, work.w, screen.bottom() - work.y);
     let shown = taskbar.then(|| super::cover::taskbar(screen)).flatten();
-    let bars = reserved_height(screen.w, screen.h) + shown.map_or(0, |(_, h)| h);
-    Some((area, area.h - bars))
+    Some(home_bounds(screen, work, shown.map_or(0, |(_, h)| h)))
+}
+
+fn home_bounds(screen: Rect, work: Rect, taskbar_height: i32) -> (Rect, i32) {
+    let area = Rect::new(work.x, work.y, work.w, screen.bottom() - work.y);
+    let bars = reserved_height(screen.w, screen.h) + taskbar_height;
+    (area, area.h - bars)
 }
 
 fn clipped_area(screen: RECT, work: RECT) -> Option<Rect> {
@@ -894,6 +898,28 @@ mod tests {
         );
         assert_eq!(clipped_area(screen, RECT::default()), None);
         assert_eq!(clipped_area(RECT::default(), screen), None);
+    }
+
+    #[test]
+    fn folding_does_not_move_home_when_windows_returns_the_bottom_rows() {
+        for (w, h) in [(2560, 1586), (2560, 1600), (1600, 2560), (1280, 800)] {
+            let screen = Rect::new(0, 0, w, h);
+            let dock = reserved_height(w, h);
+            for taskbar in [0, 48] {
+                let area = Rect::new(12, 16, w - 24, h - 16);
+                let expected = (area, area.h - dock - taskbar);
+                // While the AppBar changes, Windows can report either
+                // endpoint, or an intermediate work area for one frame.
+                for reserved in [dock, 48, 0, 48, dock] {
+                    let work = Rect {
+                        h: area.h - taskbar - reserved,
+                        ..area
+                    };
+                    let work = clipped_area(rect(screen), rect(work)).unwrap();
+                    assert_eq!(home_bounds(screen, work, taskbar), expected);
+                }
+            }
+        }
     }
 
     #[test]
