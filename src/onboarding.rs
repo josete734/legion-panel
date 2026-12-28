@@ -793,6 +793,29 @@ mod tests {
     }
 
     #[test]
+    fn reporting_previous_practice_never_selects_the_reused_audio_button() {
+        for touch in [false, true] {
+            let mut guide = started();
+            guide.command(Command::Next);
+            let button = CARD + 2;
+            assert!(guide.focus(button));
+            assert_eq!(guide.selected(), Some(Command::Remember));
+            assert_eq!(guide.pointer(button, touch), Effect::Refresh);
+            assert_eq!(guide.step, Step::Sound);
+            assert_eq!(guide.commands()[button - CARD], Command::Play);
+            assert_eq!(guide.selected(), Some(Command::Next));
+            assert_eq!(guide.act(Action::Confirm), Effect::Refresh);
+            assert_eq!(guide.step, Step::Summary);
+            assert_eq!(guide.sound, Sound::Idle);
+            assert_eq!(guide.speaker, Check::Pending);
+            assert_eq!(guide.microphone, Check::Pending);
+            assert_eq!(guide.pad(), Check::Reported);
+            assert_eq!(guide.touch(), Check::Reported);
+            assert!(guide.link.is_none());
+        }
+    }
+
+    #[test]
     fn tab_then_arrow_or_pad_move_one_selection_and_leave_voice_explicit() {
         let mut g = started();
         g.command(Command::Next);

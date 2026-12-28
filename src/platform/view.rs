@@ -371,13 +371,19 @@ impl View {
 
     /// One native button per target: it takes the touch and has a name to read.
     fn arrange(&mut self, old: &[Target], new: &[Target]) {
+        // Windows also gives BUTTON focus after a pointer press. Release it
+        // before a reused HWND is renamed, not only when it disappears.
+        let focus = unsafe { GetFocus() };
+        if !focus.is_null()
+            && let Some(previous) = old.iter().find(|t| self.children[t.id] == focus)
+            && !new.iter().any(|t| previous.same_command(t))
+        {
+            self.clear_tab();
+        }
         for t in old.iter().filter(|t| new.iter().all(|n| n.id != t.id)) {
             let h = self.children[t.id];
             self.areas[t.id] = None;
             unsafe {
-                if GetFocus() == h && GetForegroundWindow() == self.hwnd {
-                    SetFocus(self.hwnd);
-                }
                 ShowWindow(h, SW_HIDE);
                 SetWindowTextW(h, w!(""));
             }
@@ -410,23 +416,27 @@ impl View {
         advance_generation();
     }
 
-    /// An owner-drawn child can be reused for a different command. Return
-    /// focus to this window only if we still own it, never across apps.
+    /// The Tab ring and Win32 keyboard focus have different lifetimes.
+    /// A mouse or touch press clears the ring but can still focus a child.
     pub(super) fn clear_tab(&mut self) {
-        if !std::mem::take(&mut self.tabbing) {
-            return;
-        }
+        // SAFETY: all handles are borrowed, on the window's own UI thread.
         unsafe {
-            let focus = GetFocus();
-            if !focus.is_null()
-                && self.children.contains(&focus)
-                && GetForegroundWindow() == self.hwnd
-                && IsChild(self.hwnd, focus) != 0
-            {
-                SetFocus(self.hwnd);
+            if let Some(owner) = self.focus_owner(GetForegroundWindow(), GetFocus()) {
+                SetFocus(owner);
             }
         }
-        self.mark();
+        if std::mem::take(&mut self.tabbing) {
+            self.mark();
+        }
+    }
+
+    fn focus_owner(&self, foreground: HWND, focus: HWND) -> Option<HWND> {
+        (!focus.is_null()
+            && !self.hwnd.is_null()
+            && foreground == self.hwnd
+            && self.children.contains(&focus)
+            && unsafe { IsChild(self.hwnd, focus) != 0 })
+        .then_some(self.hwnd)
     }
 
     fn cancel_press(&mut self) {
@@ -752,6 +762,67 @@ mod tests {
             assert_eq!(view.card_ready(), calm);
             view.presented = 1.8;
             assert!(view.card_ready());
+        }
+    }
+
+    #[test]
+    #[ignore = "Checks pointer focus with real BUTTON handles under a hidden parent"]
+    fn a_reused_control_drops_pointer_focus_without_stealing_it_from_another_window() {
+        use legion_panel::{
+            onboarding::{Command, Guide, Step},
+            ui::{CARD, DARK},
+        };
+        // SAFETY: only create controls under a private, unshown parent.
+        // Supply the foreground handles to the decision without activating it.
+        unsafe {
+            let parent = CreateWindowExW(
+                0,
+                w!("STATIC"),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                640,
+                480,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            assert!(!parent.is_null());
+            let mut view = View::new(parent);
+            let mut guide = Guide::default();
+            guide.step = Step::Controls;
+            view.show(guide.frame(DARK, 1280, 800), false);
+            let id = CARD + 2;
+            let button = view.children[id];
+            assert!(!button.is_null());
+            assert_eq!(
+                view.frame.as_ref().unwrap().target(id).unwrap().name,
+                Command::Remember.label()
+            );
+            view.tabbing = true;
+            view.press(Some(button));
+            view.press(None);
+            assert!(!view.tabbing);
+            assert_eq!(view.focus_owner(parent, button), Some(parent));
+            assert_eq!(view.focus_owner(null_mut(), button), None);
+            assert_eq!(view.focus_owner(parent, parent), None);
+            assert_eq!(view.focus_owner(parent, null_mut()), None);
+            assert_eq!(view.focus_owner(parent, view.status), None);
+            let queued = generation();
+            guide.pointer(id, false);
+            view.show(guide.frame(DARK, 1280, 800), false);
+            assert_eq!(view.children[id], button);
+            assert_ne!(generation(), queued);
+            assert_eq!(
+                view.frame.as_ref().unwrap().target(id).unwrap().name,
+                Command::Play.label()
+            );
+            assert_eq!(guide.selected(), Some(Command::Next));
+            assert_eq!(view.areas[id], None);
+            assert_eq!(IsWindowVisible(parent), 0);
+            DestroyWindow(parent);
         }
     }
 
