@@ -988,9 +988,24 @@ impl Frame {
     }
 
     pub(crate) fn toast(&mut self, l: &Layout, text: &str) {
-        let sheet = toast(&self.palette, l, text);
+        let top = self
+            .islands
+            .iter()
+            .map(|i| i.shape.bounds().y)
+            .min()
+            .unwrap_or(l.h);
+        let mut sheet = toast(&self.palette, l, text, false);
+        let compact = l.margin + sheet.face.h as i32 + l.gap > top;
+        if compact {
+            sheet = toast(&self.palette, l, text, true);
+        }
         let (w, h) = (sheet.face.w as i32, sheet.face.h as i32);
-        let area = Rect::new((l.w - w) / 2, l.margin, w, h);
+        let y = if compact {
+            ((top - h) / 2).max(0)
+        } else {
+            l.margin
+        };
+        let area = Rect::new((l.w - w) / 2, y, w, h);
         let r = (h.min(l.pill) / 2) as f32;
         let away = -(h + l.margin) as f32 - 0.4 * l.unit as f32;
         let home = Shape::of(area, r).moved(0., away);
@@ -1013,8 +1028,7 @@ pub fn frame(s: &State, w: i32, h: i32) -> Frame {
     }
     if s.typing {
         // The text and what it finds, over the touch keyboard and under a notice.
-        let room = if notice.is_empty() { 0 } else { l.pill + l.gap };
-        l.top = Some(l.margin + room);
+        l.top = Some(l.unit * 4 / 5);
     }
     let p = s.colors();
     let mut out = Frame::new(w, h, l.unit, p);
@@ -1022,6 +1036,7 @@ pub fn frame(s: &State, w: i32, h: i32) -> Frame {
         Page::Library if s.nav.grid() => 1 + s.nav.start() * 2,
         Page::Library => s.nav.start() * 2,
         Page::Files => s.file_tabs.scene(&s.files, s.nav.start()),
+        Page::Confirm if s.work.reviewing() => 1,
         Page::Preview => s.preview_index().unwrap_or_default(),
         // Loading has no actions. Give results a separate scene so the
         // incoming buttons stay inert until their labels become readable.
@@ -2771,6 +2786,53 @@ impl<'a> Pen<'a> {
         self.legend(s, bottom)
     }
 
+    fn file_review(&mut self, s: &State, review: &crate::tasks::Review) -> f32 {
+        let mut extras = Vec::new();
+        if review.can_step(true) {
+            extras.push((
+                NEXT_PAGE,
+                icons::CHEVRON_RIGHT,
+                "Siguiente parte o elemento",
+            ));
+        }
+        if review.can_step(false) {
+            extras.push((PREV_PAGE, icons::CHEVRON_LEFT, "Parte o elemento anterior"));
+        }
+        let title = review.title();
+        let top = self.header(s, &title, "", &extras);
+        let pad = self.px(PAD);
+        let body = Shape::new(pad, top, self.w - 2. * pad, self.px(5.15), self.px(ROUND));
+        self.plate(body, self.p.inner);
+        for (i, line) in review.visible().iter().enumerate() {
+            let cy = top + self.px(0.39 + 0.36 * i as f32);
+            self.c
+                .text(Medium, self.u * 0.24, 2. * pad, cy, self.p.text, line);
+        }
+        let y = top + body.h + self.px(GUTTER);
+        let action = review.action();
+        let details = review.visible().join(" ");
+        for (i, label) in ["Cancelar", &action].into_iter().enumerate() {
+            let b = self.tile(i, 2, y, self.px(1.));
+            let (fill, ink) = if i == 0 {
+                (self.p.button, self.p.text)
+            } else {
+                (self.p.blue, self.p.on_blue)
+            };
+            self.plate(b, fill);
+            self.middle(
+                Semi,
+                0.26,
+                b.x + b.w / 2.,
+                y + b.h / 2.,
+                b.w - pad,
+                ink,
+                label,
+            );
+            self.item(i, b, format!("{label} · {title} · {details}"));
+        }
+        self.legend(s, y + self.px(1.))
+    }
+
     fn confirm(&mut self, s: &State) -> f32 {
         let Some(request) = &s.work.request else {
             return match &s.copy {
@@ -2786,6 +2848,9 @@ impl<'a> Pen<'a> {
                 "Mantén abierto el panel hasta que termine.",
             );
         }
+        if let Some(review) = s.work.review.as_ref().filter(|r| r.active) {
+            return self.file_review(s, review);
+        }
         let destination = s.files.trail();
         let source = request.transfer_source();
         let (title, name, detail, verb) = request.detail(&destination);
@@ -2794,7 +2859,18 @@ impl<'a> Pen<'a> {
         } else {
             ""
         };
-        let y = self.header(s, &title, note, &[]);
+        let details = [(EXTRA, icons::INFO, "Revisar nombres y rutas completos")];
+        let extras = if s.work.review.is_some() {
+            &details[..]
+        } else {
+            &[]
+        };
+        let verb = if s.work.review.as_ref().is_some_and(|r| r.required) {
+            "Revisar"
+        } else {
+            verb
+        };
+        let y = self.header(s, &title, note, extras);
         let pad = self.px(PAD);
         let cx = self.w * 0.5;
         let width = self.w - 4. * pad;
@@ -4272,6 +4348,10 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
         }
         Page::Name => return vec![(if s.keys { "Menú" } else { "A" }, "Continuar"), b],
         Page::Confirm if s.showing_copy() && !s.can_cancel_copy() => return vec![b],
+        Page::Confirm if s.work.reviewing() => return vec![("A", "Elegir"), b, ("LT RT", "Leer")],
+        Page::Confirm if s.work.review.is_some() && !s.work.busy => {
+            return vec![("A", "Elegir"), b, ("X", "Detalles")];
+        }
         Page::Confirm => {
             return if s.work.busy {
                 vec![]
@@ -4873,23 +4953,32 @@ pub(crate) fn thumbs(
 /// Lines of a notice, at most: a batch of thousands and why it stopped.
 const NOTICE: usize = 3;
 
-fn toast(p: &Palette, l: &Layout, text: &str) -> Sheet {
+fn toast(p: &Palette, l: &Layout, text: &str, compact: bool) -> Sheet {
     let u = l.unit as f32;
-    let size = 0.27 * u;
+    let size = if compact { 0.235 } else { 0.27 } * u;
     let max = (l.w - 2 * l.margin) as f32 - 1.3 * u;
-    let lines = wrap(Semi, size, text, max.min(9. * u), NOTICE);
+    let lines = if compact {
+        wrap(Semi, size, text, max.min(17. * u), 2)
+    } else {
+        wrap(Semi, size, text, max.min(9. * u), NOTICE)
+    };
     let wide = lines
         .iter()
         .map(|s| measure(Semi, size, s))
         .fold(0., f32::max);
-    let h = l.pill + (0.36 * u) as i32 * (lines.len() as i32 - 1).max(0);
+    let h = if compact {
+        (0.65 * u).ceil() as i32
+    } else {
+        l.pill + (0.36 * u) as i32 * (lines.len() as i32 - 1).max(0)
+    };
     let mut face = Image::new((wide + 1.16 * u).ceil() as i32, h, p.island);
     let mut pen = Pen::new(&mut face, p, u);
     let cy = h as f32 / 2.;
     pen.icon(icons::INFO, 0.38, pen.px(0.44), cy, p.blue);
-    let first = cy - (lines.len() - 1) as f32 * 0.18 * u;
+    let step = if compact { 0.30 } else { 0.36 } * u;
+    let first = cy - lines.len().saturating_sub(1) as f32 * step / 2.;
     for (i, line) in lines.iter().enumerate() {
-        let cy = first + i as f32 * 0.36 * u;
+        let cy = first + i as f32 * step;
         pen.c.text(Semi, size, pen.px(0.78), cy, p.text, line);
     }
     Sheet {
@@ -5158,13 +5247,13 @@ pub(crate) mod tests {
             );
             assert_eq!((a.face.w as i32, a.face.h as i32), (area.w, area.h));
             for b in &f.islands[..i] {
-                // Only a notice may lie over something else.
                 let apart = area.intersect(b.shape.bounds()).w == 0;
                 assert!(
-                    apart || a.key == Key::Toast,
-                    "{what} {:?} {:?}",
+                    apart,
+                    "{what} {:?} {:?} {area:?} {:?}",
                     a.key,
-                    b.key
+                    b.key,
+                    b.shape.bounds()
                 );
             }
         }
@@ -6875,6 +6964,11 @@ pub(crate) mod tests {
                     let count = s.items();
                     for at in [0, count / 2, count - 1] {
                         s.nav.select(at);
+                        s.notice = if at == count / 2 {
+                            "Se copiaron 19.998 de 20.000. «Itinerario de diciembre…pdf» supera el límite de 4 GB de esta unidad.".into()
+                        } else {
+                            String::new()
+                        };
                         let f = frame(&s, w, h);
                         let what = format!("{w}x{h} {page:?} {pad:?} {at}");
                         check(&f, &what);

@@ -458,10 +458,18 @@ impl Stage {
             target.h,
         );
         let area = moved.intersect(body.snapped());
-        if area.w * 3 < target.w * 2 || area.h * 3 < target.h * 2 {
+        if area.w * 3 < target.w * 2 || area.h * 3 < target.h * 2 || self.covered(area, now) {
             return Rect::default();
         }
         area
+    }
+
+    /// A spring can briefly cross a button even when both end layouts are
+    /// disjoint. Guard the whole button, including a press already in flight.
+    pub fn covered(&self, area: Rect, now: f64) -> bool {
+        self.pieces.iter().any(|p| {
+            p.key == Key::Toast && shape(p.body.state(now).0).bounds().intersect(area).w > 0
+        })
     }
 
     /// A tap on an arriving or departing card is not a tap on the desktop.

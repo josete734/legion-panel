@@ -479,6 +479,10 @@ impl Copying {
     }
 }
 
+#[path = "file_review.rs"]
+mod file_review;
+pub use file_review::Review;
+
 #[derive(Default)]
 pub struct Tasks {
     pub menu: Option<Menu>,
@@ -489,6 +493,7 @@ pub struct Tasks {
     pub rename: Option<Item>,
     pub name: String,
     pub request: Option<Request>,
+    pub review: Option<Review>,
     pub busy: bool,
 }
 impl Tasks {

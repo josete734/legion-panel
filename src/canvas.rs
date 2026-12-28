@@ -474,19 +474,62 @@ fn layout(face: Face, size: f32, s: &str, mut visit: impl FnMut(GlyphId, f32) ->
     let font = font(face).as_scaled(scale(face, size));
     let mut x = 0.;
     let mut last = None;
-    // shortcut: characters outside Latin, Greek and Cyrillic are skipped,
-    // load a system font when titles in other scripts matter.
-    for id in s.chars().map(|c| font.glyph_id(c)).filter(|id| id.0 != 0) {
+    let mut next = |id| {
         if let Some(last) = last {
             x += font.kern(last, id);
         }
         if !visit(id, x) {
-            return x;
+            return false;
         }
         x += font.h_advance(id);
         last = Some(id);
-    }
+        true
+    };
+    s.chars().all(|c| glyphs(face, c, &mut next));
     x
+}
+
+/// '<' and '>' cannot occur in a Win32 path component. A visible escape
+/// therefore cannot be confused with a literal part of another file name.
+fn codepoint(c: char) -> String {
+    format!("<U+{:04X}>", c as u32)
+}
+
+/// Also disambiguate look-alike letters, combining marks, non-ASCII spaces
+/// and private-use characters in the expanded file review.
+pub(crate) fn exact_label(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if c != ' ' && (c.is_whitespace() || c.is_control())
+            || matches!(c, '\u{ad}' | '\u{300}'..='\u{36f}' | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{e000}'..='\u{f8ff}'
+                | '\u{fe00}'..='\u{fe0f}' | '\u{feff}')
+            || font(Face::Medium).glyph_id(c).0 == 0
+        {
+            out.push_str(&codepoint(c));
+        } else {
+            out.push(c);
+            if c > '\u{ff}' {
+                out.push_str(&codepoint(c));
+            }
+        }
+    }
+    out
+}
+
+/// A glyph's advance and its paint must agree, including for unsupported
+/// scripts. Keep the original text everywhere outside the renderer.
+fn glyphs(face: Face, c: char, mut emit: impl FnMut(GlyphId) -> bool) -> bool {
+    let f = font(face);
+    let id = f.glyph_id(c);
+    if face == Face::Icon
+        || (id.0 != 0
+            && !matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}'
+        | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'))
+    {
+        return emit(id);
+    }
+    codepoint(c).chars().all(|c| emit(f.glyph_id(c)))
 }
 
 pub fn measure(face: Face, size: f32, s: &str) -> f32 {
@@ -542,11 +585,11 @@ pub(crate) fn excerpt_lines(size: f32, text: &str, width: f32, rows: usize) -> V
                 count = i + 1;
                 break;
             }
-            let id = font.glyph_id(c);
-            if id.0 != 0 {
+            glyphs(face, c, |id| {
                 x += prev.map_or(0., |p| font.kern(p, id)) + font.h_advance(id);
                 prev = Some(id);
-            }
+                true
+            });
             if c == ' ' && i > 0 {
                 space = Some(i + 1);
             }
@@ -813,7 +856,16 @@ mod tests {
         assert!(wrap(Face::Semi, 30., "  ", 100., 2).is_empty());
         assert!(legible("Año"));
         assert!(!legible(" 夜に 🔥"));
-        assert_eq!(measure(Face::Medium, em, "🔥"), 0.);
+        assert_eq!(
+            measure(Face::Medium, em, "🔥"),
+            measure(Face::Medium, em, "<U+1F525>")
+        );
+        assert!(measure(Face::Medium, em, "🔥") > 0.);
+        assert!(!can_review("A🔥"));
+        assert_eq!(exact_label("Viaje📷.jpg"), "Viaje<U+1F4F7>.jpg");
+        assert_ne!(exact_label("Café"), exact_label("Cafe\u{301}"));
+        assert_ne!(exact_label("a b"), exact_label("a\u{a0}b"));
+        assert_ne!(exact_label("a"), exact_label("а"));
     }
 
     #[test]

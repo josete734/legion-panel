@@ -34,3 +34,6 @@ pub mod tray_host;
 pub mod tray_image;
 pub mod tray_wire;
 pub mod ui;
+
+#[cfg(test)]
+mod legibility;

@@ -58,7 +58,12 @@ pub struct Layout {
 impl Layout {
     /// `touch` reserves both edges for the thumb buttons.
     pub fn build(w: i32, h: i32, touch: bool) -> Self {
-        let unit = ((w.max(h) * 10 + 94) / 190).min(h / 10).min(w / 8).max(1);
+        // Keep a permanent status lane even on ultra-wide displays. At 16:10
+        // the physical unit stays unchanged in both orientations.
+        let unit = ((w.max(h) * 10 + 94) / 190)
+            .min(h * 10 / 117)
+            .min(w / 8)
+            .max(1);
         let part = |percent: i32| (unit * percent / 100).max(1);
         let (margin, gap, pill) = (part(22), part(17), part(82));
         let upright = h > w;
@@ -71,7 +76,7 @@ impl Layout {
             gap,
             pill,
             card: part(if upright { 960 } else { 860 }).min(w - 2 * edges),
-            tall: h - 2 * margin - if upright { pill + gap } else { 0 },
+            tall: h - margin - part(80) - if upright { pill + gap } else { 0 },
             upright,
             top: None,
         }

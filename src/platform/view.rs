@@ -476,6 +476,15 @@ impl View {
     fn draw(&mut self) {
         self.dirty = false;
         let now = self.now();
+        let captured = unsafe { GetCapture() };
+        if !captured.is_null()
+            && let Some(id) = self.children.iter().position(|&h| h == captured)
+            && let (Some(area), Some(stage)) = (self.areas[id], &self.stage)
+            && stage.covered(area, now)
+        {
+            self.cancel_press();
+            advance_generation();
+        }
         let (Some(surface), Some(stage), Some(frame)) =
             (&mut self.surface, &mut self.stage, &self.frame)
         else {

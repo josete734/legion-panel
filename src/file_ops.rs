@@ -695,6 +695,11 @@ impl Undo {
         (summary(self.count(), one), to)
     }
 
+    pub(crate) fn review_step(&self, index: usize) -> (&Item, String) {
+        let step = self.earlier.get(index).unwrap_or(self);
+        (&step.current, step.description().1)
+    }
+
     /// How many items it puts back.
     pub fn count(&self) -> usize {
         1 + self.earlier.len()

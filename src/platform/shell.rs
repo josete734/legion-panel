@@ -2003,7 +2003,7 @@ impl Shell {
     }
     fn prepare(&mut self, request: Request) {
         self.typing(false);
-        self.s.work.request = Some(request);
+        self.s.work.prepare(request, &self.s.files.trail());
         // No release or delayed click from the source button can confirm.
         self.confirm_after = now() + 350;
         self.s.nav.push(Page::Confirm);
@@ -2217,6 +2217,12 @@ impl Shell {
             return self.cancel_copy();
         }
         if now() < self.confirm_after || !self.may_write() || self.s.work.busy {
+            return;
+        }
+        if self.s.work.intercept_confirmation() {
+            self.s.nav.select(0);
+            self.confirm_after = now() + 350;
+            self.rearm_pad();
             return;
         }
         let Some(request) = self.s.work.request.clone() else {
@@ -3078,6 +3084,12 @@ impl Shell {
     /// What X and the round button of the header do.
     fn context(&mut self) {
         match self.s.nav.page() {
+            Page::Confirm if !self.s.work.reviewing() && self.s.work.review.is_some() => {
+                self.s.work.begin_review();
+                self.s.nav.select(0);
+                self.confirm_after = now() + 350;
+                self.rearm_pad();
+            }
             Page::Controls => self.s.nav.push(Page::Tray),
             Page::Tray => {
                 self.next_details = 0;
@@ -3162,6 +3174,12 @@ impl Shell {
         }
         let page = self.s.nav.page();
         match a {
+            Action::PrevPage | Action::NextPage
+                if page == Page::Confirm && self.s.work.reviewing() =>
+            {
+                self.s.work.step_review(a == Action::NextPage);
+                self.confirm_after = now() + 350;
+            }
             Action::PrevPage | Action::NextPage | Action::Left | Action::Right
                 if page == Page::Preview =>
             {
