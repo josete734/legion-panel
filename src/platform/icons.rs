@@ -236,10 +236,13 @@ mod os {
             if self.worker.is_none() {
                 self.worker = self.start();
             }
-            if let Some((requests, _)) = &self.worker
-                && requests.send(source.clone()).is_ok()
-            {
-                self.pending.insert(source.clone());
+            if let Some((requests, _)) = &self.worker {
+                if requests.send(source.clone()).is_ok() {
+                    self.pending.insert(source.clone());
+                } else {
+                    // A failed COM startup must not strand every later icon.
+                    self.disconnect();
+                }
             }
         }
 
@@ -292,8 +295,13 @@ mod os {
                 } else {
                     left
                 };
-                let Ok(reply) = replies.recv_timeout(wait) else {
-                    break;
+                let reply = match replies.recv_timeout(wait) {
+                    Ok(reply) => reply,
+                    Err(RecvTimeoutError::Timeout) => break,
+                    Err(RecvTimeoutError::Disconnected) => {
+                        self.disconnect();
+                        break;
+                    }
                 };
                 let (source, found) = match reply {
                     Reply::Signals(signals) => {
@@ -312,6 +320,7 @@ mod os {
                     }
                     Reply::Same(source, key) => {
                         let Some(item) = self.found.get(&Source::Item(key)) else {
+                            self.pending.remove(&source);
                             continue;
                         };
                         let found = Found {
@@ -345,13 +354,43 @@ mod os {
             });
         }
 
+        fn disconnect(&mut self) {
+            self.worker = None;
+            self.pending.clear();
+        }
+
+        /// The worker remembers cache keys, so discard that generation too.
+        /// Leave window and task images intact. Pins may use either source.
+        pub fn compact(&mut self, sources: &[[Option<Source>; 2]], favorites: &[usize]) -> usize {
+            self.poll();
+            self.disconnect();
+            let pinned: HashSet<_> = favorites
+                .iter()
+                .filter_map(|&i| sources.get(i))
+                .flatten()
+                .flatten()
+                .collect();
+            let mut removed = 0;
+            self.found.retain(|source, found| {
+                let keep = match source {
+                    Source::Item(_) => pinned.contains(source),
+                    Source::FileType(_) => false,
+                    _ => true,
+                };
+                removed += usize::from(!keep && found.icon.is_some());
+                keep
+            });
+            self.pending.shrink_to_fit();
+            self.found.shrink_to_fit();
+            removed
+        }
+
         /// The queue and late results of the worker die with its channels, a stuck
         /// one is left behind, and no idle COM apartment outlives the panel. What
         /// the bar shows stays, so that it comes back whole.
         pub fn retire(&mut self) {
             self.poll();
-            self.worker = None;
-            self.pending.clear();
+            self.disconnect();
             self.found.retain(|source, found| match source {
                 // A missing image may become available on the next open.
                 Source::Task { .. } | Source::Item(_) => found.icon.is_some(),
@@ -422,6 +461,54 @@ mod os {
         }
         // SAFETY: balances the successful initialisation; all COM objects are gone.
         unsafe { CoUninitialize() };
+    }
+
+    #[test]
+    fn compact_discards_browsed_images_and_stale_replies_but_keeps_live_and_pinned_images() {
+        let mut icons = Icons::new(null_mut(), 0);
+        let (send, receive) = mpsc::channel();
+        let (write, read) = mpsc::channel();
+        icons.worker = Some((send, read));
+        let make = || Found {
+            name: None,
+            icon: Some(Rc::new(Image::new(128, 128, 0xffaa_bbcc))),
+        };
+        let sources: Vec<_> = (0..100)
+            .map(|i| [Some(Source::Item(format!("app-{i}"))), None])
+            .collect();
+        let mut weak = Vec::new();
+        for id in sources.iter().flatten().flatten() {
+            let item = make();
+            weak.push(Rc::downgrade(item.icon.as_ref().unwrap()));
+            icons.found.insert(id.clone(), item);
+        }
+        let task = Source::Task { hwnd: 2, pid: 3 };
+        let visible = Source::Window { hwnd: 4, pid: 5 };
+        for id in [task.clone(), visible.clone(), Source::FileType("pdf")] {
+            icons.found.insert(id, make());
+        }
+        icons.pending.insert(Source::Signals);
+        assert_eq!(icons.compact(&sources, &[0, 99, usize::MAX]), 99);
+        assert!(icons.pending.is_empty() && icons.worker.is_none());
+        assert_eq!(weak.iter().filter(|w| w.upgrade().is_some()).count(), 2);
+        assert!(weak[0].upgrade().is_some() && weak[99].upgrade().is_some());
+        assert!(icons.get(&task).is_some() && icons.get(&visible).is_some());
+        assert!(write.send(Reply::Running(vec![])).is_err());
+        assert!(receive.recv().is_err());
+        assert_eq!(icons.compact(&sources, &[0, 99]), 0);
+    }
+
+    #[test]
+    fn a_dead_worker_does_not_leave_images_pending_forever() {
+        let mut icons = Icons::new(null_mut(), 0);
+        let (send, receive) = mpsc::channel();
+        let (write, read) = mpsc::channel();
+        icons.worker = Some((send, read));
+        icons.ask(&Source::Signals);
+        assert!(icons.pending.contains(&Source::Signals));
+        drop((receive, write));
+        assert!(!icons.poll());
+        assert!(icons.worker.is_none() && icons.pending.is_empty());
     }
 
     /// COM and shell extensions may create windows on an STA thread; left unpumped

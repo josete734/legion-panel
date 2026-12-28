@@ -269,7 +269,7 @@ impl Pen<'_> {
             })
             .unwrap_or_else(|| "—".into());
         let rows = [
-            self.toggle(icons::ZAP, "Modo ligero", s.prefs.lightweight),
+            self.toggle(icons::ZAP, "Optimizar panel", s.prefs.lightweight),
             self.value(icons::FOLDER, "Revisar temporales", &space),
             row(
                 icons::SQUARE_ARROW_OUT_UP_RIGHT,
@@ -281,7 +281,11 @@ impl Pen<'_> {
         ];
         let y = self.list(y + h + self.px(GUTTER), 0, &rows);
         let note = if s.nav.selected() == 0 && report.is_some_and(|r| r.result.is_none()) {
-            "Ligero reduce lecturas, miniaturas y movimiento."
+            if s.prefs.lightweight {
+                "Modo ligero activo. Toca otra vez para desactivarlo."
+            } else {
+                "Reduce caché, miniaturas, lecturas y movimiento."
+            }
         } else {
             &m.status()
         };

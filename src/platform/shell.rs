@@ -1297,6 +1297,9 @@ impl Shell {
         self.view.clear();
         // The bar comes back with what it knew, and asks for the rest at once.
         self.icons.retire();
+        if self.s.prefs.lightweight {
+            self.trim_images();
+        }
         if self.s.volume.is_some() {
             self.icons.signals.sound = self.s.volume;
         }
@@ -2823,16 +2826,35 @@ impl Shell {
         changed
     }
 
+    fn trim_images(&mut self) -> usize {
+        let pins = &self.s.favorites;
+        for (i, icon) in self.s.icons.iter_mut().enumerate() {
+            if !pins.contains(&i) {
+                *icon = None;
+            }
+        }
+        self.s.file_icons.clear();
+        legion_panel::canvas::forget_glyphs();
+        self.icons.compact(&self.sources, pins)
+    }
+
     fn maintenance_option(&mut self, i: usize) {
         match i {
             0 => {
                 self.s.prefs.lightweight = !self.s.prefs.lightweight;
                 (self.next_update, self.next_signals, self.next_tasks) = (0, 0, 0);
-                self.tell(if self.s.prefs.lightweight {
-                    "Modo ligero activo. Se conservan tus preferencias."
+                if self.s.prefs.lightweight {
+                    let removed = self.trim_images();
+                    match removed {
+                        0 => self.tell("Modo ligero activo. Tus archivos se conservan."),
+                        1 => self.tell("Modo ligero activo. Se retiró un icono de la caché."),
+                        n => self.tell(&format!(
+                            "Modo ligero activo. Se retiraron {n} iconos de la caché."
+                        )),
+                    }
                 } else {
-                    "Se ha restaurado tu configuración."
-                });
+                    self.tell("Se ha restaurado tu configuración.");
+                }
                 self.save();
             }
             1 if self
@@ -4496,6 +4518,26 @@ fn save_preferences(p: &Preferences) -> bool {
 mod tests {
     use super::*;
     use legion_panel::files::Stop;
+
+    #[test]
+    fn trimming_inactive_images_keeps_pin_order_and_file_sessions() {
+        let mut shell = Shell::new(null_mut(), false);
+        let image = std::rc::Rc::new(legion_panel::canvas::Image::new(32, 32, 0xffaa_bbcc));
+        shell.s.icons = vec![Some(image.clone()); shell.s.catalog.len()];
+        shell.s.favorites = vec![2, 0];
+        shell.s.file_icons.insert("pdf", image.clone());
+        let pins = shell.pins();
+        let saved = shell.s.prefs.clone();
+        let page = shell.s.nav.page();
+        shell.trim_images();
+        assert_eq!(shell.pins(), pins);
+        assert_eq!(shell.s.icons.iter().flatten().count(), 2);
+        assert!(shell.s.file_icons.is_empty());
+        assert_eq!(shell.s.favorites, [2, 0]);
+        assert_eq!(shell.s.prefs, saved);
+        assert_eq!(shell.s.nav.page(), page);
+    }
+
     #[test]
     fn standalone_dock_collects_start_after_the_overlay_closes() {
         let mut shell = Shell::new(std::ptr::null_mut(), false);
