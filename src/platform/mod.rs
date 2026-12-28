@@ -1,5 +1,7 @@
 mod cover;
 mod dock;
+mod duplex;
+mod edge;
 mod floating;
 mod home;
 mod icons;
@@ -420,6 +422,7 @@ fn message_loop(
                         dock.before_capture();
                         shell.open_at(
                             (event == Event::Tray).then_some(legion_panel::panel::Page::Tray),
+                            home.as_mut(),
                         );
                     }
                     Event::Exit => {
@@ -440,8 +443,9 @@ fn message_loop(
                     floating = None;
                     match action {
                         HomeAction::Open(page) => {
-                            dock.before_capture();
-                            shell.open_at(Some(page));
+                            // Home supplies its own background. Leave the bar
+                            // visible until the complete menu is presented.
+                            shell.open_at(Some(page), home.as_mut());
                         }
                         HomeAction::Favorite(slot) => {
                             if let Some(index) = home
@@ -449,12 +453,11 @@ fn message_loop(
                                 .and_then(|h| h.favorite(slot, shell.home_state()))
                             {
                                 dock.before_capture();
-                                shell.shortcut(legion_panel::dock::Shortcut::Favorite(index));
+                                shell.shortcut(
+                                    legion_panel::dock::Shortcut::Favorite(index),
+                                    home.as_mut(),
+                                );
                             }
-                        }
-                        HomeAction::Exit => {
-                            dock.before_capture();
-                            shell.open_at(Some(legion_panel::panel::Page::Actions));
                         }
                         HomeAction::Close => {
                             dock.before_capture();
@@ -468,7 +471,7 @@ fn message_loop(
                 Ok(Some(legion_panel::dock::Shortcut::Keyboard)) => {
                     floating = floating::Floating::open(shell.home_state());
                     if floating.is_none() && home.as_ref().is_some_and(home::Home::active) {
-                        shell.shortcut(legion_panel::dock::Shortcut::Search);
+                        shell.shortcut(legion_panel::dock::Shortcut::Search, home.as_mut());
                     }
                 }
                 Ok(Some(legion_panel::dock::Shortcut::Home)) => {
@@ -478,10 +481,10 @@ fn message_loop(
                     }
                 }
                 Ok(Some(action @ legion_panel::dock::Shortcut::Running(_))) => {
-                    shell.shortcut(action);
+                    shell.shortcut(action, home.as_mut());
                     dock.focus_changed(&mut shell);
                 }
-                Ok(Some(action)) => shell.shortcut(action),
+                Ok(Some(action)) => shell.shortcut(action, home.as_mut()),
                 Ok(None) => (),
                 Err(()) => break,
             },
@@ -495,7 +498,7 @@ fn message_loop(
                         shell.turn_to_files();
                     } else {
                         dock.before_capture();
-                        shell.open_at(Some(legion_panel::panel::Page::Files));
+                        shell.open_at(Some(legion_panel::panel::Page::Files), home.as_mut());
                     }
                 }
             }
@@ -563,6 +566,7 @@ fn message_loop(
             && let Some(home) = &mut home
         {
             home.summon();
+            shell.hide();
         }
         previous = current;
         if !current.0 || shell.visible() {

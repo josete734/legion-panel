@@ -19,18 +19,25 @@
 
 [![Inicio con el tema Cobalto, cuatro favoritos y barra plegable](assets/desktop.webp)](https://github.com/josete734/legion-panel/releases/tag/v0.14.1)
 
-> **0.18.0 instalada en la Legion de pruebas.** La descarga pública y el vídeo de arriba siguen en la 0.14.1. El [informe de la candidata](DESARROLLO.md#estado-de-0180) recoge las pruebas y los límites.
+> **0.18.0 instalada en la Legion de pruebas.** La descarga pública y el vídeo de arriba siguen en la 0.14.1. El [informe de la 0.19.0](DESARROLLO.md#cambios-de-0190) recoge las pruebas y los límites de la candidata.
 
 Para la Legion Go 8APU1 con Windows 11 y procesador x86-64-v3. El panel convive con Explorer. Los ejecutables carecen de firma. Mantén activas las protecciones de Windows y comprueba la procedencia y la suma del archivo antes de abrirlo.
 
-## Primer uso de la 0.18.0
+## Escritorio 0.19.0
+
+- Abre **Ajustes** desde la izquierda de la barra de Inicio. **Salir o apagar** está dentro de Ajustes. La ayuda sigue en Y o F1.
+- Desliza hacia arriba desde la línea inferior para recuperar la barra. En Legion Space despliega la barra y pulsa **Inicio**. También puedes volver con Ctrl + Mayús + F9.
+- Abre la bandeja para distinguir la conexión a Internet indicada por Windows del enlace local. Una aplicación puede fallar aunque Windows detecte acceso.
+- Los menús cambian de página en un solo repintado. El foco, la navegación dentro de las listas y el movimiento reducido conservan su propio comportamiento.
+
+## Primer uso de la 0.19.0
 
 Si has configurado el panel como escritorio de la cuenta mediante la herramienta de desarrollo, [restaura primero Explorer](DESARROLLO.md#escritorio-de-la-cuenta-instalada) antes de actualizar, cambiar de versión o desinstalar. El instalador convencional mantiene el escritorio de Windows.
 
 Elige entre instalación y portátil. Cierra antes Cometa, incluso en modo demo, y sal de cualquier otra copia desde Ajustes.
 
-- **Instalación para tu cuenta.** Abre `Legion-Instalar-0.18.0-win-x64.exe` sin elevar permisos. Revisa la ubicación, elige **Instalar 0.18.0 para mí** y luego **Abrir el asistente**. También puedes abrirlo después desde el menú Inicio. El panel solo se abrirá al iniciar sesión si lo activas aparte.
-- **Actualizar desde la 0.17.1 instalada.** Elige **Instalar 0.18.0 y usarla en Inicio**. La versión anterior queda en su carpeta y el acceso de Inicio pasa a la nueva. La bienvenida ya completada se conserva. Para volver, sal del panel y abre el instalador de la 0.18.0. Elige **Volver a 0.17.1**.
+- **Instalación para tu cuenta.** Abre `Legion-Instalar-0.19.0-win-x64.exe` sin elevar permisos. Revisa la ubicación, elige **Instalar 0.19.0 para mí** y luego **Abrir el asistente**. También puedes abrirlo después desde el menú Inicio. El panel solo se abrirá al iniciar sesión si lo activas aparte.
+- **Actualizar desde la 0.18.0 instalada con Explorer como escritorio.** Elige **Instalar 0.19.0 y usarla en Inicio**. La versión anterior queda en su carpeta y el acceso de Inicio pasa a la nueva. La bienvenida ya completada se conserva. Para volver, sal del panel y abre el instalador de la 0.19.0. Elige **Volver a 0.18.0**.
 - **Portátil.** Extrae el ZIP en una carpeta nueva. Comprueba los once archivos con `.\Laboratorio.exe verificar`. Abre `legion-panel.exe` y entra en **Ajustes → Preferencias → Asistente inicial**. El comando `.\legion-panel.exe --configurar` abre el asistente incluso si esa misma copia está oculta.
 
 **Comprobar equipo** revisa Windows, el paquete, Explorer, el inicio de sesión, los atajos y una copia de 32 KiB en la carpeta temporal. En **Mandos y tacto**, elige **Ya hice Práctica** si ya lo comprobaste o **Abrir Práctica** si quieres probar los controles. Puedes saltar el micrófono, la salida de audio y la conexión a Neo por separado. El resumen distingue lo probado de lo pendiente. **Ahora no** permite aplazar la guía.
@@ -111,7 +118,7 @@ La candidata incorpora estas opciones en **Ajustes → Preferencias**.
 - **Apariencia** permite probar cinco fondos, cuatro modos de color, seis acentos y tres tamaños de texto de lista. Aplica la combinación o descártala con B.
 - **Mando** permite cambiar la zona muerta, la repetición y dos pares de botones. Prueba los controles antes de guardar. En **Controles táctiles**, elige el lado de la acción principal y la altura de cada pulgar.
 - **Espacio y rendimiento** muestra el consumo del panel y el espacio disponible. **Optimizar panel** activa el modo ligero y libera imágenes de la caché del panel. Puedes volver al modo normal. La limpieza de temporales requiere elegir duplicados antiguos de la configuración y confirmar su eliminación. La limpieza general se revisa en Windows.
-- **Hablar con Neo** permite preguntar por voz o teclado al OpenClaw del Mac mini. Si activas el botón directo, mantén R3 un segundo y suelta desde una pestaña principal del panel. Revisa la frase y pulsa **Consultar a Neo**. Solo se transmite el texto confirmado. El mini puede conservarlo y usar su modelo, búsquedas o memoria. El reconocimiento y la lectura se hacen en Windows. Consulta los [requisitos y límites](DESARROLLO.md#neo-en-el-mac-mini).
+- **Hablar con Neo** permite dictar una frase con revisión, escribir o empezar una conversación. R3 sigue activando únicamente el dictado opcional. **Por turnos** envía automáticamente el texto reconocido por Windows al OpenClaw del mini y lee la respuesta. **Probar directo** retransmite el audio por el mini a Google Live y requiere saldo del proveedor. B o cambiar de ventana corta el micrófono. El límite es de diez minutos. El mini puede conservar las consultas. Consulta la [guía de voz](LEEME.txt).
 
 | Biblioteca | Archivos |
 |:---|:---|

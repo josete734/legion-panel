@@ -119,9 +119,24 @@ impl Layout {
         let floor = self.h - self.margin;
         let inline = !self.upright;
         let width = |i: usize| if i == active { self.card } else { pills[i] };
-        let row: Vec<_> = (0..5).filter(|&i| inline || i != active).collect();
+        // The application sheet stays between two shortcuts on either side.
+        // Keep logical tab IDs stable for the controller and accessibility.
+        let mut row: Vec<_> = [3, 0, 1, 2, 4]
+            .into_iter()
+            .filter(|&i| i != active)
+            .collect();
+        if inline {
+            row.insert(2, active);
+        }
         let total = row.iter().map(|&i| width(i)).sum::<i32>() + self.gap * (row.len() as i32 - 1);
         let mut x = (self.w - total) / 2;
+        if inline {
+            // Reserve both thumb lanes when possible, and let the sheet
+            // shift only if the two neighboring readings cannot fit.
+            let edge = (self.margin + self.unit + self.gap).min(x);
+            let centered = (self.w - self.card) / 2 - width(row[0]) - width(row[1]) - 2 * self.gap;
+            x = centered.clamp(edge, self.w - total - edge);
+        }
         let mut out = [Rect::default(); 5];
         for i in row {
             let h = if i == active { height } else { self.pill };

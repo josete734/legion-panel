@@ -211,12 +211,29 @@ pub struct Desk {
     image: Image,
     /// One colour for every island, with no spatial detail from the desktop.
     light: u32,
-    /// The rows of the taskbar. They turn into a blurred reflection of what is
-    /// above them, so that only the islands are left at the bottom.
+    /// Last rows to fade away at opening. The taskbar gives way to a blurred
+    /// reflection. At Home all rows fade to the generated wallpaper.
     bar: Vec<u32>,
 }
 
 impl Desk {
+    /// Home's controls are rendered by this app. Keep them for just the
+    /// opening fade without reading any other window or a screen DC.
+    pub fn home(wall: Image, opening: Option<&[u32]>) -> Self {
+        let height = wall.h as i32;
+        let mut desk = Self::new(wall, height);
+        if let Some(pixels) = opening.filter(|px| px.len() == desk.image.px.len()) {
+            desk.bar = pixels.to_vec();
+        }
+        desk
+    }
+
+    pub fn finish_opening(&mut self, stage: &Stage, now: f64) {
+        if now - stage.born >= DUSK && !self.bar.is_empty() {
+            self.bar = Vec::new();
+        }
+    }
+
     /// `top` is the first row of the taskbar, or the height without one.
     pub fn new(mut image: Image, top: i32) -> Self {
         let (w, h) = (image.w, image.h);
@@ -294,7 +311,14 @@ impl Stage {
     }
 
     /// Sets where everything goes. Whatever is moving changes course from there.
-    pub fn aim(&mut self, frame: &Frame, now: f64) {
+    pub fn aim(&mut self, frame: &Frame, now: f64) -> bool {
+        // Swap entire pages at a frame boundary. Collapsing the old tab before
+        // its successor expands used to expose the desktop between both.
+        let page = frame.islands.iter().find(|i| i.scene.2);
+        let previous = self.pieces.iter().find(|p| p.scene.2 && !p.leaving);
+        let replace = page
+            .zip(previous)
+            .is_some_and(|(next, old)| next.key != old.key || next.scene.0 != old.scene.0);
         let start = self.pieces.is_empty();
         // A release never belongs to the new screen that the tap just opened.
         if self.size != (frame.w, frame.h)
@@ -407,9 +431,10 @@ impl Stage {
                 color: f.ring,
             })
         });
-        if jump {
+        if jump || replace {
             self.settle();
         }
+        replace
     }
 
     fn settle(&mut self) {
@@ -934,6 +959,26 @@ mod tests {
     }
 
     #[test]
+    fn home_artwork_survives_the_first_frame_only_until_the_wallpaper_takes_over() {
+        let artwork = noise(64, 48);
+        let wall = Image::new(64, 48, 0xff123456);
+        let mut desk = Desk::home(wall.clone(), Some(&artwork.px));
+        let stage = Stage::new(0., false);
+        let mut row = [0; 64];
+        for y in 0..48 {
+            stage.strip(&mut row, &Ground::Desktop(&desk), (0, y), 0, 0.);
+            assert_eq!(row, artwork.px[y as usize * 64..(y as usize + 1) * 64]);
+        }
+        desk.finish_opening(&stage, DUSK / 2.);
+        assert!(!desk.bar.is_empty());
+        desk.finish_opening(&stage, DUSK);
+        assert!(desk.bar.is_empty());
+        stage.strip(&mut row, &Ground::Desktop(&desk), (0, 0), 0, 1.);
+        assert_eq!(row, [0xff123456; 64]);
+        assert!(Desk::home(wall, Some(&row)).bar.is_empty());
+    }
+
+    #[test]
     fn redrawing_only_what_changed_shows_the_same() {
         const ACTIONS: [Action; 10] = [
             Action::Left,
@@ -1074,7 +1119,7 @@ mod tests {
             }
             let f = ui::frame(&state(Page::Controls, 4), w, h);
             stage.aim(&f, now);
-            assert!(stage.busy(now));
+            assert!(stage.card_ready(now) && !stage.busy(now));
             assert!(!stage.busy(now + 0.7), "{w}x{h}");
             stage.draw(&mut img.canvas(), &Ground::Plain(0xff00_0000), now + 0.7);
             assert_eq!(stage.pieces.len(), f.islands.len());
@@ -1222,6 +1267,40 @@ mod tests {
     }
 
     #[test]
+    fn menu_changes_never_present_a_collapsed_or_faded_page() {
+        let mut stage = Stage::new(0., false);
+        for (i, page) in [
+            Page::Apps,
+            Page::Windows,
+            Page::Controls,
+            Page::Help,
+            Page::Controls,
+            Page::Neo,
+            Page::Files,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let frame = ui::frame(&state(page, 4), 1280, 800);
+            let now = i as f64 * 0.016;
+            assert_eq!(stage.aim(&frame, now), i > 0);
+            if i > 0 {
+                let active = stage
+                    .pieces
+                    .iter()
+                    .filter(|p| p.scene.2)
+                    .collect::<Vec<_>>();
+                assert_eq!(active.len(), 1);
+                assert_eq!(active[0].fade(now), (0, 256));
+                assert!(stage.card_ready(now));
+                for target in &frame.targets {
+                    assert_eq!(stage.control_area(target.area, now), target.area);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn pages_move_with_direction_and_rapid_reversal_keeps_the_visible_face() {
         let mut s = state(Page::Help, 4);
         let first = ui::frame(&s, 1280, 800);
@@ -1308,7 +1387,11 @@ mod tests {
         stage.set_calm(false);
         assert!(!stage.busy(0.04));
         stage.aim(&ui::frame(&state(Page::Apps, 4), 960, 600), 0.05);
-        assert!(stage.busy(0.06));
+        assert!(stage.card_ready(0.06));
+        let mut next = state(Page::Apps, 4);
+        next.nav.select(1);
+        stage.aim(&ui::frame(&next, 960, 600), 0.07);
+        assert!(stage.busy(0.09));
     }
 
     #[test]

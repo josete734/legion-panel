@@ -1,4 +1,25 @@
-//! A local link indication only. No route lookup or Internet probe.
+//! Physical link and Windows' independent Internet indication. No app probes.
+
+/// Aggregate IPv4/IPv6 reachability. Never attribute a VPN route to a
+/// particular adapter, and never describe a missing reading as an outage.
+#[cfg(windows)]
+pub fn internet() -> Option<bool> {
+    use windows::Win32::{
+        Networking::NetworkListManager::{
+            INetworkListManager, NLM_CONNECTIVITY_IPV4_INTERNET, NLM_CONNECTIVITY_IPV6_INTERNET,
+            NetworkListManager,
+        },
+        System::Com::{CLSCTX_ALL, CoCreateInstance},
+    };
+    // SAFETY: the tray worker has initialized its COM apartment. No network
+    // names, URLs, credentials or per-application traffic are queried.
+    unsafe {
+        let manager: INetworkListManager =
+            CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL).ok()?;
+        let flags = manager.GetConnectivity().ok()?.0;
+        Some((flags & (NLM_CONNECTIVITY_IPV4_INTERNET.0 | NLM_CONNECTIVITY_IPV6_INTERNET.0)) != 0)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Link {

@@ -267,14 +267,14 @@ pub struct Palette {
 
 pub const DARK: Palette = Palette {
     high: false,
-    island: 0xff0a_0a0c,
-    inner: 0xff1e_2128,
+    island: 0xff09_0b0c,
+    inner: 0xff20_262e,
     button: 0xff2b_3038,
     line: 0xff34_3844,
     tick: 0xff41_4854,
     text: 0xfffa_fafc,
     dim: 0xffae_b5c2,
-    blue: 0xff8f_c7ff,
+    blue: 0xff91_c9ff,
     on_blue: 0xff06_2433,
     green: 0xff29_d255,
     red: 0xffd6_332d,
@@ -1047,7 +1047,7 @@ impl Frame {
         pills: [Sheet; 5],
     ) {
         let u = l.unit as f32;
-        let round = l.pill as f32 / 2.;
+        let round = l.pill as f32 * 0.19;
         let widths = pills.each_ref().map(|p| p.face.w as i32);
         let dock = l.dock(widths, open, card.face.h as i32);
         // The open pill is its own card, so it grows out of the dock.
@@ -1061,7 +1061,7 @@ impl Frame {
         self.put(
             Key::Tab(open),
             dock[open],
-            0.52 * u,
+            0.24 * u,
             home(open),
             card,
             scene,
@@ -1205,7 +1205,7 @@ pub(crate) struct Pen<'a> {
 const SHEET: f32 = 8.6;
 const PAD: f32 = 0.24;
 const GUTTER: f32 = 0.14;
-const ROUND: f32 = 0.36;
+const ROUND: f32 = 0.18;
 const ROW: f32 = 0.98;
 /// What Files has under its rows, at its start and in a folder: with the same
 /// height, the header stays still from one to the other.
@@ -2531,7 +2531,11 @@ impl<'a> Pen<'a> {
                 Row {
                     mark: Lead::Glyph(glyph, if self.p.high { self.p.text } else { color }),
                     title: label.into(),
-                    tail: Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim),
+                    tail: if matches!(cmd, Task::Leave) {
+                        Tail::Text("Ctrl + Mayús + F11".into())
+                    } else {
+                        Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim)
+                    },
                 }
             })
             .collect::<Vec<_>>();
@@ -3209,7 +3213,7 @@ impl<'a> Pen<'a> {
             .unwrap_or("Ver sonido");
         let cards = [
             (
-                "Red",
+                t.network_title(),
                 t.link.label(),
                 t.link.glyph(),
                 if t.link.connected() { p.blue } else { p.dim },
@@ -3717,14 +3721,11 @@ impl<'a> Pen<'a> {
                     "Salir del panel"
                 }
                 .into(),
-                tail: Tail::Text(
-                    if s.rehearsal {
-                        "Ctrl + Mayús + F11"
-                    } else {
-                        "Libera el atajo"
-                    }
-                    .into(),
-                ),
+                tail: if s.rehearsal {
+                    Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim)
+                } else {
+                    Tail::Text("Libera el atajo".into())
+                },
             },
         ];
         let y = self.list(y, 9, &rows);
@@ -4792,7 +4793,7 @@ fn bits(s: &State, p: &Palette, tab: usize, extras: u32, room: f32) -> Vec<Bit> 
             }
         },
         3 => {
-            let mut out = vec![];
+            let mut out = vec![Bit::Glyph(icons::SLIDERS_HORIZONTAL, p.blue)];
             if has(SIGNAL) {
                 let icon = if s.online {
                     icons::WIFI
@@ -4801,10 +4802,12 @@ fn bits(s: &State, p: &Palette, tab: usize, extras: u32, room: f32) -> Vec<Bit> 
                 };
                 out.push(Bit::Glyph(icon, p.text));
             }
-            if has(LEVEL) || s.battery.is_none() {
+            if has(LEVEL) {
                 out.push(Bit::Glyph(speaker(s.volume), p.text));
             }
-            if let Some((level, charging)) = s.battery {
+            if let Some((level, charging)) = s.battery
+                && has(LEVEL)
+            {
                 out.push(Bit::Battery(level, charging));
                 out.push(Bit::Level(level));
             }
@@ -5012,7 +5015,9 @@ fn way_out(s: &State) -> (char, &'static str) {
         Page::Neo
             if matches!(
                 s.neo.phase(),
-                crate::neo::Phase::Listening | crate::neo::Phase::Pending
+                crate::neo::Phase::Listening
+                    | crate::neo::Phase::Pending
+                    | crate::neo::Phase::Conversation
             ) =>
         {
             (icons::X, "Parar")
@@ -5258,7 +5263,7 @@ pub const HELP: [Topic; 20] = [
     ),
     topic(
         icons::AUDIO_LINES,
-        "Dictar una frase",
+        "Preguntar por voz",
         "Pulsa el micrófono. Revisa la frase y elige Insertar o Descartar.",
     ),
 ];
@@ -7220,6 +7225,17 @@ pub(crate) mod tests {
                 check_step(&s, Phase::Idle);
                 s.nav.select(0);
                 s.neo.linked = true;
+                s.neo.choose();
+                check_step(&s, Phase::Choose);
+                assert!(s.neo.begin(1));
+                check_step(&s, Phase::Conversation);
+                s.neo.caption = format!("Privado{}", "W".repeat(113));
+                for call in [crate::neo::Call::Waiting, crate::neo::Call::Speaking] {
+                    s.neo.call = call;
+                    check_step(&s, Phase::Conversation);
+                }
+                s.neo.clear();
+                assert!(s.neo.caption.is_empty());
                 s.neo.listen().unwrap();
                 check_step(&s, Phase::Listening);
                 s.neo.review(&format!("Privado{}", "W".repeat(113)), 1);
@@ -7275,10 +7291,7 @@ pub(crate) mod tests {
                     .name
                     .contains("Estado del escritorio")
             );
-            assert_eq!(
-                frame.target(CARD + 10).unwrap().name,
-                "Salir o apagar, Ctrl + Mayús + F11"
-            );
+            assert_eq!(frame.target(CARD + 10).unwrap().name, "Salir o apagar");
         }
         s.work.menu = Some(crate::tasks::Menu::leave());
         s.nav.push(Page::Actions);
@@ -7287,7 +7300,7 @@ pub(crate) mod tests {
             check(&frame, "leaving");
             let name = |at| &*frame.target(CARD + at).unwrap().name;
             assert_eq!(name(0), "Apagar o reiniciar…");
-            assert_eq!(name(1), "Salir del escritorio");
+            assert_eq!(name(1), "Salir del escritorio, Ctrl + Mayús + F11");
             assert!(frame.target(CARD + 2).is_none());
         }
     }

@@ -21,6 +21,7 @@ use windows_sys::Win32::UI::Shell::{
     SHQueryUserNotificationState, SetWindowSubclass,
 };
 
+pub(super) const REVEAL: u32 = WM_APP + 39;
 const TIMER: usize = 35;
 const MOTION: usize = 36;
 const BAR_MESSAGE: u32 = WM_APP + 36;
@@ -330,6 +331,9 @@ pub(super) fn surface(layer: Layer) -> HWND {
 
 #[derive(Default)]
 pub(super) struct Dock {
+    edge: super::edge::Edge,
+    reveal_until: u64,
+    before_space: Option<bool>,
     hwnd: HWND,
     cover: Cover,
     covers: bool,
@@ -427,6 +431,8 @@ impl Dock {
     /// Opening a panel hides the strip but retains the reservation. Otherwise
     /// maximized windows would resize twice on every panel interaction.
     pub fn conceal(&mut self) {
+        self.edge.hide();
+        self.reveal_until = 0;
         if self.timer {
             unsafe {
                 KillTimer(self.hwnd, TIMER);
@@ -574,17 +580,35 @@ impl Dock {
         if unsafe { GetForegroundWindow() }.is_null() {
             return;
         }
+        let space = self.home && !self.at_home && super::edge::space().is_some();
+        let requested = self.home && now() < self.reveal_until;
+        self.space_mode(space, requested);
         self.release_if_folded();
-        let (screen, work) = match available(self.reserving(), self.home) {
+        let (screen, work) = match available(self.reserving(), self.home, requested, space) {
             Ok(bounds) => bounds,
             Err(reason) => {
                 self.cover.hide();
                 self.hide();
-                self.report((reason == Obstruction::Busy).then_some(BarState::Fullscreen));
+                if let Obstruction::Fullscreen(bounds) = reason
+                    && self.home
+                    && !keyboard::shown()
+                {
+                    self.edge.show(self.hwnd, bounds);
+                } else {
+                    self.edge.hide();
+                }
+                self.report((reason != Obstruction::Unknown).then_some(BarState::Fullscreen));
                 return;
             }
         };
-        let tray = self.covers.then(|| cover::taskbar(screen)).flatten();
+        if self.home && self.folded && !keyboard::shown() {
+            self.edge.show(self.hwnd, screen);
+        } else {
+            self.edge.hide();
+        }
+        let tray = (self.covers && !space)
+            .then(|| cover::taskbar(screen))
+            .flatten();
         let covered = tray.map_or(0, |(_, h)| h);
         let current = clock();
         let palette =
@@ -702,8 +726,20 @@ impl Dock {
         self.shown = Some((status, slot, strip));
         self.ready();
     }
+    fn space_mode(&mut self, space: bool, requested: bool) {
+        if space {
+            self.before_space.get_or_insert(self.folded);
+            if self.pressed.is_none() {
+                self.folded = !requested;
+            }
+        } else if let Some(previous) = self.before_space.take() {
+            self.folded = previous;
+            self.reveal_until = 0;
+        }
+    }
+
     fn reserving(&self) -> bool {
-        self.reserved && !self.folded && !self.floating_fallback
+        self.before_space.is_none() && self.reserved && !self.folded && !self.floating_fallback
     }
 
     fn release_if_folded(&mut self) {
@@ -818,6 +854,11 @@ impl Dock {
         };
         self.finish_motion();
         self.clear_buttons();
+        if self.before_space.is_some() {
+            self.reveal_until = if self.folded { now() + 6500 } else { 0 };
+            self.refresh(true);
+            return;
+        }
         self.folded = !self.folded;
         if !self.reduced
             && !calm()
@@ -917,7 +958,9 @@ impl Dock {
             }
             Some(action)
         } else {
-            self.before_capture();
+            if !self.at_home {
+                self.before_capture();
+            }
             Some(action)
         }
     }
@@ -928,6 +971,37 @@ impl Dock {
     /// Returns Err when the flight exclusion check fails. No XInput or screen
     /// capture while hidden. Input is accepted only on release in the same pill.
     pub fn handle(&mut self, msg: &MSG, shell: &mut super::Shell) -> Result<Option<Shortcut>, ()> {
+        if msg.message == REVEAL {
+            if self.timer
+                && self.home
+                && self.edge.owns(msg.lParam as HWND)
+                && super::available_session()
+                && !keyboard::shown()
+            {
+                if !desktop::allowed() {
+                    return Err(());
+                }
+                self.cancel();
+                self.finish_motion();
+                self.folded = false;
+                self.reveal_until = now() + 6500;
+                self.refresh(true);
+                if self.shown.is_some() {
+                    unsafe {
+                        SetWindowPos(
+                            self.hwnd,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                        );
+                    }
+                }
+            }
+            return Ok(None);
+        }
         if msg.message == WM_TIMER && msg.wParam == MOTION {
             self.step();
             return Ok(None);
@@ -1031,13 +1105,19 @@ impl Drop for Dock {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Obstruction {
+    Fullscreen(Rect),
     Busy,
     Unknown,
 }
 
 /// A game has a right to hide the bar. A missing monitor or unreadable
 /// geometry is tolerated during rotation, but must not signal health.
-fn available(reserved: bool, home: bool) -> Result<(Rect, Rect), Obstruction> {
+fn available(
+    reserved: bool,
+    home: bool,
+    requested: bool,
+    space: bool,
+) -> Result<(Rect, Rect), Obstruction> {
     unsafe {
         let mut front = GetForegroundWindow();
         let used = MonitorFromWindow(front, MONITOR_DEFAULTTOPRIMARY);
@@ -1068,11 +1148,28 @@ fn available(reserved: bool, home: bool) -> Result<(Rect, Rect), Obstruction> {
         let n = GetClassNameW(front, class.as_mut_ptr(), class.len() as i32);
         let name = String::from_utf16_lossy(&class[..n.max(0) as usize]);
         let mut state = 0;
-        if SHQueryUserNotificationState(&mut state) >= 0
-            && occupied(state)
-            && !(state == QUNS_BUSY && (elsewhere || name == "LegionPanel.Home.v1"))
+        let busy = SHQueryUserNotificationState(&mut state) >= 0 && occupied(state);
+        if busy
+            && matches!(
+                state,
+                QUNS_PRESENTATION_MODE | QUNS_NOT_PRESENT | QUNS_RUNNING_D3D_FULL_SCREEN
+            )
         {
             return Err(Obstruction::Busy);
+        }
+        let blocked = || {
+            if !elsewhere && space {
+                Ok((from_rect(area), from_rect(area)))
+            } else if elsewhere || !home || IsZoomed(front) == 0 {
+                Err(Obstruction::Busy)
+            } else if requested {
+                Ok((from_rect(area), from_rect(work)))
+            } else {
+                Err(Obstruction::Fullscreen(from_rect(area)))
+            }
+        };
+        if busy && !(state == QUNS_BUSY && (elsewhere || name == "LegionPanel.Home.v1")) {
+            return blocked();
         }
         if !front.is_null()
             && !matches!(name.as_str(), "Progman" | "WorkerW" | "LegionPanel.Home.v1")
@@ -1094,7 +1191,7 @@ fn available(reserved: bool, home: bool) -> Result<(Rect, Rect), Obstruction> {
                 && bounds.bottom >= area.bottom
                 && (framed || IsZoomed(front) == 0)
             {
-                return Err(Obstruction::Busy);
+                return blocked();
             }
         }
         Ok((from_rect(area), from_rect(work)))
@@ -1363,6 +1460,22 @@ mod tests {
         assert_eq!(bar.negotiate(screen, 108, true, other), None);
     }
 
+    #[test]
+    fn space_keeps_a_folded_exit_without_overwriting_the_desktop_preference() {
+        for folded in [true, false] {
+            let mut dock = Dock::default();
+            dock.folded = folded;
+            dock.reserved = true;
+            dock.space_mode(true, false);
+            assert!(dock.folded && !dock.reserving());
+            dock.space_mode(true, true);
+            assert!(!dock.folded && !dock.reserving());
+            dock.space_mode(true, false);
+            assert!(dock.folded);
+            dock.space_mode(false, false);
+            assert_eq!(dock.folded, folded);
+        }
+    }
     #[test]
     fn hide_on_lock_fullscreen_or_presentations() {
         for n in [

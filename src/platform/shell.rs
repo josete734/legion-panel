@@ -423,6 +423,7 @@ pub(super) struct Shell {
     neo_mic: Option<voice::Session>,
     neo_voice: Option<Job<bool>>,
     neo_query: Option<NeoQuery>,
+    neo_call: Option<voice::Conversation>,
     /// It was on the screen the last time that was looked at.
     out: bool,
     next_look: u64,
@@ -527,6 +528,7 @@ impl Shell {
             neo_mic: None,
             neo_voice: None,
             neo_query: None,
+            neo_call: None,
             out: false,
             next_look: 0,
             next_scan: 0,
@@ -628,7 +630,7 @@ impl Shell {
             && !self.s.prefs.solid
             && !self.view.has_desktop()
         {
-            self.view.home_background(self.s.prefs.theme);
+            self.view.home_background(self.s.prefs.theme, None);
         }
         self.render();
     }
@@ -967,12 +969,16 @@ impl Shell {
         }
         true
     }
-    pub fn shortcut(&mut self, action: legion_panel::dock::Shortcut) {
+    pub fn shortcut(
+        &mut self,
+        action: legion_panel::dock::Shortcut,
+        home: Option<&mut super::home::Home>,
+    ) {
         use legion_panel::dock::Shortcut;
         match action {
-            Shortcut::Open(page) => self.open_at(Some(page)),
+            Shortcut::Open(page) => self.open_at(Some(page), home),
             Shortcut::Search => {
-                self.open_at(Some(Page::Library));
+                self.open_at(Some(Page::Library), home);
                 if self.active() && self.s.nav.page() == Page::Library {
                     self.typing(true);
                     self.render();
@@ -1016,7 +1022,7 @@ impl Shell {
                 if !still_here() {
                     return;
                 }
-                self.open_at(Some(Page::Apps));
+                self.open_at(Some(Page::Apps), home);
                 if !self.active() {
                     return;
                 }
@@ -1076,11 +1082,11 @@ impl Shell {
         if !self.permitted() || self.s.work.busy {
             return;
         }
-        if self.visible {
-            self.hide();
-        }
         if !self.exit && super::available_session() {
             home.summon();
+        }
+        if self.visible {
+            self.hide();
         }
     }
     pub fn dock_reserved(&self) -> bool {
@@ -1100,7 +1106,7 @@ impl Shell {
         self.tell("Barra no disponible. El panel sigue funcionando con su atajo.");
     }
     pub fn open(&mut self) {
-        self.open_at(None);
+        self.open_at(None, None);
     }
     pub fn open_desktop(&mut self, guardian: &legion_panel::rescue::windows::Guardian) {
         self.s.rehearsal = true;
@@ -1126,7 +1132,7 @@ impl Shell {
         self.dress();
         self.apps = icons::applications();
     }
-    pub fn open_at(&mut self, page: Option<Page>) {
+    pub fn open_at(&mut self, page: Option<Page>, home: Option<&mut super::home::Home>) {
         if self.active() || !self.permitted() {
             return;
         }
@@ -1159,6 +1165,8 @@ impl Shell {
                 self.s.nav.tab(Page::Controls.tab());
                 self.s.nav.select(LEAVE);
                 self.control(LEAVE);
+            } else if page == Page::Neo {
+                self.open_neo();
             } else if page == Page::Files {
                 self.files(None);
             } else if page == Page::Library {
@@ -1184,7 +1192,8 @@ impl Shell {
         };
         (self.w, self.h) = size;
         if desktop && self.from_home {
-            self.view.home_background(self.s.prefs.theme);
+            let frame = home.and_then(|h| h.artwork(source, size));
+            self.view.home_background(self.s.prefs.theme, frame);
         }
         self.visible = true;
         self.chord_held = true;
@@ -1389,7 +1398,7 @@ impl Shell {
             return;
         }
         if self.from_home {
-            self.hide();
+            // Complete the hand-off in the message loop with Home available.
             self.return_home = true;
             return;
         }
@@ -3309,6 +3318,7 @@ impl Shell {
     }
 
     fn clear_neo(&mut self) {
+        self.neo_call = None;
         self.neo_mic = None;
         self.neo_voice = None;
         self.neo_query = None;
@@ -3339,7 +3349,9 @@ impl Shell {
                 }
             }
             Phase::Idle => {
-                self.s.nav.back();
+                if self.s.nav.back() == Effect::Return {
+                    return self.back_to_origin();
+                }
             }
             _ => self.clear_neo(),
         }
@@ -3354,7 +3366,22 @@ impl Shell {
             return;
         }
         match (self.s.neo.phase(), index) {
-            (Phase::Idle, 0) => {
+            (Phase::Conversation, 1) if self.s.neo.call == neo::Call::Speaking => {
+                if let Some(call) = &self.neo_call {
+                    call.skip();
+                }
+            }
+            (Phase::Idle, 0) if self.s.neo.linked => self.s.neo.choose(),
+            (Phase::Choose, 0 | 1) => {
+                if !self.active() || !self.s.neo.begin(now()) {
+                    return;
+                }
+                self.neo_call = voice::Conversation::start(self.hwnd, index == 1);
+                if self.neo_call.is_none() {
+                    self.s.neo.fail(Issue::Unavailable);
+                }
+            }
+            (Phase::Idle, 0 | 4) => {
                 if let Some(board) = self.s.neo.listen() {
                     self.neo_mic = voice::start(self.hwnd, board);
                     self.s.neo.finish_listening(now());
@@ -3417,6 +3444,25 @@ impl Shell {
     fn poll_neo(&mut self) -> bool {
         if self.s.nav.page() != Page::Neo {
             return false;
+        }
+        if let Some(call) = &self.neo_call {
+            let old = self.s.neo.call;
+            if let Some(result) = call.poll(&mut self.s.neo.call, &mut self.s.neo.caption) {
+                self.clear_neo();
+                if let Err(issue) = result
+                    && issue != Issue::Cancelled
+                {
+                    self.s.neo.fail(issue);
+                }
+                self.s.nav.select(0);
+                self.rearm_pad();
+                return true;
+            }
+            if old == neo::Call::Speaking && self.s.neo.call != old {
+                self.s.nav.select(0);
+                self.rearm_pad();
+            }
+            return self.s.neo.progress(now()) || old != self.s.neo.call;
         }
         let changed = voice::poll(&mut self.neo_mic, self.s.neo.capture.as_mut());
         if self.s.neo.finish_listening(now()) {
@@ -3497,7 +3543,7 @@ impl Shell {
             1 => {
                 prefs.solid = !prefs.solid;
                 if !prefs.solid && self.s.palette.is_none() && self.from_home {
-                    self.view.home_background(prefs.theme);
+                    self.view.home_background(prefs.theme, None);
                 } else if !prefs.solid && self.s.palette.is_none() && !self.view.has_desktop() {
                     self.tell("Lo verás la próxima vez que abras el panel.");
                 }
@@ -3677,7 +3723,7 @@ impl Shell {
                         && self.s.palette.is_none()
                         && !self.s.prefs.solid
                     {
-                        self.view.home_background(self.s.prefs.theme);
+                        self.view.home_background(self.s.prefs.theme, None);
                     }
                     self.rearm_pad();
                     self.tell("Cambios aplicados.");
@@ -4438,7 +4484,9 @@ impl Shell {
                     // Recheck after resolving the local pairing. A focus
                     // change must not let an old release start a recording.
                     if self.active() && self.s.voice_shortcut() {
-                        self.neo_action(0);
+                        // R3 always dictates one reviewed phrase. A live call
+                        // requires its own separate, explicit choice.
+                        self.neo_action(if self.s.neo.linked { 4 } else { 0 });
                     }
                     return true;
                 }

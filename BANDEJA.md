@@ -1,4 +1,4 @@
-# Bandeja sin Explorer · 0.18.0
+# Bandeja sin Explorer · 0.19.0
 
 Esta herramienta portátil comprueba si otra aplicación puede enviar iconos a una bandeja propia en Windows 11 x64. La bandeja de prueba vive en un escritorio Win32 temporal sin Explorer. El escritorio habitual sigue visible con Explorer en marcha. No se configura el inicio de sesión, no se instala nada y no se necesita Hyper-V.
 
@@ -62,7 +62,7 @@ El receptor y el emisor usan [EnumDesktopWindows](https://learn.microsoft.com/en
 
 El transporte interno de la bandeja puede variar entre compilaciones de Windows. La prueba se limita al formato observado en la compilación 26300. Los iconos monocromos que invierten el fondo se aproximan sobre negro. Se omiten avisos emergentes, el menú contextual y la ubicación del icono. La prueba no acredita el arranque de una cuenta sin Explorer ni la recuperación de un escritorio tras un fallo.
 
-## Receptor integrado en el escritorio de la 0.18.0
+## Receptor integrado en el escritorio de la 0.19.0
 
 El panel normal y el ensayo con Explorer conservan la bandeja de Windows. El receptor del escritorio alternativo solo se inicia si la configuración de la cuenta señala exactamente al supervisor del paquete, en Windows 11 Pro x64, en una sesión local disponible, con supervisor activo y sin las dos ventanas del shell de Windows. No basta con cerrar Explorer. El [diagnóstico](https://github.com/josete734/legion-panel/blob/v0.14.1/LABORATORIO.md) no realiza esa configuración.
 

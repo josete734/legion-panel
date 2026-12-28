@@ -1,6 +1,6 @@
 [package]
 name = "legion-panel"
-version = "0.18.0"
+version = "0.19.0"
 edition = "2024"
 publish = false
 default-run = "legion-panel"
@@ -59,7 +59,7 @@ windows-sys = { version = "=0.61.2", features = [
 ] }
 windows = { version = "=0.62.2", features = [
   "Win32_Media_Speech", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com",
-  "Win32_Devices_FunctionDiscovery", "Win32_UI_Accessibility",
+  "Win32_Networking_NetworkListManager", "Win32_Devices_FunctionDiscovery", "Win32_UI_Accessibility",
   "Win32_System_Com_StructuredStorage","Win32_Foundation","Win32_System_Variant",
   "Win32_System_Rpc","Win32_System_Wmi","Win32_System_Ole","Win32_System_WinRT", "Media_Control", "Foundation",
   "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage",

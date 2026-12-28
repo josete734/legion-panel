@@ -26,8 +26,6 @@ pub struct Home {
 pub enum Action {
     Open(Page),
     Favorite(usize),
-    /// Its button, that asks how.
-    Exit,
     /// Something else ends it, without asking.
     Close,
 }
@@ -37,7 +35,7 @@ impl Action {
         match self {
             Self::Open(page) => page.title(),
             Self::Favorite(slot) => pins.get(slot).map_or("Aplicación", |p| &p.app.name),
-            Self::Exit | Self::Close => "Salir o apagar",
+            Self::Close => "Salir o apagar",
         }
     }
 
@@ -135,10 +133,10 @@ pub fn current(pins: &[Pin], state: &State) -> bool {
 /// the nearest centre on the next row, even across a 2-to-4 column change.
 pub fn destination(key: Key, focus: Option<usize>, targets: &[(Rect, Action)]) -> Option<usize> {
     let n = targets.len();
-    let exit = n.checked_sub(1)?;
+    let voice = n.checked_sub(1)?;
     let focus = focus.filter(|&i| i < n);
     match key {
-        Key::PrevTab => return Some(focus.map_or(exit, |i| (i + exit) % n)),
+        Key::PrevTab => return Some(focus.map_or(voice, |i| (i + voice) % n)),
         Key::NextTab => return Some(focus.map_or(0, |i| (i + 1) % n)),
         Key::Back => return Some(0),
         Key::Left | Key::Right | Key::Up | Key::Down => (),
@@ -149,7 +147,7 @@ pub fn destination(key: Key, focus: Option<usize>, targets: &[(Rect, Action)]) -
     };
     let r = targets[i].0;
     if matches!(key, Key::Left | Key::Right) {
-        let y = if i == exit { targets[0].0.y } else { r.y };
+        let y = if i == voice { targets[0].0.y } else { r.y };
         let mut row = targets
             .iter()
             .enumerate()
@@ -187,7 +185,7 @@ const LINKS: [(Page, char); 4] = [
     (Page::Library, icons::LAYOUT_GRID),
     (Page::Windows, icons::APP_WINDOW),
     (Page::Files, icons::FOLDER),
-    (Page::Controls, icons::SLIDERS_HORIZONTAL),
+    (Page::Apps, icons::STAR),
 ];
 
 pub const ICON_MS: u64 = 165;
@@ -591,13 +589,17 @@ pub fn themed(
             targets.push((r, Action::Favorite(slot)));
         }
     }
-    let exit_h = ((u * 0.83).round() as i32).max(32).min(w / 9).min(h / 7);
-    let exit_w = exit_h * 39 / 10;
-    let exit = Rect::new(w - margin - exit_w, h / 22, exit_w, exit_h);
-    targets.push((exit, Action::Exit));
+    let voice_h = ((u * 0.87).round() as i32).max(32).min(w / 9).min(h / 7);
+    let voice_w = voice_h * 36 / 10;
+    let voice = if narrow || w < 520 {
+        Rect::new(w - margin - voice_w, h / 22, voice_w, voice_h)
+    } else {
+        Rect::new(w - left - voice_w, h / 5 - voice_h / 2, voice_w, voice_h)
+    };
+    targets.push((voice, Action::Open(Page::Neo)));
 
-    let clock_y = h as f32 * if narrow { 0.218 } else { 0.228 };
-    let size = (u * 1.50)
+    let clock_y = h as f32 * if narrow { 0.213 } else { 0.202 };
+    let size = (u * 1.12)
         .max(36.)
         .min(w as f32 * 0.153)
         .min(h as f32 * 0.157);
@@ -607,14 +609,26 @@ pub fn themed(
         .max(10.)
         .min((w - 2 * margin) as f32 / measure(Medium, 1., &line))
         .min(h as f32 * 0.048);
-    let center = w as f32 * 0.5;
-    let clock_y = clock_y.max(exit.bottom() as f32 + 0.51 * size);
+    let center = if narrow {
+        w as f32 * 0.5
+    } else {
+        left as f32 + measure(Medium, size, &time) * 0.5
+    };
+    let clock_y = if narrow || w < 520 {
+        clock_y.max(voice.bottom() as f32 + 0.51 * size)
+    } else {
+        clock_y
+    };
     c.centered(Medium, size, center, clock_y, palette.text, &time);
     c.centered(
         Medium,
         date_size,
-        center,
-        clock_y - size * 0.54 - date_size * 0.5,
+        if narrow {
+            center
+        } else {
+            left as f32 + measure(Medium, date_size, &line) * 0.5
+        },
+        clock_y + size * 0.54 + date_size * 0.5,
         palette.text,
         &line,
     );
@@ -627,11 +641,11 @@ pub fn themed(
             first.y as f32 - pad,
             (last.right() - first.x) as f32 + 2. * pad,
             first.h as f32 + 2. * pad,
-            first.h as f32 * 0.49 + pad,
+            first.h as f32 * 0.14 + pad,
         );
         c.shadow(bar, u * 0.12, 0.22);
-        c.fill(bar, 0x73161b29);
-        c.stroke(bar, (u * 0.013).max(1.), 0x35ffffff);
+        c.fill(bar, 0xbf121820);
+        c.stroke(bar, (u * 0.013).max(1.), 0x28ffffff);
     }
 
     for (i, &(r, action)) in targets.iter().enumerate() {
@@ -642,10 +656,10 @@ pub fn themed(
             }
             continue;
         }
-        let exit = action == Action::Exit;
+        let voice = action == Action::Open(Page::Neo);
         let (cx, cy) = ((r.x + r.w / 2) as f32, (r.y + r.h / 2) as f32);
         let h = r.h as f32;
-        let shape = Shape::of(r, if exit || inline(r) { h / 2. } else { h * 0.36 });
+        let shape = Shape::of(r, h * 0.14);
         let ink = if active && !palette.high {
             c.fill(shape, 0xfff1f4fa);
             DARK.on_blue
@@ -658,16 +672,16 @@ pub fn themed(
                 palette.text
             }
         } else {
-            if exit {
-                c.fill(shape, 0x43131923);
+            if voice {
+                c.fill(shape, 0x98131923);
                 c.stroke(shape, (u * 0.012).max(1.), 0x31ffffff);
             }
             palette.text
         };
-        if exit {
+        if voice {
             let size = h * 0.29;
             let start = cx - (h * 0.58 + measure(Semi, size, action.label(pins))) / 2.;
-            c.icon(icons::POWER, h * 0.39, start + h * 0.19, cy, ink);
+            c.icon(icons::AUDIO_LINES, h * 0.39, start + h * 0.19, cy, ink);
             c.text(Semi, size, start + h * 0.58, cy, ink, action.label(pins));
         } else {
             let (page, _) = LINKS[i];
@@ -832,7 +846,7 @@ mod tests {
         for (w, h) in crate::layout::SCREENS {
             let view = draw(w, h, clock(), Some(high()), Some(4), &pins);
             assert_eq!(view.targets.len(), 9, "{w}x{h}");
-            assert_eq!(view.targets[8].1, Action::Exit);
+            assert_eq!(view.targets[8].1, Action::Open(Page::Neo));
             assert!(view.lift.is_none());
             for (i, &(r, action)) in view.targets.iter().enumerate() {
                 assert!(r.x >= 0 && r.y >= 0 && r.right() <= w && r.bottom() <= h * 85 / 100);
@@ -857,34 +871,34 @@ mod tests {
             for n in 0..=4 {
                 let view = draw(w, h, clock(), Some(high()), None, &pins[..n]);
                 let t = &view.targets;
-                let exit = t.len() - 1;
+                let voice = t.len() - 1;
                 let go = |key, i| destination(key, Some(i), t).unwrap();
                 assert_eq!(destination(Key::Right, None, t), Some(0));
                 assert_eq!(go(Key::Left, 0), 3);
                 assert_eq!(go(Key::Right, 3), 0);
-                assert_eq!(go(Key::PrevTab, 0), exit);
-                assert_eq!(go(Key::NextTab, exit), 0);
+                assert_eq!(go(Key::PrevTab, 0), voice);
+                assert_eq!(go(Key::NextTab, voice), 0);
                 assert_eq!(
                     go(Key::Up, 0),
                     if n == 0 {
-                        exit
+                        voice
                     } else if h > w && n > 2 {
                         6
                     } else {
                         4
                     }
                 );
-                for i in 0..exit {
+                for i in 0..voice {
                     let j = go(Key::Right, i);
-                    assert_ne!(j, exit);
+                    assert_ne!(j, voice);
                     assert_eq!(go(Key::Left, j), i);
                     assert_eq!(t[i].0.y, t[j].0.y);
                     assert_eq!(go(Key::NextTab, i), i + 1);
                     assert_eq!(go(Key::PrevTab, i + 1), i);
                     assert_eq!(go(Key::Back, i), 0);
-                    assert_eq!(go(Key::Up, go(Key::Up, go(Key::Up, i))), exit);
+                    assert_eq!(go(Key::Up, go(Key::Up, go(Key::Up, i))), voice);
                 }
-                assert!(go(Key::Down, go(Key::Down, go(Key::Down, exit))) < 4);
+                assert!(go(Key::Down, go(Key::Down, go(Key::Down, voice))) < 4);
             }
         }
         assert_eq!(destination(Key::Left, None, &[]), None);
@@ -963,7 +977,7 @@ mod tests {
             for (i, &(r, action)) in view.targets.iter().enumerate() {
                 assert_eq!(r.intersect(screen), r, "{w}x{h}");
                 assert!(r.h >= 32 && r.w >= 44, "{w}x{h} {r:?}");
-                let width = if action == Action::Exit {
+                let width = if action == Action::Open(Page::Neo) {
                     r.h as f32 * 0.58 + measure(Semi, r.h as f32 * 0.29, action.label(&[]))
                 } else if inline(r) {
                     r.h as f32 * 0.54 + measure(Semi, r.h as f32 * 0.265, action.label(&[]))
@@ -975,7 +989,7 @@ mod tests {
                     assert_eq!(r.intersect(other), Rect::default());
                 }
             }
-            assert_eq!(view.targets[4].1, Action::Exit);
+            assert_eq!(view.targets[4].1, Action::Open(Page::Neo));
         }
     }
 
@@ -1110,7 +1124,7 @@ mod tests {
     }
 
     #[test]
-    fn exit_and_stale_indices_never_animate() {
+    fn voice_and_stale_indices_never_animate() {
         let home = draw(640, 480, clock(), None, Some(4), &[]);
         let mut frame = home.image.clone();
         for index in [4, usize::MAX] {

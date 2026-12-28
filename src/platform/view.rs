@@ -251,10 +251,10 @@ impl View {
         }
         Some((at.w, at.h))
     }
-    pub fn home_background(&mut self, theme: legion_panel::home::Theme) {
+    pub fn home_background(&mut self, theme: legion_panel::home::Theme, opening: Option<&[u32]>) {
         if let Some(bitmap) = &self.surface {
             let wall = legion_panel::home::wallpaper(bitmap.w, bitmap.h, clock(), theme);
-            self.back = Some(Desk::new(wall, bitmap.h));
+            self.back = Some(Desk::home(wall, opening));
             if let Some(stage) = &mut self.stage {
                 stage.refresh();
             }
@@ -304,7 +304,7 @@ impl View {
             self.solid = solid;
             stage.refresh();
         }
-        stage.aim(&frame, now);
+        let replaced = stage.aim(&frame, now);
         let old = self.frame.take();
         if old.as_ref().and_then(|f| f.announcement.as_ref()) != frame.announcement.as_ref() {
             self.announce(frame.announcement.as_ref());
@@ -326,6 +326,11 @@ impl View {
         }
         self.frame = Some(frame);
         self.mark();
+        if replaced {
+            // Publish before the message pump can dispatch another paint.
+            self.draw();
+            self.show_thumbs();
+        }
     }
 
     /// Keep a toast readable without adding a command, tab stop or hit target.
@@ -537,6 +542,9 @@ impl View {
         };
         let (from, w, h) = (surface.dc, surface.w, surface.h);
         let regions = stage.draw(&mut Canvas::new(surface.pixels(), w, h), &ground, now);
+        if let Some(back) = self.back.as_mut() {
+            back.finish_opening(stage, now);
+        }
         self.presented = now;
         // A compositor wait can skip the last few milliseconds of a move.
         // Always render one settled sample before the event loop goes idle.
@@ -560,7 +568,15 @@ impl View {
         place_buttons(&moves);
         unsafe {
             let dc = GetDC(self.hwnd);
-            for r in regions {
+            if let Some(r) = regions.into_iter().reduce(|a, b| {
+                let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+                Rect::new(
+                    x,
+                    y,
+                    a.right().max(b.right()) - x,
+                    a.bottom().max(b.bottom()) - y,
+                )
+            }) {
                 BitBlt(dc, r.x, r.y, r.w, r.h, from, r.x, r.y, SRCCOPY);
             }
             ReleaseDC(self.hwnd, dc);
@@ -755,11 +771,22 @@ mod tests {
             assert!(view.moving());
             assert!(view.card_ready());
             s.nav.push(Page::Preview);
-            view.stage
-                .as_mut()
-                .unwrap()
-                .aim(&ui::frame(&s, 1280, 800), 1.01);
-            assert_eq!(view.card_ready(), calm);
+            let preview = ui::frame(&s, 1280, 800);
+            let stage = view.stage.as_mut().unwrap();
+            assert!(stage.aim(&preview, 1.01));
+            // View::show presents the replacement synchronously, including
+            // when the user has enabled motion on the desktop.
+            view.presented = 1.01;
+            assert!(view.card_ready());
+            for target in &preview.targets {
+                assert_eq!(
+                    view.stage
+                        .as_ref()
+                        .unwrap()
+                        .control_area(target.area, view.presented),
+                    target.area
+                );
+            }
             view.presented = 1.8;
             assert!(view.card_ready());
         }

@@ -1348,3 +1348,62 @@ mod swipe_tests {
         }
     }
 }
+
+/// A single, deliberate upward stroke from the desktop's bottom handle.
+/// Coordinates are physical screen pixels. Event timestamps wrap every 49 days.
+#[derive(Clone, Copy)]
+pub struct EdgeSwipe {
+    id: u16,
+    x: i32,
+    y: i32,
+    start: u32,
+    distance: i32,
+}
+
+impl EdgeSwipe {
+    pub fn new(id: u16, x: i32, y: i32, start: u32, distance: i32) -> Self {
+        Self {
+            id,
+            x,
+            y,
+            start,
+            distance: distance.clamp(32, 128),
+        }
+    }
+    pub fn accepts(self, id: u16, x: i32, y: i32, time: u32) -> bool {
+        let elapsed = time.wrapping_sub(self.start);
+        let rise = self.y - y;
+        let fast = elapsed <= 140 && rise * 3 >= self.distance * 2;
+        self.id == id
+            && elapsed <= 850
+            && rise > (x - self.x).abs() * 2
+            && (rise >= self.distance || fast)
+    }
+}
+
+#[cfg(test)]
+mod bottom_edge_tests {
+    use super::*;
+    #[test]
+    fn tap_sideways_other_contact_and_stale_release_never_reveal() {
+        let s = EdgeSwipe::new(1, -400, 799, 100, 60);
+        for (id, x, y, t) in [
+            (1, -400, 798, 124),
+            (1, -390, 820, 156),
+            (1, -300, 680, 200),
+            (2, -400, 499, 291),
+            (1, -400, 699, 990),
+            (1, -400, 750, 450),
+        ] {
+            assert!(!s.accepts(id, x, y, t));
+        }
+    }
+    #[test]
+    fn flick_or_measured_drag_work_across_scale_and_tick_wrap() {
+        for d in [32, 48, 72, 100, 128] {
+            let s = EdgeSwipe::new(9, 220, 500, u32::MAX - 49, d);
+            assert!(s.accepts(9, 222, 500 - d, 420));
+            assert!(s.accepts(9, 219, 500 - (d * 2 + 2) / 3, 40));
+        }
+    }
+}

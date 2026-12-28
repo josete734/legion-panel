@@ -50,7 +50,7 @@ pub(super) fn draw(
     active: bool,
 ) -> Option<Lift> {
     let (w, h) = (r.w as f32, r.h as f32);
-    let shape = Shape::of(r, h.min(w) * 0.20);
+    let shape = Shape::of(r, h.min(w) * 0.10);
     let ink = if active && palette.high {
         palette.on_blue
     } else {

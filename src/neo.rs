@@ -1,4 +1,4 @@
-//! A single reviewed question. No wake word, unattended sends, text history,
+//! Reviewed phrases and explicit bounded calls. No wake word, text history,
 //! device credentials, or window interaction live in this state machine.
 use crate::keyboard::{Failure, Field, Keyboard, MAX_PHRASE, Voice, unsafe_input};
 
@@ -12,6 +12,8 @@ pub enum Phase {
     #[default]
     Idle,
     Listening,
+    Choose,
+    Conversation,
     Review,
     Pending,
     Stopping,
@@ -27,6 +29,8 @@ pub enum Issue {
     Unavailable,
     Rejected,
     Network,
+    Provider,
+    Audio,
     Interrupted,
     Cancelled,
     Aborted,
@@ -41,6 +45,10 @@ impl Issue {
             Self::Unpaired => "Vincula la Legion con el Mac mini para consultar a Neo.",
             Self::Unavailable => "No se pudo iniciar el enlace privado con Neo.",
             Self::Rejected => "El mini no aceptó esta sesión de voz.",
+            Self::Provider => {
+                "Google Live no está disponible. Puedes hablar por turnos con el mini."
+            }
+            Self::Audio => "Windows no pudo abrir el audio. Revisa los altavoces y el micrófono.",
             Self::Network => "Revisa Tailscale y la conexión del Mac mini.",
             Self::Interrupted => "Conexión perdida. La consulta puede seguir en el mini.",
             Self::Cancelled => "Parado aquí. No se confirmó la cancelación en el mini.",
@@ -55,6 +63,8 @@ impl Issue {
 
 /// This object is intentionally neither Debug nor serializable.
 pub struct Conversation {
+    pub call: Call,
+    pub caption: String,
     phase: Phase,
     pub capture: Option<Keyboard>,
     question: String,
@@ -72,6 +82,8 @@ pub struct Conversation {
 impl Default for Conversation {
     fn default() -> Self {
         Self {
+            call: Call::default(),
+            caption: String::new(),
             phase: Phase::Idle,
             capture: None,
             question: String::new(),
@@ -101,7 +113,9 @@ impl Conversation {
     }
     pub fn controls(&self) -> usize {
         match self.phase {
-            Phase::Idle => 4,
+            Phase::Idle => 4 + usize::from(self.linked),
+            Phase::Choose => 3,
+            Phase::Conversation => 1 + usize::from(self.call == Call::Speaking),
             Phase::Listening | Phase::Pending | Phase::Stopping => 1,
             Phase::Review => 3,
             Phase::Answer | Phase::Speaking => 2 + usize::from(self.pages().len() > 1),
@@ -115,6 +129,19 @@ impl Conversation {
             generation: self.generation.wrapping_add(1),
             ..Self::default()
         };
+    }
+    pub fn choose(&mut self) {
+        if self.phase == Phase::Idle && self.linked {
+            self.phase = Phase::Choose;
+        }
+    }
+    pub fn begin(&mut self, now: u64) -> bool {
+        if self.phase != Phase::Choose || !self.linked {
+            return false;
+        }
+        self.phase = Phase::Conversation;
+        self.submitted = now;
+        true
     }
     pub fn listen(&mut self) -> Option<&mut Keyboard> {
         if self.phase != Phase::Idle {
@@ -187,7 +214,7 @@ impl Conversation {
         true
     }
     pub fn progress(&mut self, now: u64) -> bool {
-        if self.phase != Phase::Pending {
+        if !matches!(self.phase, Phase::Pending | Phase::Conversation) {
             return false;
         }
         let next = now.saturating_sub(self.submitted) / 1000;
@@ -279,7 +306,67 @@ impl Conversation {
     }
 }
 
-fn plain_answer(text: String) -> Result<String, Issue> {
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Call {
+    #[default]
+    Connecting,
+    Preparing,
+    Listening,
+    Waiting,
+    Speaking,
+    Live,
+}
+
+pub const TURN_LIMIT: usize = 500;
+
+pub fn turn_allowed(text: &str) -> bool {
+    !text.trim().is_empty()
+        && !text.chars().any(unsafe_input)
+        && text.chars().count() <= TURN_LIMIT
+        && crate::canvas::can_review(text)
+}
+
+pub fn end_phrase(text: &str) -> bool {
+    matches!(
+        text.trim()
+            .trim_end_matches(['.', '!', '?'])
+            .to_lowercase()
+            .as_str(),
+        "parar conversación" | "terminar conversación" | "neo para" | "neo, para"
+    )
+}
+
+pub const PACKET: usize = 960;
+pub fn encode_audio(bytes: &[u8; PACKET]) -> String {
+    const HEX: &[u8] = b"0123456789abcdef";
+    let mut s = String::with_capacity(PACKET * 2 + 4);
+    s.push_str("pcm ");
+    for &b in bytes {
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 15) as usize] as char);
+    }
+    s
+}
+pub fn decode_audio(hex: &str) -> Result<Vec<u8>, Issue> {
+    if hex.is_empty() || hex.len() > PACKET * 2 || !hex.len().is_multiple_of(4) || !hex.is_ascii() {
+        return Err(Issue::Invalid);
+    }
+    hex.as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| {
+            let digit = |b: u8| match b {
+                b'0'..=b'9' => Ok(b - b'0'),
+                b'a'..=b'f' => Ok(b - b'a' + 10),
+                _ => Err(Issue::Invalid),
+            };
+            Ok((digit(p[0])? << 4) | digit(p[1])?)
+        })
+        .collect()
+}
+
+pub(crate) fn plain_answer(text: String) -> Result<String, Issue> {
     if text.len() > 16_384
         || text
             .chars()
@@ -301,6 +388,39 @@ fn plain_answer(text: String) -> Result<String, Issue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_audio_keeps_every_sample_and_rejects_bad_frames() {
+        let data = std::array::from_fn(|i| (i % 256) as u8);
+        let packet = encode_audio(&data);
+        assert!(packet.len() < 2048);
+        assert_eq!(decode_audio(&packet[4..]).unwrap(), data);
+        for bad in ["", "00", "031", "gg00", "🦊", &"00".repeat(PACKET + 2)] {
+            assert_eq!(decode_audio(bad), Err(Issue::Invalid));
+        }
+    }
+
+    #[test]
+    fn a_live_call_needs_its_own_choice_and_never_arms_on_r3_or_review() {
+        let mut c = Conversation::default();
+        c.choose();
+        assert_eq!(c.phase(), Phase::Idle);
+        c.linked = true;
+        assert!(!c.begin(0));
+        c.choose();
+        assert!(c.begin(0));
+        assert!(c.listen().is_none());
+        assert!(c.submit(1000).is_none());
+        assert!(c.progress(2900));
+        assert_eq!(c.elapsed, 2);
+        c.clear();
+        assert!(!c.begin(3000));
+        assert!(end_phrase("Terminar conversación."));
+        assert!(!end_phrase("¿Cómo puedo terminar conversación?"));
+        assert!(!turn_allowed("Hola\noculto"));
+        assert!(turn_allowed(&"A".repeat(134)));
+        assert!(turn_allowed(&"á".repeat(TURN_LIMIT)));
+        assert!(!turn_allowed(&"A".repeat(TURN_LIMIT + 1)));
+    }
     fn linked() -> Conversation {
         Conversation {
             linked: true,

@@ -113,7 +113,7 @@ pub const FOCUS_MS: u64 = 145;
 fn surface(c: &mut Canvas<'_>, left: i32, width: i32, p: Palette) -> Shape {
     let h = c.h as f32;
     // Integer radii keep the same edge coverage at every animated offset.
-    let shell = Shape::new(left as f32, 0., width as f32, h, (h * 0.43).round());
+    let shell = Shape::new(left as f32, 0., width as f32, h, (h * 0.20).round());
     let rim = (h * if p.high { 0.032 } else { 0.012 }).max(1.);
     c.fill(shell, p.island);
     c.stroke(shell, rim, if p.high { p.text } else { 0x30ff_ffff });
@@ -360,6 +360,9 @@ impl Status {
                 },
             ));
         } else {
+            if desktop || home {
+                buttons.push((Open(Page::Controls), icons::SLIDERS_HORIZONTAL, p.text, ""));
+            }
             if home {
                 buttons.push((
                     Home,
@@ -390,21 +393,19 @@ impl Status {
                 buttons.push((Keyboard, icons::KEYBOARD, p.text, ""));
             }
             if show(Modules::MUSIC) {
-                buttons.push((Open(Page::Music), icons::AUDIO_LINES, p.text, ""));
+                buttons.push((Open(Page::Music), icons::MUSIC, p.text, ""));
             }
             buttons.push((
                 Open(Page::Tray),
                 if plug && !short {
                     icons::BATTERY_CHARGING
                 } else {
-                    icons::SLIDERS_HORIZONTAL
+                    icons::PANEL_BOTTOM
                 },
                 state,
                 power,
             ));
-            if desktop {
-                buttons.push((Open(Page::Help), icons::INFO, p.text, ""));
-            } else if show(Modules::CLOCK) {
+            if !desktop && show(Modules::CLOCK) {
                 buttons.push((
                     Open(Page::Help),
                     icons::CLOCK,
@@ -420,6 +421,10 @@ impl Status {
                 (u * if indicators { 1.88 } else { 1.04 }
                     + measure(Semi, u * 0.28, &tabular("100 %")))
                 .ceil() as i32
+            } else if home && !self.folded && compact && !matches!(action, Running(_)) {
+                // Eleven icon-only buttons plus the foreground window, even
+                // on a narrow portrait display. Preserve the running square.
+                h.min((self.width - h) / 11)
             } else if text.is_empty() {
                 h
             } else {
@@ -449,17 +454,21 @@ impl Status {
         if !self.folded && !desktop && wanted > 0 {
             let at = buttons
                 .iter()
-                .position(|b| !matches!(b.0, Home | Favorite(_) | Open(Page::Windows | Page::Apps)))
+                .position(|b| {
+                    !matches!(
+                        b.0,
+                        Home | Favorite(_) | Open(Page::Controls | Page::Windows | Page::Apps)
+                    )
+                })
                 .unwrap_or(buttons.len() - 1);
             if w + gap + wanted * h > self.width && buttons[at].0 == Open(Page::Files) {
                 w -= width(buttons[at].0, buttons[at].3) - h;
                 buttons[at].3 = "";
             }
-            if w + gap + h > self.width {
-                // Rounding can cost a slot on narrow portrait screens. Take
-                // the few missing pixels from gaps, never from touch areas.
+            if w + gap + wanted * h > self.width {
+                // Reduce gaps before giving up a full-sized window target.
                 let content = w - gaps * gap;
-                gap = ((self.width - content - h) / (gaps + 1)).max(0);
+                gap = ((self.width - content - wanted * h) / (gaps + 1)).max(0);
                 w = content + gaps * gap;
             }
             visible = ((self.width - w - gap) / h).clamp(0, wanted);
@@ -506,14 +515,14 @@ impl Status {
             }
             let held = Some(action) == pressed;
             if held {
-                let inset = Shape::of(r, h as f32 * 0.43).grown(-0.06 * u);
+                let inset = Shape::of(r, h as f32 * 0.16).grown(-0.06 * u);
                 c.fill(inset, if p.high { p.button } else { 0x24ff_ffff });
                 if p.high {
                     c.stroke(inset, (u * 0.022).max(1.), p.text);
                 }
             }
             let center = h as f32 / 2.;
-            let mut cx = x as f32 + center;
+            let mut cx = x as f32 + if r.w < h { r.w as f32 / 2. } else { center };
             if action == Open(Page::Tray) && indicators {
                 let link = self.signals.link;
                 let sound = self.signals.sound;
@@ -785,10 +794,10 @@ mod tests {
             assert_eq!(
                 actions,
                 [
+                    Shortcut::Open(Page::Controls),
                     Shortcut::Search,
                     Shortcut::Open(Page::Music),
                     Shortcut::Open(Page::Tray),
-                    Shortcut::Open(Page::Help),
                     Shortcut::Fold
                 ]
             );
@@ -1160,8 +1169,9 @@ mod tests {
             );
             assert!(full.image.h as i32 <= reserved_height(width, height));
             let (r, action) = full.targets[0];
-            assert_eq!(action, Shortcut::Home);
-            assert_eq!(full.hit(r.w / 2, r.h / 2), Some(Shortcut::Home));
+            assert_eq!(action, Shortcut::Open(Page::Controls));
+            assert_eq!(full.hit(r.w / 2, r.h / 2), Some(action));
+            assert_eq!(full.targets[1].1, Shortcut::Home);
             let mini = Status {
                 folded: true,
                 ..status

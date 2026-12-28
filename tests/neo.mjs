@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID, verify, createPublicKey } from "node:crypto";
-import { accept, answer, consult, endpoint, handshake, identity, transact } from "../src/neo-client.mjs";
+import { accept, answer, consult, endpoint, handshake, identity, liveTalk, transact } from "../src/neo-client.mjs";
 
 const url = "wss://mini.example.ts.net";
 const token = randomUUID();
 const device = identity();
-const version = "0.18.0";
+const version = "0.19.0";
 const challenge = { nonce: randomUUID(), ts: Date.now() };
 const grant = { role: "operator", scopes: ["operator.talk", "operator.read"], deviceToken: token };
 const hello = { type: "hello-ok", protocol: 4, auth: grant };
@@ -124,4 +124,158 @@ test("a lost connection never resends, cancellation addresses only the current s
     ack({ ok: true, mode: "cancel", sessionKey, aborted }, 2);
     await assert.rejects(result, aborted ? /aborted/ : /cancelled/);
   }
+});
+
+
+function relay(probe = false) {
+  const handlers = {}, sent = [], output = [];
+  let resume;
+  const lines = {
+    [Symbol.asyncIterator]() { return this; },
+    next() { return new Promise(r => { resume = r; }); }
+  };
+  const makeSocket = () => ({
+    addEventListener(name, fn) { handlers[name] = fn; },
+    send(data) { sent.push(JSON.parse(data)); },
+    close() {}
+  });
+  const result = liveTalk({ url, token, device, version, probe, emit: line => output.push(line), lines, makeSocket });
+  const frame = data => handlers.message({ data: JSON.stringify(data) });
+  const ack = (payload, i = sent.length - 1) => frame({ type: "res", id: sent[i].id, ok: true, payload });
+  const relaySessionId = randomUUID();
+  const event = (type, extra) => frame({ type: "event", event: "talk.event", payload: { type, relaySessionId, ...extra } });
+  frame({ type: "event", event: "connect.challenge", payload: challenge });
+  ack(hello);
+  const init = (overrides = {}) => ack({ relaySessionId, mode: "realtime", transport: "gateway-relay",
+    brain: "agent-consult", provider: "google", audio: { inputEncoding: "pcm16", inputSampleRateHz: 24000,
+    outputEncoding: "pcm16", outputSampleRateHz: 24000 }, ...overrides }, 1);
+  return { sent, result, event, frame, ack, init, output, input: value => resume({ value, done: value === undefined }) };
+}
+
+test("silent live probe must append exactly 20 ms of zeros and confirm close", async () => {
+  const r = relay(true);
+  r.event("ready");
+  r.init();
+  assert.equal(r.sent[2].method, "talk.session.appendAudio");
+  assert.deepEqual(Buffer.from(r.sent[2].params.audioBase64,"base64"), Buffer.alloc(960));
+  r.ack({ok:true});
+  assert.equal(r.sent.at(-1).method, "talk.session.close");
+  r.ack({ok:true});
+  assert.equal(await r.result,"verified");
+  assert.deepEqual(r.output, []);
+});
+
+test("no microphone until relay is ready, no cross-talk or stale clear, echo marks only after playback", async () => {
+  const r = relay();
+  r.init();
+  r.event("ready",{relaySessionId:randomUUID()});
+  assert.deepEqual(r.output,[]);
+  r.event("ready");
+  const data = Buffer.alloc(960, 42);
+  r.input("pcm " + data.toString("hex"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(r.sent.at(-1).params.audioBase64, data.toString("base64"));
+  r.ack({});
+  r.event("audio",{audioBase64:"AAAAAA==",talkEvent:{turnId:"1"}});
+  r.event("clear",{talkEvent:{turnId:"0"}});
+  r.event("mark",{markName:"frame"});
+  assert.deepEqual(r.output, ["ready","pcm 00000000","mark 1"]);
+  assert.equal(r.sent.length,3);
+  r.input("mark 1");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(r.sent.at(-1).method,"talk.session.acknowledgeMark");
+  r.event("clear",{talkEvent:{turnId:"1"}});
+  assert.equal(r.output.at(-1),"clear");
+  r.input();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(r.sent.at(-1).method,"talk.session.close");
+  r.ack({});
+  assert.equal(await r.result,"closed");
+});
+
+test("wrong provider, transport or sample rate never opens capture",async()=>{
+  for (const spec of [{provider:"unexpected"},{transport:"webrtc"},{audio:{inputSampleRateHz:16000}}]) {
+    const r=relay();
+    r.init(spec);
+    r.ack({});
+    await assert.rejects(r.result,/target/);
+    assert.deepEqual(r.output,[]);
+  }
+});
+
+test("a provider failure cannot start a second call or expose the diagnostic",async()=>{
+  const r=relay();
+  r.event("error",{message:token});
+  r.init();
+  assert.equal(r.sent.at(-1).method,"talk.session.close");
+  r.ack({});
+  await assert.rejects(r.result,/^Error: model$/);
+  assert.deepEqual(r.output,[]);
+});
+
+test("only an isolated agent consult is allowed and unrelated replies never reach the relay",async()=>{
+  const r=relay();
+  r.init();
+  r.event("ready");
+  r.event("toolCall",{name:"openclaw_agent_control",callId:"bad"});
+  assert.ok(r.sent.at(-1).params.result.error);
+  const task={name:"openclaw_agent_consult",callId:"ok",args:{question,tool:"ignored"}};
+  r.event("toolCall",task);
+  r.event("toolCall",task);
+  const {sessionKey}=r.sent[1].params;
+  assert.equal(r.sent.length,4);
+  assert.equal(r.sent[3].method,"talk.client.toolCall");
+  assert.equal(r.sent[3].params.sessionKey,sessionKey);
+  assert.equal(r.sent[3].params.args.tool,undefined);
+  r.ack({agentId:"main",agentSessionKey:sessionKey,runId:"ours"});
+  const chat=runId=>r.frame({type:"event",event:"chat",payload:{...final,sessionKey,runId}});
+  chat("theirs");
+  assert.equal(r.sent.length,4);
+  chat("ours");
+  assert.equal(r.sent.at(-1).method,"talk.session.submitToolResult");
+  assert.deepEqual(r.sent.at(-1).params.result,{text:"Una respuesta."});
+  r.event("close");
+  assert.equal(await r.result,"closed");
+});
+
+test("long questions are only accepted for opt-in conversation turns", () => {
+  const long = "á".repeat(500);
+  assert.throws(() => consult(long));
+  assert.equal(consult(long, true).args.question, long);
+  assert.throws(() => consult(long + "a", true));
+  assert.throws(() => consult("hola\ntexto", true));
+});
+
+test("a 20-second burst keeps marks and a congested mic recovers without closing", async () => {
+  const r = relay();
+  r.init();
+  r.event("ready");
+  const audioBase64 = Buffer.alloc(960, 42).toString("base64");
+  for (let i = 1; i <= 1000; i++) {
+    r.event("audio", { audioBase64, talkEvent: { turnId: "1" } });
+    r.event("mark", { markName: "packet" + i });
+  }
+  assert.equal(r.output.at(-1), "mark 1000");
+  assert.equal(r.output.length, 2001);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const packet = "pcm " + "01".repeat(960);
+  for (let i = 0; i < 110; i++) {
+    r.input(packet);
+    await tick();
+  }
+  assert.equal(r.sent.length, 62);
+  for (let i = 2; i < 62; i++) r.ack({}, i);
+  r.input(packet);
+  await tick();
+  assert.equal(r.sent.at(-1).params.timestamp, 2200);
+  r.ack({});
+  r.input("mark 1000");
+  await tick();
+  assert.equal(r.sent.at(-1).params.markName, "packet1000");
+  r.ack({});
+  r.input();
+  await tick();
+  assert.equal(r.sent.at(-1).method, "talk.session.close");
+  r.ack({});
+  assert.equal(await r.result, "closed");
 });

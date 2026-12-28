@@ -13,7 +13,7 @@ fn row(icon: char, title: &str, tail: Tail, color: u32) -> Row {
 
 impl Pen<'_> {
     pub(super) fn neo(&mut self, s: &State) -> f32 {
-        use crate::neo::{Issue, Phase};
+        use crate::neo::{Call, Issue, Phase};
         let c = &s.neo;
         let phase = c.phase();
         let pages = c.pages();
@@ -21,13 +21,43 @@ impl Pen<'_> {
         let y = self.header(s, "Neo", label, &[]);
         let (heading, text) = match phase {
             Phase::Idle if c.linked => (
-                "Pulsa para hablar".into(),
-                "Revisa tu pregunta antes de enviarla al mini. El audio se queda en Windows.",
+                "Hablar con Neo".into(),
+                "Elige el modo de voz o revisa una frase antes de enviarla.",
             ),
             Phase::Idle => (
                 "Sin vincular".into(),
                 "Puedes probar el micrófono y la voz de Windows. Vincula el mini y vuelve a entrar para consultar a Neo.",
             ),
+            Phase::Choose => (
+                "Modo de voz".into(),
+                "Por turnos se envía el texto al mini sin revisar. En directo se envía audio a Google Live a través del mini.",
+            ),
+            Phase::Conversation => {
+                let (title, details) = match c.call {
+                    Call::Connecting => (
+                        "Conectando",
+                        "El micrófono se activará cuando el mini esté listo.",
+                    ),
+                    Call::Preparing => (
+                        "Preparando el micrófono",
+                        "Espera a que aparezca «Escuchando».",
+                    ),
+                    Call::Listening => (
+                        "Escuchando",
+                        "Windows enviará el texto al mini. Di «terminar conversación» para parar.",
+                    ),
+                    Call::Waiting => ("Consultando a Neo", c.caption.as_str()),
+                    Call::Speaking => ("Neo está hablando", c.caption.as_str()),
+                    Call::Live => (
+                        "Micrófono activo",
+                        "Audio en directo con Google Live a través del mini.",
+                    ),
+                };
+                (
+                    format!("{title} · {}:{:02}", c.elapsed / 60, c.elapsed % 60),
+                    details,
+                )
+            }
             Phase::Listening => {
                 let ready = c
                     .capture
@@ -74,12 +104,19 @@ impl Pen<'_> {
         };
         let pad = self.px(PAD);
         let compact = phase == Phase::Idle;
-        let height = if compact { 3.64 } else { 4.29 };
+        let height = if compact && c.linked {
+            2.68
+        } else if compact {
+            3.64
+        } else {
+            4.29
+        };
         let card = Shape::new(pad, y, self.w - 2. * pad, self.px(height), self.px(ROUND));
         self.plate(card, self.p.inner);
         let mid = self.w / 2.;
         let max = card.w - self.px(0.52);
-        let active = matches!(phase, Phase::Listening | Phase::Speaking);
+        let active = matches!(phase, Phase::Listening | Phase::Speaking)
+            || (phase == Phase::Conversation && matches!(c.call, Call::Listening | Call::Live));
         let ink = if active { self.p.green } else { self.p.blue };
         for (i, ratio) in [2., 4., 3., 6., 9., 5., 8., 4., 6., 3., 2.]
             .into_iter()
@@ -110,8 +147,13 @@ impl Pen<'_> {
         );
         let (lines, size, spacing) =
             keyboard_ui::review_layout(text, self.u, max - 3., self.px(4.74));
-        let top = y + self.px(if compact { 2.52 } else { 2.77 })
-            - (lines.len() as f32 - 1.) * spacing / 2.;
+        let top = y + self.px(if compact && c.linked {
+            2.02
+        } else if compact {
+            2.52
+        } else {
+            2.77
+        }) - (lines.len() as f32 - 1.) * spacing / 2.;
         for (index, line) in lines.iter().enumerate() {
             self.middle(
                 Medium,
@@ -124,20 +166,34 @@ impl Pen<'_> {
             );
         }
         let rows = match phase {
-            Phase::Idle => vec![
-                self.value(
-                    icons::AUDIO_LINES,
-                    if c.linked {
-                        "Hablar"
-                    } else {
-                        "Probar micrófono"
-                    },
-                    "Una frase",
-                ),
-                self.value(icons::KEYBOARD, "Escribir", ""),
-                self.toggle(icons::VOLUME_2, "Leer respuestas en voz alta", c.read_aloud),
-                self.toggle(icons::GAMEPAD_2, "Hablar al mantener R3", s.prefs.neo_r3),
+            Phase::Choose => vec![
+                self.value(icons::AUDIO_LINES, "Por turnos", "Windows"),
+                self.value(icons::HEADPHONES, "Probar directo", "Google Live"),
+                self.value(icons::ARROW_LEFT, "Volver", ""),
             ],
+            Phase::Conversation => {
+                let mut actions = vec![self.value(icons::X, "Terminar conversación", "B")];
+                if c.call == Call::Speaking {
+                    actions.push(self.value(icons::SKIP_FORWARD, "Saltar respuesta", ""));
+                }
+                actions
+            }
+            Phase::Idle => {
+                let mut actions = vec![
+                    if c.linked {
+                        self.value(icons::AUDIO_LINES, "Conversación", "Elegir modo")
+                    } else {
+                        self.value(icons::AUDIO_LINES, "Probar micrófono", "Una frase")
+                    },
+                    self.value(icons::KEYBOARD, "Escribir", ""),
+                    self.toggle(icons::VOLUME_2, "Leer respuestas en voz alta", c.read_aloud),
+                    self.toggle(icons::GAMEPAD_2, "Preguntar al mantener R3", s.prefs.neo_r3),
+                ];
+                if c.linked {
+                    actions.push(self.value(icons::AUDIO_LINES, "Preguntar por voz", "Revisar"));
+                }
+                actions
+            }
             Phase::Listening => vec![self.value(icons::SQUARE, "Parar y descartar", "")],
             Phase::Review => vec![
                 self.value(icons::X, "Descartar", ""),
@@ -180,11 +236,19 @@ impl Pen<'_> {
                 self.value(icons::KEYBOARD, "Escribir otra pregunta", ""),
             ],
         };
-        let mut y = self.list(y + card.h + self.px(GUTTER), 0, &rows);
+        // Keep the sheet and its header stable while listening or replying.
+        let controls_y = y + card.h + self.px(GUTTER);
+        let mut y = self
+            .list(controls_y, 0, &rows)
+            .max(y + self.px(2.68 + 5. * ROW + GUTTER));
         let note = if c.issue == Some(Issue::Sound) {
             "Audio no disponible. Puedes leer el texto.".into()
         } else if let Some(ms) = c.delay {
             format!("Respuesta del mini en {:.1} s", ms as f32 / 1000.)
+        } else if phase == Phase::Choose {
+            "Hasta 10 minutos. Usa auriculares en directo.".into()
+        } else if phase == Phase::Conversation {
+            "Pulsa B o cambia de ventana para terminar.".into()
         } else if phase == Phase::Review && c.linked {
             "El mini puede guardar esta consulta.".into()
         } else if phase == Phase::Idle && (s.prefs.neo_r3 || s.nav.selected() == 3) {

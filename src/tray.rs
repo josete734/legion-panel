@@ -40,6 +40,16 @@ impl Bluetooth {
     }
 }
 
+impl Details {
+    pub fn network_title(&self) -> &'static str {
+        match self.internet {
+            Some(true) => "Con Internet",
+            Some(false) => "Sin Internet",
+            None => "Red",
+        }
+    }
+}
+
 impl Link {
     pub fn label(self) -> &'static str {
         match self {
@@ -98,6 +108,7 @@ impl Power {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Details {
     pub link: Link,
+    pub internet: Option<bool>,
     pub bluetooth: Bluetooth,
     pub output: Option<String>,
     pub power: Power,
@@ -176,6 +187,7 @@ pub fn details(permitted: &dyn Fn() -> bool) -> Details {
     if let Some(_apartment) = crate::media::apartment()
         && permitted()
     {
+        result.internet = crate::network::internet();
         result.output = crate::audio::output_name();
         result.bluetooth = radio(permitted).unwrap_or_default();
     }
@@ -185,6 +197,19 @@ pub fn details(permitted: &dyn Fn() -> bool) -> Details {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reachability_is_independent_of_physical_link() {
+        let mut d = Details {
+            link: Link::WiFi,
+            ..Details::default()
+        };
+        assert_eq!(d.network_title(), "Red");
+        d.internet = Some(false);
+        assert!(d.link.connected());
+        assert_eq!(d.network_title(), "Sin Internet");
+        d.internet = Some(true);
+        assert_eq!(d.network_title(), "Con Internet");
+    }
     #[test]
     fn unavailable_does_not_claim_off_or_disconnected() {
         assert_ne!(Link::Unknown.glyph(), Link::Disconnected.glyph());

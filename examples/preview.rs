@@ -324,6 +324,7 @@ mod mac {
             brightness: Some(70),
             battery: Some((87, false)),
             tray: legion_panel::tray::Details {
+                internet: Some(true),
                 link: legion_panel::network::Link::WiFi,
                 bluetooth: legion_panel::tray::Bluetooth::On,
                 output: Some("Altavoces".into()),
@@ -748,6 +749,13 @@ mod mac {
         s.neo.linked = true;
         s.pad = Pad::Ready;
         show(&mut s, "neo", wide);
+        s.neo.choose();
+        show(&mut s, "neo-mode", wide);
+        show(&mut s, "neo-mode-portrait", (720, 1280));
+        assert!(s.neo.begin(1));
+        s.neo.call = legion_panel::neo::Call::Live;
+        show(&mut s, "neo-live", wide);
+        s.neo.clear();
         s.neo
             .review("¿Cómo comparo dos carpetas con el mando de la Legion?", 0);
         s.nav.select(2);

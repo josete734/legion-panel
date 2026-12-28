@@ -1,4 +1,4 @@
-LEGION PANEL 0.18.0   ·   WINDOWS 11 x64   ·   INSTALACIÓN Y PORTÁTIL
+LEGION PANEL 0.19.0   ·   WINDOWS 11 x64   ·   INSTALACIÓN Y PORTÁTIL
 
 Candidata local para usar con Explorer. El panel se abre a mano. Solo se
 añade al inicio de sesión si eliges esa opción aparte. Usa una versión
@@ -14,11 +14,11 @@ Si Windows bloquea un archivo, revisa su procedencia y su suma.
 
 INSTALAR PARA TU CUENTA
 
-1. Abre Legion-Instalar-0.18.0-win-x64.exe. Comprueba la carpeta indicada
-   y pulsa «Instalar 0.18.0 para mí». Puedes salir con «Cancelar» o B.
-   La ruta habitual es %LOCALAPPDATA%\Programs\Legion Panel 0.18.0.
-   Si ya tienes la 0.17.1 instalada, la opción es «Instalar 0.18.0
-   y usarla en Inicio». Se conserva la 0.17.1 para volver a ella.
+1. Abre Legion-Instalar-0.19.0-win-x64.exe. Comprueba la carpeta indicada
+   y pulsa «Instalar 0.19.0 para mí». Puedes salir con «Cancelar» o B.
+   La ruta habitual es %LOCALAPPDATA%\Programs\Legion Panel 0.19.0.
+   Si ya tienes la 0.18.0 instalada, la opción es «Instalar 0.19.0
+   y usarla en Inicio». Se conserva la 0.18.0 para volver a ella.
    Se crea un acceso en el menú Inicio de esta cuenta. Se conservan
    Explorer, la barra de Windows y las copias portátiles.
 2. Pulsa «Abrir el asistente» o abre Legion Panel desde Inicio más tarde.
@@ -96,7 +96,7 @@ PROBAR EL ESCRITORIO
 
 En Ajustes toca «Probar escritorio». Lee el aviso y elige «Probar».
 También puedes abrir Escritorio.exe con el panel cerrado. Aparecen el
-reloj, Biblioteca, Ventanas, Archivos, Ajustes y «Salir o apagar».
+reloj, Biblioteca, Ventanas, Archivos, Favoritos y «Hablar con Neo».
 Las aplicaciones y los archivos son reales. Las preferencias y los
 cambios en archivos, favoritos y biblioteca se conservan. Explorer y el
 inicio de sesión siguen como estaban.
@@ -121,14 +121,22 @@ inicio de sesión siguen como estaban.
   accesos sin icono conservan su sitio.
 • Izquierda y derecha recorren una fila. Arriba y abajo cambian de fila.
   Tab y Mayús + Tab o RB y LB recorren todos los botones. Fin lleva a
-  «Salir o apagar». X o F2 abre la bandeja. Y o F1 abre la ayuda.
+  «Hablar con Neo». X o F2 abre la bandeja. Y o F1 abre la ayuda.
 • Abre Ajustes → Preferencias → Apariencia. Prueba los fondos Cobalto,
   Jade, Ámbar y Grafito o elige Automático, que cambia a las 6, 10, 18
   y 21 h locales. Para el panel puedes elegir oscuro, claro, claro de
   7 a 20 h o alto contraste. El contraste de Windows tiene prioridad.
   Configura el acento, el tamaño del texto de las listas y el movimiento.
   «Aplicar» guarda la vista previa. «Cancelar» o B la descarta.
-• Con Inicio delante, la barra ofrece Buscar, Música, Bandeja, Ayuda y plegado.
+• Desliza desde el centro del borde inferior hacia arriba para desplegar
+  la barra plegada. En pantalla completa, busca la línea inferior. Al
+  deslizar, la barra aparece durante unos segundos. No se fuerza sobre
+  presentaciones, el bloqueo, el teclado táctil ni juegos en modo exclusivo.
+  En Legion Space, despliega la barra y toca Inicio para minimizar
+  su ventana y regresar. Al salir se recupera el estado de la barra.
+  También puedes usar Ctrl + Mayús + F9.
+• Con Inicio delante, la barra ofrece Ajustes a la izquierda, Buscar,
+  Música, Bandeja y plegado. Para la ayuda usa Y, F1 o el reloj del panel.
   Los demás accesos están en el escritorio. Al abrir un panel desde
   Inicio, se usa el fondo del tema sin el reloj ni los accesos.
   En Biblioteca o en la raíz de Archivos, «Volver» regresa a Inicio
@@ -158,7 +166,7 @@ inicio de sesión siguen como estaban.
   reconoce un acceso creado por esta opción. Si aparece «Nombre ocupado»,
   deja el otro acceso intacto. Si el estado sale como un guion, pulsa para
   volver a comprobarlo. Esa pulsación solo repite la lectura.
-• Sal con «Salir o apagar» en Inicio o Ajustes. «Salir del escritorio»
+• Sal con Ajustes → «Salir o apagar». «Salir del escritorio»
   vuelve al de Windows. Con Explorer, «Apagar o reiniciar…» abre el diálogo
   de Windows. En el escritorio alternativo supervisado aparece un menú
   propio. Elige Apagar o Reiniciar y confirma en la pantalla siguiente.
@@ -235,7 +243,7 @@ ocupa el sitio de la barra de Windows.
 
 BANDEJA DEL SISTEMA
 
-La prueba «Bandeja sin Explorer» de la versión 0.18.0 se distribuye
+La prueba «Bandeja sin Explorer» de la versión 0.19.0 se distribuye
 por separado en Legion-Bandeja. No hace falta instalarla para usar
 el panel. El receptor de prueba nunca se inicia desde el panel.
 
@@ -248,7 +256,9 @@ arriba o abajo. Restaura antes las ventanas minimizadas.
 
 • Arriba se muestran la red local, Bluetooth, batería y salida de audio.
   Toca un elemento para abrir su configuración en Windows. El estado
-  de la red indica el enlace local. Puede que no haya acceso a Internet.
+  de Internet lo proporciona Windows. Debajo aparece el tipo de enlace.
+  Si solo se lee «Red», Windows no confirmó el estado. Una aplicación
+  puede seguir sin alcanzar su servidor aunque haya conexión.
   La autonomía es una estimación de Windows cuando funciona con batería.
 • En volumen y brillo, usa izquierda y derecha o toca − y +. Cada paso
   cambia el nivel en cinco puntos. En volumen, A silencia o reactiva el
@@ -610,9 +620,27 @@ Espera a que haya dos muestras para valorar el uso de CPU.
 
 HABLAR CON NEO
 
-Abre Ajustes → Hablar con Neo. Cada consulta comienza de cero.
+Desde Inicio o Ajustes, pulsa «Hablar con Neo». Abrirlo no activa el micro.
 
-Si quieres un botón directo, activa «Hablar al mantener R3». Con el
+• Conversación → Por turnos. Windows reconoce cada frase y envía el texto
+  al mini sin pedir revisión. Escucha la respuesta y espera a que vuelva a
+  indicar «Escuchando». Se mantiene el contexto de la conversación. Puedes
+  decir «terminar conversación» en tu turno o saltar la respuesta.
+  Hasta 500 caracteres por turno. Tras tres intentos seguidos en silencio
+  o sin una frase válida, la conversación se cierra.
+• Conversación → Probar directo. Usa auriculares para evitar eco.
+  Con OpenClaw Talk y Google Live disponibles,
+  el mini retransmite el audio en ambos sentidos. El audio sale del equipo
+  y llega al proveedor de voz. Puede consumir saldo del proveedor.
+  El micrófono solo se abre cuando el servicio confirma que está listo.
+  Si no hay servicio, vuelve y elige «Por turnos» o «Escribir».
+• Para terminar, pulsa B o «Terminar conversación». Cambiar de ventana
+  también corta el micrófono. El límite es de diez minutos. Una consulta
+  en curso podría completarse en el mini aunque ya hayas salido.
+• «Preguntar por voz» y «Escribir» ofrecen revisión antes de enviar.
+  Cada consulta de este tipo empieza de cero.
+
+Si quieres un botón directo, activa «Preguntar al mantener R3». Con el
 panel delante, desde Ventanas, Favoritos, Música, Ajustes, Ayuda o la
 página inicial de Neo, presiona el stick derecho sin inclinarlo durante
 un segundo y suéltalo. Habla cuando aparezca «Escuchando». No hace falta
@@ -620,7 +648,7 @@ mantenerlo durante la frase. Si lo sueltas enseguida, lo sujetas más de
 tres segundos o combinas botones, se descarta. El atajo viene apagado.
 No se lee R3 en segundo plano, en un juego ni en mitad de la revisión.
 
-1. Pulsa «Hablar» y di una frase de hasta 15 segundos, o elige
+1. Pulsa «Preguntar por voz» y di una frase de hasta 15 segundos, o elige
    «Escribir». Usa una frase breve de hasta 120 caracteres. La escucha
    termina al reconocerla o al agotarse el tiempo. B la descarta.
 2. Lee el texto y elige «Corregir», «Descartar» o «Consultar a Neo».
@@ -636,7 +664,7 @@ No se lee R3 en segundo plano, en un juego ni en mitad de la revisión.
 «Prueba local» permite comprobar el micrófono y «Leer aquí» sin enviar
 nada. Para consultar a Neo necesitas una vinculación previa, la red
 privada y Node en Windows. El resto del panel funciona sin Neo. No hay
-palabra de activación ni escucha continua. El micrófono del teclado
+palabra de activación ni escucha en segundo plano. El micrófono del teclado
 es independiente y sirve para preparar texto.
 
 La vinculación se guarda protegida por Windows para esta cuenta en
@@ -718,13 +746,13 @@ ENTREGA Y RETIRADA
 En PowerShell, desde la carpeta de la descarga, calcula la suma del
 archivo que vas a usar y compárala con el .sha256 externo correspondiente.
 
-    Get-FileHash .\Legion-Instalar-0.18.0-win-x64.exe -Algorithm SHA256
-    Get-FileHash .\Legion-Panel-0.18.0-win-x64.zip -Algorithm SHA256
+    Get-FileHash .\Legion-Instalar-0.19.0-win-x64.exe -Algorithm SHA256
+    Get-FileHash .\Legion-Panel-0.19.0-win-x64.zip -Algorithm SHA256
 
 Si no coincide, detente. Para verificar también el contenido interno
 del instalador sin abrir la interfaz puedes usar este comando.
 
-    (Start-Process .\Legion-Instalar-0.18.0-win-x64.exe -ArgumentList '--comprobar' -Wait -PassThru).ExitCode
+    (Start-Process .\Legion-Instalar-0.19.0-win-x64.exe -ArgumentList '--comprobar' -Wait -PassThru).ExitCode
 
 Solo 0 indica una verificación correcta. Este modo no instala nada.
 

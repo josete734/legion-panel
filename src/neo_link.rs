@@ -1,4 +1,4 @@
-//! The one-shot Talk client and its per-user DPAPI envelope. A setup code
+//! The Talk client and its per-user DPAPI envelope. A setup code
 //! only travels on anonymous pipes. Never grant a shell, inherit the caller's
 //! Node options, or put credentials or utterances on a process command line.
 use crate::{
@@ -385,6 +385,161 @@ fn exchange(
     link.response(allow, stop, 63)
 }
 
+fn connect_live(probe: bool, allow: &dyn Fn() -> bool) -> Result<Link, Issue> {
+    let (_parents, file) = path(false).ok_or(Issue::Unpaired)?;
+    if !allow() {
+        return Err(Issue::Cancelled);
+    }
+    let device = load_at(&file).ok_or(Issue::Unpaired)?;
+    let mut link = Link::start().ok_or(Issue::Unavailable)?;
+    if !allow() {
+        return Err(Issue::Cancelled);
+    }
+    link.write(if probe { b"live-check" } else { b"live" })
+        .ok_or(Issue::Unavailable)?;
+    if !allow() {
+        return Err(Issue::Cancelled);
+    }
+    link.write(&device.0).ok_or(Issue::Unavailable)?;
+    Ok(link)
+}
+
+/// Each opt-in conversation has one random, short-lived context. No history
+/// file is written on the handheld. The gateway may retain session history.
+pub fn turn(dialog: &str, question: &str, allow: &dyn Fn() -> bool) -> Result<String, Issue> {
+    if !allow() || !crate::neo::turn_allowed(question) {
+        return Err(Issue::Invalid);
+    }
+    let (_parents, file) = path(false).ok_or(Issue::Unpaired)?;
+    let device = load_at(&file).ok_or(Issue::Unpaired)?;
+    let mut link = Link::start().ok_or(Issue::Unavailable)?;
+    for line in [
+        b"turn".as_slice(),
+        &device.0,
+        dialog.as_bytes(),
+        question.as_bytes(),
+    ] {
+        if !allow() {
+            return Err(Issue::Cancelled);
+        }
+        link.write(line).ok_or(Issue::Unavailable)?;
+    }
+    drop(device);
+    let response = link.line(allow, 63)?;
+    crate::neo::plain_answer(
+        response
+            .strip_prefix("ok ")
+            .map(str::to_owned)
+            .ok_or_else(|| classify(&response))?,
+    )
+}
+
+/// Only the worker owns the pipes. Bound both directions, and never let a
+/// blocked stdin write delay microphone shutdown.
+pub struct Stream {
+    link: Link,
+    tx: Option<std::sync::mpsc::SyncSender<String>>,
+    buffer: Vec<u8>,
+    stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+impl Stream {
+    pub fn start(allow: &dyn Fn() -> bool) -> Result<Self, Issue> {
+        let mut link = connect_live(false, allow)?;
+        let mut input = link.0.stdin.take().ok_or(Issue::Unavailable)?;
+        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(32);
+        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancelled = stopped.clone();
+        std::thread::Builder::new()
+            .name("talk-writer".into())
+            .spawn(move || {
+                while let Ok(line) = rx.recv() {
+                    if cancelled.load(std::sync::atomic::Ordering::Acquire)
+                        || writeln!(input, "{line}").is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .map_err(|_| Issue::Unavailable)?;
+        Ok(Self {
+            link,
+            tx: Some(tx),
+            buffer: Vec::new(),
+            stopped,
+        })
+    }
+    pub fn post(&self, line: String) -> Result<(), Issue> {
+        if line.len() > 2048 || line.contains(['\n', '\r']) {
+            return Err(Issue::Invalid);
+        }
+        self.tx
+            .as_ref()
+            .ok_or(Issue::Cancelled)?
+            .try_send(line)
+            .or_else(|error| match error {
+                std::sync::mpsc::TrySendError::Full(frame) if frame.starts_with("pcm ") => Ok(()),
+                _ => Err(Issue::Interrupted),
+            })
+    }
+    pub fn next_line(&mut self) -> Result<Option<String>, Issue> {
+        if !self.buffer.contains(&b'\n') {
+            let pipe = self.link.0.stdout.as_mut().ok_or(Issue::Interrupted)?;
+            let mut size = 0;
+            // SAFETY: this worker owns the only reader, so the subsequent
+            // read cannot block waiting for someone else's data.
+            if unsafe {
+                PeekNamedPipe(
+                    pipe.as_raw_handle(),
+                    null_mut(),
+                    0,
+                    null_mut(),
+                    &mut size,
+                    null_mut(),
+                )
+            } == 0
+            {
+                return Err(Issue::Interrupted);
+            }
+            if size == 0 {
+                return Ok(None);
+            }
+            let mut chunk = [0; 8192];
+            let n = chunk.len().min(size as usize);
+            pipe.read_exact(&mut chunk[..n])
+                .map_err(|_| Issue::Interrupted)?;
+            self.buffer.extend_from_slice(&chunk[..n]);
+        }
+        let Some(end) = self.buffer.iter().position(|&b| b == b'\n') else {
+            if self.buffer.len() > 2048 {
+                return Err(Issue::Invalid);
+            }
+            return Ok(None);
+        };
+        if end > 2048 {
+            return Err(Issue::Invalid);
+        }
+        let mut bytes = self.buffer.drain(..=end).collect::<Vec<_>>();
+        bytes.pop();
+        let line = String::from_utf8(bytes).map_err(|_| Issue::Invalid)?;
+        if line == "error model" {
+            return Err(Issue::Provider);
+        }
+        if line.starts_with("error ") {
+            return Err(classify(&line));
+        }
+        Ok(Some(line))
+    }
+}
+impl Drop for Stream {
+    fn drop(&mut self) {
+        // Discard the unsent tail instead of draining the capture queue.
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.tx.take();
+        self.link.stop();
+    }
+}
+
 fn classify(line: &str) -> Issue {
     match line {
         "error unavailable" => Issue::Unavailable,
@@ -508,6 +663,47 @@ fn cli(flag: &str) -> Option<String> {
             Some(if linked() { "present" } else { "absent" }.into())
         }
         "--neo-pair" => pair(),
+        "--neo-turn-check" => {
+            if input()? != "two-test-questions" {
+                return None;
+            }
+            let guid = unsafe { windows::Win32::System::Com::CoCreateGuid() }.ok()?;
+            let dialog = format!("{guid:?}").to_ascii_lowercase();
+            for (i, prompt) in [
+                "Para esta prueba, recuerda la palabra cobre. Responde solo con esa palabra.",
+                "¿Cuál era la palabra de prueba de este diálogo? Responde solo con la palabra.",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let result = turn(&dialog, prompt, &desktop::allowed);
+                match result {
+                    Ok(text)
+                        if text
+                            .trim_matches(|c: char| !c.is_alphabetic())
+                            .eq_ignore_ascii_case("cobre") => {}
+                    Ok(_) => return Some(format!("unexpected-answer-{}", i + 1)),
+                    Err(e) => return Some(format!("turn-{}-{e:?}", i + 1)),
+                }
+            }
+            Some("verified".into())
+        }
+        "--neo-live-check" => {
+            if input()? != "one-silent-frame" {
+                return None;
+            }
+            // The helper cannot access the microphone. Send 20 ms of zeros,
+            // require the relay's append and close acknowledgments.
+            let result = connect_live(true, &desktop::allowed)
+                .and_then(|mut link| link.line(&desktop::allowed, 28));
+            Some(match result {
+                Ok(line) if line == "verified" => line,
+                Ok(line) => status(&line).into(),
+                Err(Issue::Unpaired) => "absent".into(),
+                Err(Issue::Timeout) => "timeout".into(),
+                _ => "unavailable".into(),
+            })
+        }
         "--neo-check" | "--neo-probe" => {
             let probe = flag == "--neo-probe";
             if input()?

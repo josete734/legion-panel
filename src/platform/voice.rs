@@ -1,15 +1,19 @@
-//! One explicit, bounded phrase. SAPI runs on its own COM apartment, with
+//! On-demand speech and calls. SAPI runs on its own COM apartment, with
 //! a private recognizer. Never toggle Windows' system-wide recognition state.
 use super::{
     SESSION,
     shell::Job,
     win::{HWND, now},
 };
-use legion_panel::keyboard::{Failure, Keyboard, Voice};
+use legion_panel::{
+    keyboard::{Failure, Keyboard, Voice},
+    neo::{Call, Issue},
+};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::{Duration, Instant};
 use windows::{
     Win32::{
         Media::Speech::*,
@@ -87,6 +91,127 @@ pub(super) fn poll(current: &mut Option<Session>, board: Option<&mut Keyboard>) 
     changed && board.voice == Voice::Listening
 }
 
+pub(super) struct Conversation {
+    job: Job<Result<(), Issue>>,
+    state: Arc<Mutex<(Call, String)>>,
+    skip: Arc<AtomicBool>,
+}
+
+impl Conversation {
+    pub fn start(owner: HWND, live: bool) -> Option<Self> {
+        if !super::available_session() {
+            return None;
+        }
+        let state = Arc::new(Mutex::new((Call::Connecting, String::new())));
+        let skip = Arc::new(AtomicBool::new(false));
+        let skip_request = skip.clone();
+        let next = state.clone();
+        let job = Job::start_for(owner, SESSION.id(), 600_000, move |allowed| {
+            let _mic = MICROPHONE
+                .try_lock()
+                .map_err(|_| Issue::Speech(Failure::Busy))?;
+            let _speaker = SPEAKER.try_lock().map_err(|_| Issue::Audio)?;
+            let set = |status, caption: &str| {
+                if let Ok(mut current) = next.lock() {
+                    let mut excerpt = caption.chars().take(120).collect::<String>();
+                    if excerpt.len() < caption.len() {
+                        excerpt.pop();
+                        excerpt.push('…');
+                    }
+                    *current = (status, excerpt);
+                }
+            };
+            if !allowed() {
+                return Err(Issue::Cancelled);
+            }
+            if live {
+                return super::duplex::run(allowed, |status| set(status, ""));
+            }
+            // SAFETY: all SAPI objects are created and dropped on this worker.
+            unsafe {
+                CoInitializeEx(None, COINIT_MULTITHREADED)
+                    .ok()
+                    .map_err(|_| Issue::Audio)?;
+            }
+            let result = turns(allowed, set, &skip_request);
+            unsafe {
+                CoUninitialize();
+            }
+            result
+        })?;
+        Some(Self { job, state, skip })
+    }
+    pub fn skip(&self) {
+        self.skip.store(true, Ordering::Release);
+    }
+    pub fn poll(&self, state: &mut Call, caption: &mut String) -> Option<Result<(), Issue>> {
+        if let Ok(current) = self.state.lock() {
+            *state = current.0;
+            caption.clone_from(&current.1);
+        }
+        self.job.poll().map(|r| r.unwrap_or(Err(Issue::Timeout)))
+    }
+}
+
+fn turns(
+    allowed: &dyn Fn() -> bool,
+    set: impl Fn(Call, &str),
+    skip: &AtomicBool,
+) -> Result<(), Issue> {
+    use legion_panel::{neo, neo_link};
+    let id =
+        unsafe { windows::Win32::System::Com::CoCreateGuid() }.map_err(|_| Issue::Unavailable)?;
+    let dialog = format!("{id:?}").to_ascii_lowercase();
+    neo_link::verify_link(allowed)?;
+    let speaker = output().map_err(|_| Issue::Audio)?;
+    let mut misses = 0;
+    while allowed() {
+        set(Call::Preparing, "");
+        let start = Instant::now();
+        let ready = AtomicBool::new(false);
+        let announced = std::cell::Cell::new(false);
+        let listening = || {
+            if ready.load(Ordering::Acquire) && !announced.replace(true) {
+                set(Call::Listening, "");
+            }
+            allowed() && start.elapsed() < Duration::from_millis(LIMIT_MS)
+        };
+        let phrase = match listen(&listening, &ready).and_then(|phrase| {
+            neo::turn_allowed(&phrase)
+                .then_some(phrase)
+                .ok_or(Failure::Unclear)
+        }) {
+            Ok(phrase) => phrase,
+            Err(Failure::Silence | Failure::Unclear) if misses < 2 && allowed() => {
+                misses += 1;
+                continue;
+            }
+            Err(error) => return Err(Issue::Speech(error)),
+        };
+        misses = 0;
+        if !allowed() || neo::end_phrase(&phrase) {
+            return Ok(());
+        }
+        set(Call::Waiting, &phrase);
+        let reply = neo_link::turn(&dialog, &phrase, allowed)?;
+        if !allowed() {
+            return Ok(());
+        }
+        skip.store(false, Ordering::Release);
+        set(Call::Speaking, &reply);
+        if !say(&speaker, &reply, &|| {
+            allowed() && !skip.load(Ordering::Acquire)
+        }) && allowed()
+            && !skip.load(Ordering::Acquire)
+        {
+            return Err(Issue::Audio);
+        }
+        // Avoid feeding the very end of playback to the next recognizer.
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Ok(())
+}
+
 fn engine() -> windows::core::Result<ISpObjectToken> {
     // SAFETY: only existing tokens are enumerated. The optional LCID ranks
     // Spanish (Spain) first, leaving Windows' default as a fallback.
@@ -102,7 +227,7 @@ fn engine() -> windows::core::Result<ISpObjectToken> {
 
 fn listen(permitted: &dyn Fn() -> bool, ready: &AtomicBool) -> Phrase {
     recognize(permitted, ready, true, || {
-        // SAFETY: this is the only microphone path. SpMMAudioIn selects
+        // SAFETY: this is the SAPI microphone path. SpMMAudioIn selects
         // WAVE_MAPPER. The in-memory test never instantiates it.
         let source: ISpMMSysAudio =
             unsafe { CoCreateInstance(&SpMMAudioIn, None, CLSCTX_INPROC_SERVER) }

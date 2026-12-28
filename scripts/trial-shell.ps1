@@ -18,17 +18,17 @@ $policy = 'Software\Microsoft\Windows\CurrentVersion\Policies\System'
 $winlogon = 'Software\Microsoft\Windows NT\CurrentVersion\Winlogon'
 $cu = [Microsoft.Win32.Registry]::CurrentUser
 $lm = [Microsoft.Win32.Registry]::LocalMachine
-$relative = 'Legion Panel\Legion-Panel-0.18.0-win-x64'
+$relative = 'Legion Panel\Legion-Panel-0.19.0-win-x64'
 $panel = Join-Path $profileRoot $relative
 $installed = $Mode -in 'EnableInstalled','DisableInstalled','InstalledStatus'
 if ($installed) {
-    $panel = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\Legion Panel 0.18.0'
+    $panel = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\Legion Panel 0.19.0'
 }
-$rescue = Join-Path $profileRoot 'Legion-Rescate-0.18.0-win-x64'
+$rescue = Join-Path $profileRoot 'Legion-Rescate-0.19.0-win-x64'
 $expected = '"' + $panel + '\Escritorio.exe"'
 $probe = $Mode -eq 'Rehearse'
-$value = if ($probe) { 'LegionPanelTrialProbe018' } else { 'Shell' }
-$name = "LegionPanel-Trial018-$sid-$value"
+$value = if ($probe) { 'LegionPanelTrialProbe019' } else { 'Shell' }
+$name = "LegionPanel-Trial019-$sid-$value"
 $engine = [Environment]::SystemDirectory + '\WindowsPowerShell\v1.0\powershell.exe'
 
 function Read-Setting($hive, $path, $field) {
@@ -51,7 +51,7 @@ $p='Software\Microsoft\Windows\CurrentVersion\Policies\System';
 $k=$h.OpenSubKey($p,$true);
 if(!$k){exit 2};
 $n='FIELD';
-$e=[string][char]34+[Environment]::GetFolderPath('UserProfile')+'\Legion Panel\Legion-Panel-0.18.0-win-x64\Escritorio.exe'+[char]34;
+$e=[string][char]34+[Environment]::GetFolderPath('UserProfile')+'\Legion Panel\Legion-Panel-0.19.0-win-x64\Escritorio.exe'+[char]34;
 try{
 if($k.GetValueKind($n) -ne 'String' -or $k.GetValue($n,$null,'DoNotExpandEnvironmentNames') -cne $e){exit 3};
 $k.DeleteValue($n);
@@ -74,19 +74,19 @@ function Find-Timer {
 # This separate user-level action has no registry write access. Never execute a
 # shortcut or replay Run keys. Only honor an enabled, signed Tailscale startup.
 $observerName = "$name-Check"
-$description = 'Legion Panel 0.18.0 temporary session check'
+$description = 'Legion Panel 0.19.0 temporary session check'
 if ($installed) {
-    $observerName = "LegionPanel-Desktop018-$sid"
-    $description = 'Legion Panel 0.18.0 - comprobar escritorio y recuperar Windows si falta al iniciar sesion'
+    $observerName = "LegionPanel-Desktop019-$sid"
+    $description = 'Legion Panel 0.19.0 - comprobar escritorio y recuperar Windows si falta al iniciar sesion'
 }
 $observation = @'
 $ErrorActionPreference='Stop';
 $session=[Diagnostics.Process]::GetCurrentProcess().SessionId;
 function LocalProcess($app){Get-Process $app -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session};
-$dir=Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Legion Panel\Legion-Panel-0.18.0-win-x64';
+$dir=Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Legion Panel\Legion-Panel-0.19.0-win-x64';
 $managed=INSTALLED_MODE;
 if($managed){
-$dir=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\Legion Panel 0.18.0';
+$dir=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\Legion Panel 0.19.0';
 function Selected {
 $actual=[Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Policies\System','Shell',$null);
 return $actual -ceq ([string][char]34+$dir+'\Escritorio.exe'+[char]34)
@@ -94,7 +94,7 @@ return $actual -ceq ([string][char]34+$dir+'\Escritorio.exe'+[char]34)
 if(!(Selected)){exit 73};
 if((LocalProcess 'cometa*') -or (LocalProcess 'ally-neo*')){exit 10};
 if(!(LocalProcess 'Escritorio') -and !(LocalProcess 'legion-panel')){
-$rescue=Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Legion-Rescate-0.18.0-win-x64\Rescate.exe';
+$rescue=Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Legion-Rescate-0.19.0-win-x64\Rescate.exe';
 function DesktopState {
 if((Get-FileHash -LiteralPath $rescue).Hash -ne 'RESCUE_HASH'){exit 74};
 return (Start-Process -FilePath $rescue -ArgumentList '--comprobar' -Wait -NoNewWindow -PassThru).ExitCode

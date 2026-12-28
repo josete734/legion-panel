@@ -29,6 +29,7 @@ const SUMMONED: i32 = 0;
 const MINUTE: usize = 1;
 const PAD: usize = 2;
 const ICON: usize = 3;
+const CHECK_SPACE: usize = 4;
 
 thread_local! {
     /// Who has to know that the desktop of Windows has come forward.
@@ -439,7 +440,7 @@ impl Home {
         let entered = frame.focus.filter(|&index| {
             self.targets
                 .get(index)
-                .is_some_and(|(_, action)| *action != Action::Exit)
+                .is_some_and(|(_, action)| *action != Action::Open(legion_panel::panel::Page::Neo))
                 && frame.palette.is_none()
                 && self
                     .frame
@@ -508,7 +509,6 @@ impl Home {
         }
         if let Some(i) = frame.focus
             && let Some(&(_, action)) = self.targets.get(i)
-            && action != Action::Exit
         {
             self.last = Some(action);
         }
@@ -676,7 +676,15 @@ impl Home {
         }
         self.stop_pad();
         let covered = self.covered();
+        // Space may keep a borderless topmost window even after it loses
+        // focus. Only a deliberate Home request may minimize that window.
+        let space = super::edge::space();
         unsafe {
+            if let Some(window) = &space
+                && legion_panel::desktop::is_foreground(window)
+            {
+                ShowWindowAsync(window.hwnd as HWND, SW_MINIMIZE);
+            }
             SetWindowLongPtrW(self.hwnd, SUMMONED, 1);
             if IsIconic(self.hwnd) != 0 {
                 ShowWindow(self.hwnd, SW_RESTORE);
@@ -691,7 +699,7 @@ impl Home {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
             SetForegroundWindow(self.hwnd);
-            if covered && GetForegroundWindow() != self.hwnd {
+            if (covered || space.is_some()) && GetForegroundWindow() != self.hwnd {
                 // The keys were for Explorer, so Windows denies the request
                 // above. This is the way of the task switcher.
                 SwitchToThisWindow(self.hwnd, 1);
@@ -700,6 +708,9 @@ impl Home {
                 SetWindowLongPtrW(self.hwnd, SUMMONED, 0);
                 self.lower();
                 return;
+            }
+            if space.is_some() {
+                SetTimer(self.hwnd, CHECK_SPACE, 300, None);
             }
             let index = self
                 .targets
@@ -734,6 +745,17 @@ impl Home {
     /// front without taking the focus.
     pub(super) fn in_front(&self) -> bool {
         self.active() && !desktop::shows_beside(self.hwnd as isize, true)
+    }
+
+    pub(super) fn artwork(&mut self, source: HWND, size: (i32, i32)) -> Option<&[u32]> {
+        if source != self.hwnd || !self.active() {
+            return None;
+        }
+        let bitmap = self.surface.as_mut()?;
+        if (bitmap.w, bitmap.h) != size {
+            return None;
+        }
+        Some(bitmap.pixels())
     }
 
     fn stop_pad(&mut self) {
@@ -820,6 +842,27 @@ impl Home {
                 }
             }
             COVERED if self.covered() => self.summon(),
+            WM_TIMER if msg.hwnd == self.hwnd && msg.wParam == CHECK_SPACE => {
+                unsafe {
+                    KillTimer(self.hwnd, CHECK_SPACE);
+                    // A topmost Space window may still obscure the desktop
+                    // after accepting the asynchronous minimize request.
+                    if self.active()
+                        && GetWindowLongPtrW(self.hwnd, SUMMONED) != 0
+                        && desktop::shows_beside(self.hwnd as isize, true)
+                    {
+                        SetWindowPos(
+                            self.hwnd,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                        );
+                    }
+                }
+            }
             WM_TIMER if msg.hwnd == self.hwnd && msg.wParam == PAD => return self.poll_pad(),
             WM_TIMER if msg.hwnd == self.hwnd && msg.wParam == ICON => self.step_icon(),
             REFRESH | WM_TIMER if msg.hwnd == self.hwnd => {
@@ -853,8 +896,8 @@ impl Home {
                         return None;
                     }
                     VK_END => {
-                        if let Some(&exit) = self.buttons.last() {
-                            unsafe { SetFocus(exit) };
+                        if let Some(&last) = self.buttons.last() {
+                            unsafe { SetFocus(last) };
                         }
                         return None;
                     }
