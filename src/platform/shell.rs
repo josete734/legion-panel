@@ -1679,7 +1679,13 @@ impl Shell {
             && self.s.files.query.is_empty()
             && self.s.files.location.same_folder(&folder);
         if shown {
-            self.read_folder(name);
+            // A rejected or cancelled transfer has no new item to select.
+            // Keep the row the user is on now, even after leaving progress.
+            let restore = name.or_else(|| {
+                let at = self.s.nav.selected();
+                self.s.files.at(at).map(|row| (row.label(), at))
+            });
+            self.read_folder(restore);
         }
         shown
     }
@@ -4190,6 +4196,41 @@ mod tests {
         assert!(shell.report_copy());
         assert_eq!(shell.s.notice, "Operación cancelada.");
         assert!(!shell.report_copy());
+    }
+
+    #[test]
+    fn a_rejected_extraction_keeps_the_current_row_after_a_reread() {
+        let mut shell = Shell::new(std::ptr::null_mut(), false);
+        shell.session = SESSION.id().wrapping_sub(1);
+        // Use familiar names as stand-ins. No worker may open a real folder.
+        let entries: Vec<_> = (0..3)
+            .map(|i| shell.s.files.at(i).unwrap().clone())
+            .collect();
+        let mut list = Listing {
+            entries,
+            partial: false,
+        };
+        shell.files(Some(0));
+        shell.s.files.finish(
+            Some(Listing {
+                entries: list.entries.clone(),
+                partial: false,
+            }),
+            None,
+        );
+        shell.s.nav.select(1);
+        shell.visible = true;
+        shell.finished = Some(Finished {
+            operation: Operation::Extract(shell.s.files.item(1).unwrap(), 1),
+            folder: shell.s.files.location.clone(),
+            result: Err("Tiene contraseña."),
+        });
+        shell.s.nav.push(Page::Confirm);
+        shell.s.nav.select(0);
+        assert!(shell.report_copy() && shell.reread_copy());
+        assert_eq!(shell.s.notice, "Tiene contraseña.");
+        list.entries.swap(1, 2);
+        assert_eq!(shell.s.files.finish(Some(list), shell.cursor.take()), 2);
     }
 
     #[test]
