@@ -4,8 +4,7 @@
 use crate::{canvas::legible, icons, panel::is_game_client, ui::stem};
 use std::borrow::Cow;
 use std::ffi::OsStr;
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 const LIMIT: usize = FavoriteEditor::LIMIT;
@@ -900,16 +899,14 @@ pub fn load_favorites(catalog: &[App]) -> Vec<usize> {
 }
 
 /// Room for the chosen ones and as many that are missing, with long identifiers.
-const FILE_LIMIT: u64 = 8192;
+const FILE_LIMIT: u64 = crate::maintenance::MAX_BYTES[1];
 pub(crate) const ID_LIMIT: usize = 512;
 
 fn read_ids(path: &Path) -> Option<Vec<String>> {
-    let mut text = String::new();
-    File::open(path)
-        .ok()?
-        .take(FILE_LIMIT + 1)
-        .read_to_string(&mut text)
-        .ok()?;
+    ids_in(&crate::profile::read(path, FILE_LIMIT)?)
+}
+
+fn ids_in(text: &str) -> Option<Vec<String>> {
     let mut lines = text.lines();
     if text.len() as u64 > FILE_LIMIT || lines.next()? != VERSION {
         return None;
@@ -957,29 +954,29 @@ fn write_at(catalog: &[App], indexes: &[usize], path: &Path) -> std::io::Result<
     {
         return Err(ErrorKind::InvalidInput.into());
     }
-    // One that is not in the catalog may be back later, so it is not forgotten.
-    let mut missing = read_ids(path).unwrap_or_default();
-    missing.retain(|id| id.len() <= ID_LIMIT && !catalog.iter().any(|app| same(&app.id, id)));
-    fs::create_dir_all(path.parent().ok_or(ErrorKind::InvalidInput)?)?;
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut file = File::create_new(&temp)?;
-    let save = || {
-        writeln!(file, "{VERSION}")?;
-        for &idx in indexes {
-            writeln!(file, "{}", catalog[idx].id)?;
+    let valid =
+        |id: &str| !id.trim().is_empty() && id.len() <= ID_LIMIT && !id.contains(char::is_control);
+    crate::profile::update(path, FILE_LIMIT, |old| {
+        // Read missing favorites under the same exclusive handle as the save.
+        let mut missing = match old {
+            Some(data) => ids_in(data)?,
+            None => Vec::new(),
+        };
+        if !missing.iter().all(|id| valid(id)) || !indexes.iter().all(|&i| valid(&catalog[i].id)) {
+            return None;
         }
-        for id in missing.iter().take(LIMIT) {
-            writeln!(file, "{id}")?;
+        missing.retain(|id| !catalog.iter().any(|app| same(&app.id, id)));
+        let mut text = format!("{VERSION}\n");
+        for id in indexes
+            .iter()
+            .map(|&i| catalog[i].id.as_ref())
+            .chain(missing.iter().take(LIMIT).map(String::as_str))
+        {
+            text.push_str(id);
+            text.push('\n');
         }
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temp, path)
-    };
-    let result = save();
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
-    }
-    result
+        Some(text)
+    })
 }
 
 #[cfg(not(windows))]
@@ -1728,8 +1725,10 @@ mod tests {
                 "legacy\nt3".to_owned(),
                 format!("{VERSION}\n{}", "t3\n".repeat(3000)),
             ] {
-                fs::write(path, bad).unwrap();
+                fs::write(path, &bad).unwrap();
                 assert!(read_at(&apps, path).is_none());
+                assert!(write_at(&apps, &[0], path).is_err());
+                assert_eq!(fs::read_to_string(path).unwrap(), bad);
             }
             fs::write(path, format!("{VERSION}\nedge\nedge\ninvalid.exe\nt3\nexplorer\nplaynite\ndocuments\ndownloads\naudio")).unwrap();
             assert_eq!(read_at(&apps, path).unwrap(), [1, 0, 2, 3, 5, 4]);

@@ -29,6 +29,7 @@ pub mod network;
 pub mod onboarding;
 pub mod panel;
 pub mod practice;
+pub mod profile;
 pub mod rescue;
 pub mod running;
 pub mod settings;

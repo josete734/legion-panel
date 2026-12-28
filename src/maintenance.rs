@@ -10,8 +10,7 @@ pub mod windows;
 pub const GROUPS: [&str; 3] = ["Apariencia", "Favoritos", "Biblioteca"];
 #[cfg(any(windows, test))]
 const SAVED: [&str; 3] = ["appearance.txt", "favorites.txt", "library.txt"];
-#[cfg(any(windows, test))]
-const MAX_BYTES: [u64; 3] = [512, 8192, 512 * 1024];
+pub(crate) const MAX_BYTES: [u64; 3] = [512, 8192, 512 * 1024];
 
 #[cfg(any(windows, test))]
 fn category(name: &str) -> Option<usize> {

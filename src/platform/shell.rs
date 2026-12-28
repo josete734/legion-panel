@@ -35,7 +35,6 @@ use legion_panel::{
     ui::*,
 };
 use std::{
-    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -4435,20 +4434,11 @@ fn explorer() -> bool {
     unsafe { !GetShellWindow().is_null() }
 }
 
-fn preferences_path() -> Option<PathBuf> {
-    let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
-    dir.is_absolute()
-        .then(|| dir.join("LegionPanel").join("appearance.txt"))
-}
 fn load_preferences() -> Preferences {
-    let small = |path: &PathBuf| {
-        std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() < 512)
-    };
-    let text = preferences_path()
-        .filter(small)
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .unwrap_or_default();
-    parse_preferences(&text)
+    legion_panel::profile::load_appearance()
+        .as_deref()
+        .map(parse_preferences)
+        .unwrap_or_default()
 }
 fn parse_preferences(text: &str) -> Preferences {
     let mut p = Preferences::default();
@@ -4499,28 +4489,7 @@ fn format_preferences(p: &Preferences) -> String {
     )
 }
 fn save_preferences(p: &Preferences) -> bool {
-    use std::io::Write;
-    let text = format_preferences(p);
-    let Some(path) = preferences_path() else {
-        return false;
-    };
-    let made = path
-        .parent()
-        .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok());
-    let temp = path.with_extension(format!("{}.new", std::process::id()));
-    let Some(mut file) = made
-        .then(|| std::fs::File::create_new(&temp).ok())
-        .flatten()
-    else {
-        return false;
-    };
-    let written = file.write_all(text.as_bytes()).is_ok();
-    drop(file);
-    if written && std::fs::rename(&temp, path).is_ok() {
-        return true;
-    }
-    let _ = std::fs::remove_file(temp);
-    false
+    legion_panel::profile::save_appearance(&format_preferences(p))
 }
 
 #[cfg(test)]

@@ -1,14 +1,15 @@
 //! Library preferences reference catalog identities only. Nothing here can
 //! supply a launch target, change Start, or remove a shortcut from Home.
 use crate::launch::{self, App};
+#[cfg(test)]
+use std::fs;
 use std::{
     collections::{HashMap, HashSet},
-    fs::{self, File},
-    io::{self, Read, Write},
+    io,
     path::Path,
 };
 
-const LIMIT: u64 = 512 * 1024;
+const LIMIT: u64 = crate::maintenance::MAX_BYTES[2];
 pub(crate) const VERSION: &str = "LegionPanel/library/1";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -119,15 +120,9 @@ impl Library {
         !id.trim().is_empty() && id.len() <= launch::ID_LIMIT && !id.contains(char::is_control)
     }
     fn read(path: &Path) -> Option<Self> {
-        let mut data = String::new();
-        File::open(path)
-            .ok()?
-            .take(LIMIT + 1)
-            .read_to_string(&mut data)
-            .ok()?;
-        if data.len() as u64 > LIMIT {
-            return None;
-        }
+        Self::parse(&crate::profile::read(path, LIMIT)?)
+    }
+    fn parse(data: &str) -> Option<Self> {
         let mut lines = data.lines();
         if lines.next()? != VERSION {
             return None;
@@ -186,19 +181,12 @@ impl Library {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
         }
-        fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-        let mut file = File::create_new(&temp)?;
-        let result = (|| {
-            file.write_all(data.as_bytes())?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&temp, path)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(temp);
-        }
-        result
+        crate::profile::update(path, LIMIT, |old| {
+            if let Some(text) = old {
+                Self::parse(text)?;
+            }
+            (Self::parse(&data).as_ref() == Some(self)).then_some(data)
+        })
     }
 }
 
@@ -271,8 +259,10 @@ mod tests {
             format!("{VERSION}\ngrid\nmanual\nhide a\nhide a"),
             "x".repeat(LIMIT as usize + 1),
         ] {
-            fs::write(&path, body).unwrap();
+            fs::write(&path, &body).unwrap();
             assert!(Library::read(&path).is_none());
+            assert!(Library::default().write(&path).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), body);
         }
         fs::remove_file(path).unwrap();
     }
