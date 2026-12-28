@@ -19,18 +19,20 @@
 
 [![Inicio con el tema Cobalto, cuatro favoritos y barra plegable](assets/desktop.webp)](https://github.com/josete734/legion-panel/releases/tag/v0.14.1)
 
-> **0.18.0 instalada en la Legion de pruebas.** La descarga pública y el vídeo de arriba siguen en la 0.14.1. El [informe de la 0.19.0](DESARROLLO.md#cambios-de-0190) recoge las pruebas y los límites de la candidata.
+> **Proyecto en pausa desde el 28 de diciembre de 2026.** La descarga y el vídeo corresponden a la 0.14.1. El código de `main` corresponde a la 0.19.0 experimental. Durante una prueba con Legion Space el supervisor recuperó Explorer. La causa sigue pendiente de diagnóstico. [Estado y próximos pasos](DESARROLLO.md#punto-de-reanudación).
 
-Para la Legion Go 8APU1 con Windows 11 y procesador x86-64-v3. El panel convive con Explorer. Los ejecutables carecen de firma. Mantén activas las protecciones de Windows y comprueba la procedencia y la suma del archivo antes de abrirlo.
+Para la Legion Go 8APU1 con Windows 11 y procesador x86-64-v3. **Mantén Explorer como escritorio de la cuenta** si pruebas el panel. Los ejecutables carecen de firma. Mantén activas las protecciones de Windows y comprueba la procedencia y la suma del archivo antes de abrirlo.
 
 ## Escritorio 0.19.0
 
 - Abre **Ajustes** desde la izquierda de la barra de Inicio. **Salir o apagar** está dentro de Ajustes. La ayuda sigue en Y o F1.
-- Desliza hacia arriba desde la línea inferior para recuperar la barra. En Legion Space despliega la barra y pulsa **Inicio**. También puedes volver con Ctrl + Mayús + F9.
+- La barra admite un gesto hacia arriba desde la línea inferior. Falta validar en la consola la vuelta desde Legion Space con el gesto y **Inicio**. El atajo de Inicio es Ctrl + Mayús + F9.
 - Abre la bandeja para distinguir la conexión a Internet indicada por Windows del enlace local. Una aplicación puede fallar aunque Windows detecte acceso.
 - Los menús cambian de página en un solo repintado. El foco, la navegación dentro de las listas y el movimiento reducido conservan su propio comportamiento.
 
 ## Primer uso de la 0.19.0
+
+Estas instrucciones corresponden a una [compilación local](DESARROLLO.md#compilación). La última descarga publicada es la [0.14.1](#probar-la-descarga-pública-0141).
 
 Si has configurado el panel como escritorio de la cuenta mediante la herramienta de desarrollo, [restaura primero Explorer](DESARROLLO.md#escritorio-de-la-cuenta-instalada) antes de actualizar, cambiar de versión o desinstalar. El instalador convencional mantiene el escritorio de Windows.
 

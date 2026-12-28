@@ -4,6 +4,35 @@
 
 La interfaz está escrita en Rust. El mismo código calcula el diseño, dibuja cada pantalla y determina sus zonas táctiles en la aplicación, la demo y las pruebas. Windows se encarga de las ventanas, el audio, las miniaturas en vivo y los controles nativos.
 
+## Punto de reanudación
+
+**Proyecto en pausa desde el 28 de diciembre de 2026.** El código fuente de la última compilación probada en la consola coincide con [`a749d98`](https://github.com/josete734/legion-panel/commit/a749d980e7780399f3851ad26d3f4befafeecb84). La versión 0.19.0 se probó localmente. La [última publicación](https://github.com/josete734/legion-panel/releases/tag/v0.14.1) sigue en la 0.14.1.
+
+La consola de pruebas volvió a Explorer. Se retiraron la selección del escritorio para la cuenta, la tarea de comprobación, el acceso de Inicio, las instalaciones, las copias portátiles, Rescate y los datos de prueba. Se eliminó el vínculo local con Neo y se retiró su dispositivo de OpenClaw. Las notas de instalación de las secciones siguientes describen pruebas anteriores.
+
+En la revisión de cierre pasaron 553 pruebas de Rust, 14 de Node y 5 de Python en macOS. El formato y Clippy pasaron para el código de la rama principal, incluida la comprobación cruzada para Windows x64. No se repitieron las pruebas de la consola tras desinstalar.
+
+### Incidencia pendiente con Legion Space
+
+| Hora local | Observación en la sesión de la 0.19.0 |
+|---|---|
+| 16:57:54 | El supervisor inició el panel. El usuario confirmó que veía Inicio y «Hablar con Neo». |
+| 16:58:09 | La comprobación de inicio terminó con código 0 sin Explorer. |
+| 17:00:37 | Se inició Legion Space. El aviso inicial de conexión desapareció y se observó tráfico HTTPS. Windows indicaba acceso a Internet. |
+| 17:01:21 | El supervisor inició Explorer. Legion Space seguía en ejecución. No se encontró un error de aplicación de Windows que explicase la recuperación. |
+
+El [supervisor](src/recovery.rs) muestra la causa en un aviso transitorio. Se desconoce qué comprobación falló. El orden de los hechos no permite atribuir la salida a Legion Space ni a la red.
+
+En una sesión de servicio aislada se observó que la barra declaraba once botones mientras Windows la marcaba como oculta. La prueba falló en el fotograma inicial, antes de simular la apertura de Space. La rama [`wip/legion-space-visibility`](https://github.com/josete734/legion-panel/tree/wip/legion-space-visibility) conserva la prueba y un cambio experimental de `ShowWindow` a `SetWindowPos`. El cambio compiló pero quedó sin ejecutar. No se incluyó en `main`.
+
+### Orden de trabajo al retomar
+
+1. [Compilar y probar](#compilación) en un entorno limpio. Mantener Explorer y la vía independiente de recuperación. Conservar los tiempos de supervisión y la exclusión de Cometa.
+2. Distinguir los fallos de proceso, Inicio, barra y bandeja. Conservar localmente un diagnóstico acotado con versión, hora y motivo, sin títulos, rutas, audio ni texto de conversaciones.
+3. Comparar la prueba `supervisor_can_validate_the_real_strip_when_space_opens_and_closes` de la rama experimental con y sin el cambio de visibilidad, solo en una sesión de servicio aislada. Separar ese resultado del ensayo en una sesión interactiva.
+4. En una cuenta de laboratorio, comprobar apertura y cierre de Space, gesto desde el borde inferior, **Inicio**, Ctrl + Mayús + F9 y recuperación con Ctrl + Mayús + F11. Confirmar con el mando la vuelta con **B** desde Neo y revisar los cambios de menú en la pantalla real.
+5. Si se retoman las pruebas de voz, vincular un dispositivo nuevo con los permisos mínimos. La autenticación y una consulta funcionaron. La verificación estricta de dos turnos fue irregular y la sesión de audio en directo falló en el proveedor antes de abrir el micrófono. Validar por separado el contexto, el audio y la cancelación.
+
 ## Cambios de 0.19.0
 
 ### Escritorio de la cuenta en Windows 11 Pro
@@ -29,7 +58,15 @@ Antes de actualizar un escritorio ya seleccionado, guarda el script y los manifi
 - En el Mac mini pasaron 553 pruebas de Rust, incluidas las opcionales, 14 de Node y 5 de Python. Formato y Clippy sin avisos en macOS y para Windows x64. La galería de desarrollo produjo 105 vistas con datos de ejemplo. La prueba de cambio de menú alterna siete páginas a intervalos de 16 ms. Comprueba en cada salto la opacidad, la única hoja visible y las zonas de pulsación. Otra prueba compara el primer fotograma de Inicio con los píxeles de origen y comprueba su liberación. Falta medir los cambios en el dispositivo.
 - Se probó el cliente de la candidata en la Legion con el emparejamiento existente. Dos consultas al agente principal de OpenClaw en el mini compartieron contexto. La prueba silenciosa de Talk falló en el proveedor antes de abrir dispositivos. La simulación local de Node recibió 1000 paquetes de 20 ms y sus marcas, y reanudó el envío tras la congestión. No acredita rendimiento, eco ni latencia de una conversación física.
 - La sesión con la 0.18.0 tenía Internet según Windows a las 15:52. Legion Space 1.4.4.41 arrancó a las 15:55. Explorer volvió a las 15:56. Entre las 15:58 y las 16:02, NCSI registró fallos de sondeo. Se observó otra desconexión de la red privada tras suspensión. No se pudo atribuir el aviso de Space a la sustitución de Explorer. Para aislarlo hay que comparar el mismo arranque de Space con ambas interfaces y registrar el estado de Windows en el momento del aviso.
-- En la primera comprobación de la candidata con la barra ajustada pasaron 165 ejecuciones de los binarios y 555 de 558 casos de la biblioteca. Cometa se abrió durante esta última tanda. Los tres fallos fueron de limpieza de ZIP interrumpidos, que requiere que la exclusión de vuelo esté libre. No se completó el bloque de integración. No usar estos resultados como validación de la compilación final.
+- En la primera comprobación de la candidata con la barra ajustada pasaron 165 ejecuciones de los binarios y 555 de 558 casos de la biblioteca. Cometa se abrió durante esta última tanda. Los tres fallos fueron de limpieza de ZIP interrumpidos, que requiere que la exclusión de vuelo esté libre. No se completó el bloque de integración. La ejecución posterior de la compilación final se detalla abajo.
+
+### Instalación de la 0.19.0 en la Legion
+
+- Compilación local con el mismo código que la revisión `a749d98`. Dos empaquetados con las mismas sumas de los cuatro archivos de distribución. El instalador contenía exactamente una copia del paquete verificado. Las 105 vistas previas coincidieron antes y después de mejorar el primer fotograma de Inicio.
+- Con Cometa cerrada pasaron 745 de 745 ejecuciones de Rust por binario en Windows 11 Pro x64 26300. Se incluyeron las 27 opcionales y 19 de integración. El recuento incluye código compartido entre Panel y Practicar. Se cotejaron los nombres con la lista de cada binario. Pasaron los tres casos de ZIP anteriores, la cola de 3000 paquetes en memoria, los eventos de puntero en ventana oculta, la voz de Windows en memoria y la instalación y vuelta con los recursos de las dos versiones en un directorio aislado.
+- El instalador respondió 0 a `--comprobar`. Con corriente y Explorer activo se retiró la selección de la 0.18.0 con su script original. El auxiliar temporal, con el contenido verificado del instalador y la API de instalación, devolvió 0 en las tres operaciones de comprobación previa, instalación y comprobación posterior. Se ejecutó con permisos normales y se retiró con sus tareas y archivos de prueba. Se verificaron los once archivos y el recibo de cada instalación, 0.19.0, 0.18.0, 0.17.1 y 0.17.0, además de la portátil y los cinco archivos de Rescate. Inicio apunta a la 0.19.0 sin argumentos.
+- Se seleccionó `Escritorio.exe` de la nueva instalación en la directiva del usuario. La configuración de equipo sigue en Explorer. La tarea limitada con retraso de 20 segundos completó la prueba previa con resultado 0. No hay temporizador de ensayo ni tarea de la 0.18.0. Laboratorio devolvió 0 en `verificar` y 1 en `equipo`, que informó de la selección del paquete. En ese comando el 0 corresponde a la configuración predeterminada de Explorer.
+- Con la portátil final en la Legion, la autenticación y la consulta de una frase se verificaron. El ensayo de dos turnos obtuvo una respuesta inesperada en la primera pregunta y se detuvo. La prueba silenciosa de Talk volvió a fallar en el proveedor. No se abrió el micrófono real.
 
 ## Estado de 0.18.0
 
@@ -277,7 +314,7 @@ En las siguientes ejecuciones basta con `./scripts/windows.sh`. El script compil
 
 - [windows.sh](scripts/windows.sh) comprueba formato, pruebas y Clippy. Si hay Node, incluye las pruebas del cliente de Neo. El emparejamiento tiene pruebas locales en Python 3.12. Compila las pruebas para Windows sin ejecutarlas y genera los seis ejecutables de los ZIP. El séptimo ejecutable, el instalador completo, se construye durante el empaquetado.
 - [package.py](scripts/package.py) comprueba la arquitectura PE, el subsistema, las versiones, los iconos en diez tamaños, las API importadas y los manifiestos. Genera en `dist` tres ZIP para el panel, la bandeja de prueba y el rescate independiente, además del instalador externo. Cada entrega tiene su suma SHA-256 externa y su inventario interno. La distribución principal incluye [Laboratorio.exe](LABORATORIO.md), que permite comprobar la integridad de sus once archivos con la [función de hash de Windows](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcrypthash).
-- Distribuye solo el instalador de `dist`. Una compilación ordinaria de Cargo genera un ejecutable sin carga útil. El empaquetador escribe `legion-panel.payload`, compila `instalar` con `bundled_setup` y verifica que contiene exactamente una copia de ese recurso. Para ensayar la instalación en Windows, coloca el recurso al lado del ejecutable de pruebas de la biblioteca, define `LP_TEST_PACKAGED=1` solo en ese proceso y ejecuta las pruebas `installer::windows::tests` con `--include-ignored --test-threads=1`. Revisa que el recurso coincide con el de la entrega. Para incluir la versión anterior en el ensayo de actualización, añade junto al mismo binario su recurso íntegro con el nombre `legion-panel-previous.payload` y define `LP_TEST_PREVIOUS_VERSION=0.17.0` en la prueba de la 0.17.1. Sin esa variable se usa una versión anterior simulada. Los destinos de estas pruebas son carpetas temporales. La comprobación de carpetas reales de usuario es de solo lectura.
+- Distribuye solo el instalador de `dist`. Una compilación ordinaria de Cargo genera un ejecutable sin carga útil. El empaquetador escribe `legion-panel.payload`, compila `instalar` con `bundled_setup` y verifica que contiene exactamente una copia de ese recurso. Para ensayar la instalación en Windows, coloca el recurso al lado del ejecutable de pruebas de la biblioteca, define `LP_TEST_PACKAGED=1` solo en ese proceso y ejecuta las pruebas `installer::windows::tests` con `--include-ignored --test-threads=1`. Revisa que el recurso coincide con el de la entrega. Para incluir la versión anterior en el ensayo de actualización, añade junto al mismo binario su recurso íntegro con el nombre `legion-panel-previous.payload` y define `LP_TEST_PREVIOUS_VERSION=0.18.0` en la prueba de la 0.19.0. Sin esa variable se usa una versión anterior simulada. Los destinos de estas pruebas son carpetas temporales. La comprobación de carpetas reales de usuario es de solo lectura.
 - [verify-windows.ps1](scripts/verify-windows.ps1) comprueba la distribución principal una vez extraída. Es opcional y no modifica la política de ejecución. [create-shortcut.ps1](scripts/create-shortcut.ps1) solo se utiliza si se desea crear o retirar un acceso directo.
 
 En macOS, el primer comando incluye las mediciones de dibujo y apertura. El segundo mide la composición a 2560 × 1600 con optimizaciones. El tercero crea y retira una carpeta temporal con 512 archivos vacíos y mide aperturas simuladas de Archivos. Los tiempos dependen del equipo.
