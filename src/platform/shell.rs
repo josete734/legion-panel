@@ -24,6 +24,7 @@ use legion_panel::{
         CONTROLS, Deadline, Effect, Guard, MUSIC, PAD_SETTING, Page, is_game_client,
         move_origin_last,
     },
+    startup::{self, Startup},
     tasks::{Command as Task, Copying, Menu, Request, Target as Subject},
     tray,
     ui::*,
@@ -335,6 +336,7 @@ pub(super) struct Shell {
     tray_host: Option<legion_panel::native_area::Host>,
     supervisor: Option<u32>,
     status: Option<Job<legion_panel::shell_policy::Report>>,
+    startup: Option<Job<Result<Startup, &'static str>>>,
     icon_action: Option<Job<bool>>,
     verify: Option<Window>,
     input: Input,
@@ -437,6 +439,7 @@ impl Shell {
             tray_host: None,
             supervisor: None,
             status: None,
+            startup: None,
             icon_action: None,
             verify: None,
             input: Input::default(),
@@ -1176,6 +1179,7 @@ impl Shell {
         }
         self.cancel_jobs();
         self.status = None;
+        self.startup = None;
         self.music = None;
         self.preview = None;
         // Only leaving the program ends a copy, with the same grace.
@@ -1479,9 +1483,18 @@ impl Shell {
                 );
             }
         }
+        let startup = self.startup.as_ref().and_then(Job::poll);
+        if let Some(result) = startup {
+            self.startup = None;
+            match result.unwrap_or(Err(startup::UNREAD)) {
+                Ok(startup) => self.s.startup = startup,
+                Err(why) => self.tell(why),
+            }
+        }
         let any = completed
             || interrupted
             || reported
+            || startup.is_some()
             || status.is_some()
             || preview.is_some()
             || listing.is_some()
@@ -2790,6 +2803,16 @@ impl Shell {
         } else {
             Report::Unavailable
         };
+        self.read_startup(None);
+    }
+
+    /// Given what was on show when it was pressed, it also changes it.
+    fn read_startup(&mut self, seen: Option<Startup>) {
+        if self.startup.is_none() {
+            self.startup = Job::start(self.hwnd, self.session, move |permitted| {
+                startup::settle(seen, permitted)
+            });
+        }
     }
 
     fn control(&mut self, i: usize) {
@@ -2960,7 +2983,10 @@ impl Shell {
                 _ => self.setting("sound"),
             },
             Page::Controls => self.control(i),
-            Page::DesktopStatus => self.read_status(),
+            Page::DesktopStatus if self.s.startup == Startup::Stopped => {
+                self.setting("startupapps")
+            }
+            Page::DesktopStatus => self.read_startup(Some(self.s.startup)),
             Page::Tray => self.tray_control(i),
             Page::Mixer => self.change_channel(i, mixer::Change::Toggle),
             Page::TrayIcons => self.choose_icon(i),

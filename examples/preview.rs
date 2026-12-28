@@ -626,6 +626,7 @@ mod mac {
         s.nav.push(Page::Actions);
         show("leaving", &s);
         s.nav.back();
+        s.startup = legion_panel::startup::Startup::On;
         s.nav.push(Page::DesktopStatus);
         s.finish_reading(
             legion_panel::shell_policy::Report::Observed {

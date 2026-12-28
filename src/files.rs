@@ -22,6 +22,8 @@ pub use ops::{
     Change, CopyProgress, CopyStage, Item, NO_BIN, Opening, Operation, Preview, Stop, Undo,
     thousands, valid_name,
 };
+#[cfg(windows)]
+pub(crate) use ops::{link, save_link};
 
 /// How many of a folder are listed, and how many results a search shows.
 const LIMIT: usize = 20_000;

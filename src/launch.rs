@@ -65,6 +65,9 @@ pub(crate) enum Folder {
     Music,
     SavedGames,
     OneDrive,
+    /// What opens when the user signs in.
+    #[cfg(windows)]
+    Startup,
 }
 
 /// What Windows and the applications go on looking for where it was. Explorer
@@ -726,6 +729,7 @@ fn settings_uri(section: &str) -> Option<&'static str> {
         "sound" => "ms-settings:sound",
         "apps-volume" => "ms-settings:apps-volume",
         "battery" => "ms-settings:powersleep",
+        "startupapps" => "ms-settings:startupapps",
         _ => return None,
     })
 }
@@ -1028,6 +1032,7 @@ mod os {
             Folder::Music => windows_sys::Win32::UI::Shell::FOLDERID_Music,
             Folder::SavedGames => windows_sys::Win32::UI::Shell::FOLDERID_SavedGames,
             Folder::OneDrive => windows_sys::Win32::UI::Shell::FOLDERID_OneDrive,
+            Folder::Startup => windows_sys::Win32::UI::Shell::FOLDERID_Startup,
         };
         let mut raw = null_mut();
         // Do not probe a redirected folder while simply building the catalog.
@@ -1611,6 +1616,7 @@ mod tests {
             "sound",
             "apps-volume",
             "battery",
+            "startupapps",
         ] {
             assert!(settings_uri(option).unwrap().starts_with("ms-settings:"));
         }

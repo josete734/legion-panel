@@ -269,6 +269,7 @@ pub struct State {
     /// Outside `work`: leaving a page or the panel does not end it.
     pub copy: Option<crate::tasks::Copying>,
     pub rehearsal: bool,
+    pub startup: crate::startup::Startup,
     pub report: crate::shell_policy::Report,
     pub readings: u32,
     pub read_at: Clock,
@@ -3542,8 +3543,18 @@ impl<'a> Pen<'a> {
     }
 
     fn desktop_status(&mut self, s: &State) -> f32 {
-        use crate::shell_policy::Report;
-        let y = self.header(s, "Estado del escritorio", "", &[]);
+        use crate::{shell_policy::Report, startup::Startup};
+        let action = if s.report == Report::Reading {
+            "Actualizando…"
+        } else {
+            "Actualizar"
+        };
+        let y = self.header(
+            s,
+            "Estado del escritorio",
+            "",
+            &[(EXTRA, icons::REFRESH_CW, action)],
+        );
         let pad = self.px(PAD);
         let width = self.w - 2. * pad;
         let heading = if matches!(s.report, Report::Observed { .. }) && s.readings > 0 {
@@ -3576,40 +3587,37 @@ impl<'a> Pen<'a> {
             self.text(Semi, 0.28, x, mid, right - x + 1., self.p.text, value);
             summary.push_str(&format!(". {key}, {value}"));
         }
-        let text = "Ctrl + Mayús + F11 pide la salida. Esta lectura no comprueba la recuperación al iniciar sesión.";
-        let top = y + well.h;
-        for (i, line) in wrap(Medium, self.u * 0.24, text, width - 2. * pad, 3)
+        let bottom = self.list(
+            y + well.h + self.px(0.2),
+            0,
+            &[Row {
+                mark: Lead::Glyph(icons::PANEL_BOTTOM, self.p.blue),
+                title: "Abrir al iniciar sesión".into(),
+                tail: match s.startup {
+                    Startup::Unknown => Tail::Text("—".into()),
+                    Startup::Off => Tail::Check(false),
+                    Startup::On => Tail::Check(true),
+                    Startup::Stopped => Tail::Text("Desactivado".into()),
+                    Startup::Elsewhere => Tail::Text("Otra copia".into()),
+                    Startup::Taken => Tail::Text("Nombre ocupado".into()),
+                },
+            }],
+        );
+        let note = s.startup.note();
+        for (i, line) in wrap(Medium, self.u * 0.24, note, right - left, 2)
             .iter()
             .enumerate()
         {
-            self.text(
-                Medium,
-                0.24,
-                left,
-                top + self.px(0.38 + 0.32 * i as f32),
-                width - 2. * pad,
-                self.p.dim,
-                line,
-            );
+            let cy = bottom + self.px(0.32 + 0.32 * i as f32);
+            self.text(Medium, 0.24, left, cy, right - left, self.p.dim, line);
         }
-        let action = if s.report == Report::Reading {
-            "Actualizando…"
-        } else {
-            "Actualizar"
-        };
-        let bottom = self.list(
-            top + self.px(1.38),
-            0,
-            &[Row {
-                mark: Lead::Glyph(icons::REFRESH_CW, self.p.text),
-                title: action.into(),
-                tail: Tail::Text("F5".into()),
-            }],
-        );
-        if let Some(target) = self.targets.iter_mut().find(|t| t.id == CARD) {
-            target.name = format!("{action}. {summary}. {text}");
+        for (id, more) in [(EXTRA, &*summary), (CARD, note)] {
+            if let Some(target) = self.targets.iter_mut().find(|t| t.id == id) {
+                target.name.push_str(". ");
+                target.name.push_str(more);
+            }
         }
-        self.legend(s, bottom)
+        self.legend(s, bottom + self.px(0.84))
     }
 
     fn options(&mut self, s: &State) -> f32 {
@@ -4335,7 +4343,7 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
         Page::Options => vec![("A", "Cambiar"), b, ("X", "Tema")],
         Page::Dock => vec![("A", "Cambiar"), b, ("X", "Restablecer")],
         Page::Controls => vec![("A", "Elegir"), b, ("X", "Bandeja")],
-        Page::DesktopStatus => vec![("A", "Actualizar"), b],
+        Page::DesktopStatus => vec![("A", "Cambiar"), b, ("X", "Actualizar")],
         Page::Mixer if s.items() == 0 => vec![b],
         Page::Mixer => {
             if let Some(ch) = s.mixer.at(s.nav.selected()) {
@@ -5842,7 +5850,7 @@ pub(crate) mod tests {
             minute: 5,
             ..Clock::default()
         };
-        let button = |s: &State| frame(s, 1280, 800).target(CARD).unwrap().name.clone();
+        let button = |s: &State| frame(s, 1280, 800).target(EXTRA).unwrap().name.clone();
         for n in 1..=2 {
             s.report = Report::Reading;
             assert!(button(&s).starts_with("Actualizando…"));
@@ -5854,6 +5862,36 @@ pub(crate) mod tests {
         assert_eq!(s.readings, 2);
         assert!(!button(&s).contains("09:05"));
         assert!(button(&s).contains("Estado sin confirmar"));
+    }
+
+    #[test]
+    fn opening_at_sign_in_says_how_it_is_and_what_a_press_does() {
+        use crate::startup::Startup;
+        let mut s = state(Page::DesktopStatus, 0);
+        assert_eq!(hints(&s)[0], ("A", "Cambiar"));
+        for (startup, state) in [
+            (Startup::Unknown, "—"),
+            (Startup::Off, "no"),
+            (Startup::On, "sí"),
+            (Startup::Stopped, "Desactivado"),
+            (Startup::Elsewhere, "Otra copia"),
+            (Startup::Taken, "Nombre ocupado"),
+        ] {
+            s.startup = startup;
+            for (w, h) in SCREENS {
+                let f = frame(&s, w, h);
+                let row = f.target(CARD).unwrap();
+                assert_eq!(
+                    row.name,
+                    format!("Abrir al iniciar sesión, {state}. {}", startup.note())
+                );
+                // Nothing of what goes under it is cut.
+                let (u, room) = (f.unit as f32, row.area.w as f32 - 0.6 * f.unit as f32);
+                for line in wrap(Medium, u * 0.24, startup.note(), room, 2) {
+                    assert!(measure(Medium, u * 0.24, &line) <= room, "{w}x{h}: {line}");
+                }
+            }
+        }
     }
 
     #[test]

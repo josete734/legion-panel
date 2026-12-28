@@ -26,6 +26,7 @@ pub mod rescue;
 pub mod running;
 pub mod shell_policy;
 pub mod stage;
+pub mod startup;
 pub mod tasks;
 pub mod tray;
 pub mod tray_host;
