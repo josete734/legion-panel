@@ -2812,9 +2812,10 @@ impl Shell {
         self.read_startup(None);
     }
 
-    /// Given what was on show when it was pressed, it also changes it.
+    /// Given what was on show when it was pressed, it also changes it. A press
+    /// does not wait for a reading: it looks again before touching anything.
     fn read_startup(&mut self, seen: Option<Startup>) {
-        if self.startup.is_none() {
+        if self.startup.is_none() || seen.is_some() {
             self.startup = Job::start(self.hwnd, self.session, move |permitted| {
                 startup::settle(seen, permitted)
             });
