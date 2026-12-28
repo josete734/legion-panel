@@ -376,10 +376,15 @@ impl<'a> Canvas<'a> {
     /// only what stands out from `base`, its background, is added: the box of a
     /// small picture must not show while the colour under it changes.
     pub fn paste(&mut self, img: &Image, x: i32, y: i32, s: Shape, a: u32, base: u32) {
+        // lift uses half-opacity steps. At 0 and 1 the whole pass is
+        // exactly the identity, even while the surface is expanding.
+        if a < 2 {
+            return;
+        }
         let area = Rect::new(x, y, img.w as i32, img.h as i32);
         let clip = self.clip.intersect(area);
         spans(clip, s, |row, x0, x1, cover| {
-            if cover < 256 || a == 0 {
+            if cover < 256 {
                 return;
             }
             let from = (row - y) as usize * img.w + (x0 - x) as usize;

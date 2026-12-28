@@ -2624,6 +2624,115 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "measurement with a private temporary directory and synthetic desktop"]
+    fn file_window_open_cost() {
+        use crate::{
+            canvas::Image,
+            panel::Page,
+            stage::{Desk, Ground, Stage},
+            ui::{self, Pad, State},
+        };
+        // Empty files, no real folders, no captured desktop, and no driving
+        // of a monitor. Keep the CPU time separate from the simulated ticks.
+        const N: usize = 512;
+        const RUNS: usize = 100;
+        let parent = std::env::temp_dir().join(format!("legion-panel-cost-{}", std::process::id()));
+        fs::create_dir(&parent).unwrap();
+        let names = (0..N)
+            .map(|i| parent.join(format!("Itinerario de Málaga {i:04}.txt")))
+            .collect::<Vec<_>>();
+        for path in &names {
+            std::fs::File::create_new(path).unwrap();
+        }
+        let (w, h) = (2560, 1600);
+        let desk = Desk::new(Image::new(w, h, 0xff17_3054), h - 96);
+        let mut pixels = Image::new(w, h, 0);
+        for (hz, light) in [(60, false), (144, false), (144, true)] {
+            let mut rows = Vec::new();
+            for attempt in 0..=RUNS {
+                let mut s = State {
+                    pad: Pad::Ready,
+                    ..Default::default()
+                };
+                s.prefs.lightweight = light;
+                s.nav.tab(Page::Files.tab());
+                s.nav.push(Page::Files);
+                assert!(s.files.enter(1));
+                let start = Instant::now();
+                let elapsed = || start.elapsed().as_secs_f64() * 1000.;
+                let listing = scan(&parent, LISTING, &|| true).unwrap();
+                let read = elapsed();
+                assert!(!listing.partial && listing.entries.len() == N);
+                s.files.finish(Some(listing), None);
+                s.sync_file_layout();
+                let selected = attempt % s.nav.per_page();
+                s.nav.select(selected);
+                let frame = ui::frame(&s, w, h);
+                let mut stage = Stage::new(0., s.prefs.reduced());
+                stage.aim(&frame, 0.);
+                let built = elapsed();
+                let target = frame.target(ui::CARD + selected).unwrap();
+                assert!(target.name.contains(&format!("{selected:04}.txt")));
+                let mut first = 0.;
+                let mut tick = 0;
+                loop {
+                    let now = f64::from(tick) / f64::from(hz);
+                    let regions = stage.draw(&mut pixels.canvas(), &Ground::Desktop(&desk), now);
+                    std::hint::black_box(&pixels);
+                    if tick == 0 {
+                        assert!(!regions.is_empty());
+                        first = elapsed();
+                    }
+                    let hit = stage.control_area(target.area, now);
+                    if hit.w > 0 && hit.h > 0 {
+                        break;
+                    }
+                    tick += 1;
+                    assert!(tick <= hz, "file row never became interactive");
+                }
+                let draw_ms = elapsed() - built;
+                if attempt == 0 {
+                    println!(
+                        "FILES simulated_hz={hz} light={light} first_scan={read:.2} first_build={:.2} first_frame={first:.2} first_hit_tick={tick}",
+                        built - read
+                    );
+                } else {
+                    rows.push([
+                        read,
+                        built - read,
+                        first - built,
+                        first,
+                        draw_ms,
+                        f64::from(tick) * 1000. / f64::from(hz),
+                    ]);
+                }
+            }
+            for (i, key) in [
+                "scan",
+                "build",
+                "draw",
+                "total_first",
+                "draw_through_hit",
+                "simulated_hit",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut values = rows.iter().map(|r| r[i]).collect::<Vec<_>>();
+                values.sort_by(f64::total_cmp);
+                println!(
+                    "FILES simulated_hz={hz} light={light} samples={RUNS} {key}_ms median={:.2} p95={:.2} max={:.2}",
+                    values[49], values[94], values[99]
+                );
+            }
+        }
+        for path in names {
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(parent).unwrap();
+    }
+
+    #[test]
     fn hot_filter_matches_every_cold_query_in_a_full_listing() {
         use std::hint::black_box;
         let mut b = Browser::default();

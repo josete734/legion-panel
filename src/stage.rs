@@ -684,11 +684,25 @@ impl Stage {
             Ground::Plain(color) => row.fill(*color),
             Ground::Desktop(Desk { image, bar, .. }) => {
                 let from = at.1 as usize * image.w + at.0 as usize;
-                for (p, &q) in row.iter_mut().zip(&image.px[from..]) {
-                    *p = mix(q, 0xff00_0000, a);
+                let under_bar = from.checked_sub(image.px.len() - bar.len());
+                if dusk == 0.
+                    && let Some(i) = under_bar
+                {
+                    row.copy_from_slice(&bar[i..i + row.len()]);
+                    return;
+                }
+                // At the start of the fade most scanlines still have zero
+                // opacity. Avoid multiplying a whole desktop by one.
+                let source = &image.px[from..from + row.len()];
+                if a == 0 {
+                    row.copy_from_slice(source);
+                } else {
+                    for (p, &q) in row.iter_mut().zip(source) {
+                        *p = mix(q, 0xff00_0000, a);
+                    }
                 }
                 if dusk < 1.
-                    && let Some(i) = from.checked_sub(image.px.len() - bar.len())
+                    && let Some(i) = under_bar
                 {
                     for (p, &q) in row.iter_mut().zip(&bar[i..]) {
                         *p = mix(q, *p, (dusk * 256.) as u32);
@@ -1412,6 +1426,37 @@ mod tests {
         }
         for top in [0, -5, 1, 3] {
             Desk::new(img.clone(), top);
+        }
+    }
+
+    #[test]
+    fn the_first_repaint_keeps_the_exact_original_taskbar_and_desktop_pixels() {
+        let stage = Stage::new(0., false);
+        for top in [0, 9, 14] {
+            let desk = Desk::new(noise(39, 14), top);
+            for y in 0..14 {
+                for step in 0..=256u32 {
+                    let mut row = [0; 31];
+                    let a = step / 5;
+                    stage.strip(
+                        &mut row,
+                        &Ground::Desktop(&desk),
+                        (3, y),
+                        a,
+                        step as f32 / 256.,
+                    );
+                    for (x, pixel) in row.into_iter().enumerate() {
+                        let at = y as usize * 39 + 3 + x;
+                        let dark = mix(desk.image.px[at], 0xff00_0000, a);
+                        let expected = if y >= top {
+                            mix(desk.bar[at - top as usize * 39], dark, step)
+                        } else {
+                            dark
+                        };
+                        assert_eq!(pixel, expected);
+                    }
+                }
+            }
         }
     }
 
