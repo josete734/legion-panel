@@ -1392,7 +1392,14 @@ impl Shell {
     }
 
     fn sound(&mut self, by: Option<i8>) {
-        let permitted = || self.may_write();
+        if self.assistant.is_some()
+            || self.s.board.is_some()
+            || !matches!(self.s.nav.page(), Page::Music | Page::Controls | Page::Tray)
+            || !self.view.card_ready()
+        {
+            return;
+        }
+        let permitted = || self.assistant.is_none() && self.may_write();
         self.s.volume = match by {
             Some(by) => audio::step(by, permitted),
             None => audio::toggle(permitted),
@@ -4518,6 +4525,20 @@ fn save_preferences(p: &Preferences) -> bool {
 mod tests {
     use super::*;
     use legion_panel::files::Stop;
+
+    #[test]
+    fn pending_sound_actions_do_not_change_the_reading_under_the_guide() {
+        let mut shell = Shell::new(null_mut(), true);
+        shell.s.nav.push(Page::Controls);
+        let reading = Some((8, false));
+        shell.s.volume = reading;
+        shell.start_assistant();
+        assert!(shell.assistant.is_some());
+        for action in [Some(-5), Some(5), None] {
+            shell.sound(action);
+            assert_eq!(shell.s.volume, reading);
+        }
+    }
 
     #[test]
     fn trimming_inactive_images_keeps_pin_order_and_file_sessions() {

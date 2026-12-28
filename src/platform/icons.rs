@@ -111,7 +111,7 @@ fn shrink(image: Image) -> Image {
 }
 
 #[cfg(windows)]
-pub use os::{Icons, Source, applications};
+pub use os::{Icons, Source, applications, process_path};
 
 #[cfg(windows)]
 mod os {
@@ -811,7 +811,7 @@ mod os {
         }
     }
 
-    fn process_path(pid: u32) -> Option<String> {
+    pub fn process_path(pid: u32) -> Option<String> {
         let mut out = vec![0u16; 32768];
         let mut len = out.len() as u32;
         // SAFETY: out holds len UTF-16 units and the process handle is closed here.

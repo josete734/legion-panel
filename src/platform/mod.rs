@@ -34,6 +34,7 @@ fn available_session() -> bool {
 }
 
 const INVOKE: u32 = WM_APP + 10;
+const GUIDE_REQUEST: usize = 1;
 const CLICK: u32 = WM_APP + 11;
 const DISMISS: u32 = WM_APP + 12;
 const RESIZE: u32 = WM_APP + 13;
@@ -545,11 +546,7 @@ fn handle(shell: &mut Shell, hwnd: HWND, msg: &MSG) {
                 shell.open()
             }
         }
-        INVOKE if available_session() => {
-            if !shell.active() {
-                shell.open()
-            }
-        }
+        INVOKE if available_session() => shell.invoke(w == GUIDE_REQUEST),
         DISMISS if shell.visible() && !shell.active() => shell.hide(),
         DEVICE if shell.active() => shell.devices_changed(),
         RESIZE if shell.active() => shell.relayout(),
@@ -641,6 +638,28 @@ pub(crate) fn warn(s: &str) {
     }
 }
 
+fn same_executable(pid: u32) -> bool {
+    let Some(actual) = icons::process_path(pid) else {
+        return false;
+    };
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| {
+            path.to_str().map(|name| {
+                name.strip_prefix(r"\\?\")
+                    .unwrap_or(name)
+                    .eq_ignore_ascii_case(&actual)
+            })
+        })
+        .unwrap_or(false)
+}
+
+#[test]
+fn a_setup_request_can_identify_its_own_image_without_opening_it() {
+    assert!(same_executable(std::process::id()));
+    assert!(!same_executable(0));
+}
+
 pub fn run<const PRACTICE: bool>(guardian: Option<&Guardian>, setup: bool) -> bool {
     let mut rehearse = false;
     let class_name = if PRACTICE {
@@ -677,10 +696,16 @@ pub fn run<const PRACTICE: bool>(guardian: Option<&Guardian>, setup: bool) -> bo
             if !first.is_null() {
                 let mut pid = 0u32;
                 GetWindowThreadProcessId(first, &mut pid);
+                if setup && !same_executable(pid) {
+                    CloseHandle(lock);
+                    warn("Sal de la otra copia de Legion Panel antes de abrir este asistente.");
+                    return false;
+                }
                 if pid != 0 {
                     AllowSetForegroundWindow(pid);
                 }
-                PostMessageW(first, INVOKE, 0, 0);
+                let request = if setup { GUIDE_REQUEST } else { 0 };
+                PostMessageW(first, INVOKE, request, 0);
             }
             CloseHandle(lock);
             return false;

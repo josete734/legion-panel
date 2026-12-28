@@ -173,12 +173,44 @@ impl Assistant {
 }
 
 impl Shell {
+    /// A second launch addresses the existing instance. Preserve an explicit
+    /// request through open_at()'s hide/reset sequence. Never interrupt a
+    /// confirmation, editor or conversation in the foreground.
+    pub fn invoke(&mut self, setup: bool) {
+        if self.exit || !self.permitted() {
+            return;
+        }
+        if self.prepare_invocation(setup, self.active()) {
+            self.open();
+        }
+    }
+
+    fn prepare_invocation(&mut self, setup: bool, active: bool) -> bool {
+        if !active {
+            self.welcome_requested = setup && !self.s.rehearsal;
+            return true;
+        }
+        if setup
+            && !self.s.rehearsal
+            && self.assistant.is_none()
+            && matches!(
+                self.s.nav.page(),
+                Page::Windows | Page::Apps | Page::Music | Page::Controls | Page::Settings
+            )
+        {
+            self.start_assistant();
+            self.render();
+        }
+        false
+    }
+
     pub(super) fn start_assistant(&mut self) {
         if self.s.work.busy
             || self.copy.is_some()
             || self.change.is_some()
             || self.startup.as_ref().is_some_and(|s| s.changing)
             || self.s.board.is_some()
+            || self.s.neo.phase() != Phase::Idle
         {
             self.tell("Termina la operación actual antes de abrir el asistente.");
             return;
@@ -251,8 +283,7 @@ impl Shell {
                 self.exit = true;
             }
             self.hide();
-            return msg.hwnd == self.hwnd
-                && matches!(msg.message, CLICK | WM_HOTKEY | DISMISS | INVOKE);
+            return msg.hwnd == self.hwnd && matches!(msg.message, CLICK | WM_HOTKEY | DISMISS);
         }
         let parent = msg.hwnd == self.hwnd;
         if !parent && unsafe { IsChild(self.hwnd, msg.hwnd) == 0 } {
@@ -424,6 +455,30 @@ impl Shell {
 mod tests {
     use super::*;
     use legion_panel::onboarding::{Scan, Sound, Step};
+
+    #[test]
+    fn a_second_setup_launch_opens_the_guide_in_the_hidden_or_idle_instance_only() {
+        let mut shell = Shell::new(null_mut(), true);
+        assert!(shell.prepare_invocation(true, false));
+        shell.hide();
+        assert!(shell.welcome_requested);
+        assert!(shell.prepare_invocation(false, false));
+        assert!(!shell.welcome_requested);
+        assert!(!shell.prepare_invocation(false, true));
+        assert!(shell.assistant.is_none());
+        assert!(!shell.prepare_invocation(true, true));
+        let a = shell.assistant.as_mut().unwrap();
+        a.guide.reported = true;
+        assert!(!shell.prepare_invocation(true, true));
+        assert!(shell.assistant.as_ref().unwrap().guide.reported);
+        shell.hide();
+        shell.s.nav.push(Page::Confirm);
+        assert!(!shell.prepare_invocation(true, true));
+        assert!(shell.assistant.is_none());
+        shell.s.rehearsal = true;
+        assert!(shell.prepare_invocation(true, false));
+        assert!(!shell.welcome_requested);
+    }
 
     #[test]
     fn settings_can_reopen_a_clean_guide_without_an_automatic_job() {
