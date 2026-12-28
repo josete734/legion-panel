@@ -3548,16 +3548,11 @@ impl<'a> Pen<'a> {
 
     fn desktop_status(&mut self, s: &State) -> f32 {
         use crate::{shell_policy::Report, startup::Startup};
-        let action = if s.report == Report::Reading {
-            "Actualizando…"
-        } else {
-            "Actualizar"
-        };
         let y = self.header(
             s,
             "Estado del escritorio",
             "",
-            &[(EXTRA, icons::REFRESH_CW, action)],
+            &[(EXTRA, icons::REFRESH_CW, "Actualizar")],
         );
         let pad = self.px(PAD);
         let width = self.w - 2. * pad;
@@ -3615,12 +3610,10 @@ impl<'a> Pen<'a> {
             let cy = bottom + self.px(0.32 + 0.32 * i as f32);
             self.text(Medium, 0.24, left, cy, right - left, self.p.dim, line);
         }
-        for (id, more) in [(EXTRA, &*summary), (CARD, note)] {
-            if let Some(target) = self.targets.iter_mut().find(|t| t.id == id) {
-                target.name.push_str(". ");
-                target.name.push_str(more);
-            }
-        }
+        // A report may come in while the switch is being pressed. Only
+        // a different switch state changes what that press would do.
+        self.reading(EXTRA, format!(". {summary}"));
+        self.reading(CARD, format!(". {note}"));
         self.legend(s, bottom + self.px(0.84))
     }
 
@@ -4347,7 +4340,15 @@ fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
         Page::Options => vec![("A", "Cambiar"), b, ("X", "Tema")],
         Page::Dock => vec![("A", "Cambiar"), b, ("X", "Restablecer")],
         Page::Controls => vec![("A", "Elegir"), b, ("X", "Bandeja")],
-        Page::DesktopStatus => vec![("A", "Cambiar"), b, ("X", "Actualizar")],
+        Page::DesktopStatus => {
+            use crate::startup::Startup;
+            let action = match s.startup {
+                Startup::Unknown | Startup::Taken => "Comprobar",
+                Startup::Stopped => "Abrir ajustes",
+                _ => "Cambiar",
+            };
+            vec![("A", action), b, ("X", "Actualizar")]
+        }
         Page::Mixer if s.items() == 0 => vec![b],
         Page::Mixer => {
             if let Some(ch) = s.mixer.at(s.nav.selected()) {
@@ -5854,10 +5855,11 @@ pub(crate) mod tests {
             minute: 5,
             ..Clock::default()
         };
-        let button = |s: &State| frame(s, 1280, 800).target(EXTRA).unwrap().name.clone();
+        let button = |s: &State| frame(s, 1280, 800).target(EXTRA).unwrap().label();
         for n in 1..=2 {
             s.report = Report::Reading;
-            assert!(button(&s).starts_with("Actualizando…"));
+            assert!(button(&s).starts_with("Actualizar. "));
+            assert!(button(&s).contains(Report::Reading.title()));
             assert!(!button(&s).contains("Lectura"));
             s.finish_reading(report, stamp);
             assert!(button(&s).contains(&format!("Lectura {n} · 09:05")));
@@ -5872,21 +5874,21 @@ pub(crate) mod tests {
     fn opening_at_sign_in_says_how_it_is_and_what_a_press_does() {
         use crate::startup::Startup;
         let mut s = state(Page::DesktopStatus, 0);
-        assert_eq!(hints(&s)[0], ("A", "Cambiar"));
-        for (startup, state) in [
-            (Startup::Unknown, "—"),
-            (Startup::Off, "no"),
-            (Startup::On, "sí"),
-            (Startup::Stopped, "Desactivado"),
-            (Startup::Elsewhere, "Otra copia"),
-            (Startup::Taken, "Nombre ocupado"),
+        for (startup, state, action) in [
+            (Startup::Unknown, "—", "Comprobar"),
+            (Startup::Off, "no", "Cambiar"),
+            (Startup::On, "sí", "Cambiar"),
+            (Startup::Stopped, "Desactivado", "Abrir ajustes"),
+            (Startup::Elsewhere, "Otra copia", "Cambiar"),
+            (Startup::Taken, "Nombre ocupado", "Comprobar"),
         ] {
             s.startup = startup;
+            assert_eq!(hints(&s)[0], ("A", action));
             for (w, h) in SCREENS {
                 let f = frame(&s, w, h);
                 let row = f.target(CARD).unwrap();
                 assert_eq!(
-                    row.name,
+                    row.label(),
                     format!("Abrir al iniciar sesión, {state}. {}", startup.note())
                 );
                 // Nothing of what goes under it is cut.
@@ -6536,6 +6538,17 @@ pub(crate) mod tests {
         s.nav.push(Page::Controls);
         keeps(&mut s, "volume", |s| s.volume = Some((65, false)));
         keeps(&mut s, "brightness", |s| s.brightness = Some(79));
+        s.nav.push(Page::DesktopStatus);
+        s.startup = crate::startup::Startup::Off;
+        s.report = crate::shell_policy::Report::Reading;
+        keeps(&mut s, "desktop report", |s| {
+            s.finish_reading(crate::shell_policy::Report::Unavailable, Clock::default())
+        });
+        // A changed switch, unlike the independent report, would make the
+        // pending press do the opposite of what was on screen.
+        let before = frame(&s, 1280, 800).targets;
+        s.startup = crate::startup::Startup::On;
+        assert!(!frame(&s, 1280, 800).same_commands(&before));
         s.nav.push(Page::Tray);
         keeps(&mut s, "output", |s| s.tray.output = Some("USB".into()));
         s.nav.push(Page::Mixer);

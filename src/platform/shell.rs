@@ -281,6 +281,12 @@ struct Transfer {
 /// Any other change of files at work.
 type Underway = (Operation, Job<Result<Change, &'static str>>);
 
+/// A press can supersede an automatic reading, never an unfinished change.
+struct StartupJob {
+    changing: bool,
+    job: Job<Result<Startup, &'static str>>,
+}
+
 /// What is said of one of those once it is done.
 fn saved(operation: &Operation) -> String {
     let several = operation.steps().len() > 1;
@@ -336,7 +342,7 @@ pub(super) struct Shell {
     tray_host: Option<legion_panel::native_area::Host>,
     supervisor: Option<u32>,
     status: Option<Job<legion_panel::shell_policy::Report>>,
-    startup: Option<Job<Result<Startup, &'static str>>>,
+    startup: Option<StartupJob>,
     icon_action: Option<Job<bool>>,
     verify: Option<Window>,
     input: Input,
@@ -1483,17 +1489,17 @@ impl Shell {
                 );
             }
         }
-        let startup = self.startup.as_ref().and_then(Job::poll);
+        let startup = self.startup.as_ref().and_then(|pending| pending.job.poll());
         if let Some(result) = startup {
-            self.startup = None;
+            let changing = self.startup.take().is_some_and(|pending| pending.changing);
             match result.unwrap_or(Err(startup::UNREAD)) {
                 Ok(startup) => self.s.startup = startup,
                 Err(why) => {
                     // What was on show may no longer be so.
-                    if why == startup::UNREAD {
-                        self.s.startup = Startup::Unknown;
+                    self.s.startup = Startup::Unknown;
+                    if changing || self.s.nav.page() == Page::DesktopStatus {
+                        self.tell(why);
                     }
-                    self.tell(why)
                 }
             }
         }
@@ -2796,7 +2802,11 @@ impl Shell {
 
     fn read_status(&mut self) {
         use legion_panel::shell_policy::{Report, report};
-        if self.status.is_some() || !self.active() || self.s.nav.page() != Page::DesktopStatus {
+        if !self.active() || self.s.nav.page() != Page::DesktopStatus {
+            return;
+        }
+        self.read_startup(None);
+        if self.status.is_some() {
             return;
         }
         self.status = self.supervisor.and_then(|pid| {
@@ -2809,16 +2819,24 @@ impl Shell {
         } else {
             Report::Unavailable
         };
-        self.read_startup(None);
     }
 
     /// Given what was on show when it was pressed, it also changes it. A press
     /// does not wait for a reading: it looks again before touching anything.
     fn read_startup(&mut self, seen: Option<Startup>) {
-        if self.startup.is_none() || seen.is_some() {
-            self.startup = Job::start(self.hwnd, self.session, move |permitted| {
-                startup::settle(seen, permitted)
-            });
+        let changing = matches!(seen, Some(Startup::On | Startup::Off | Startup::Elsewhere));
+        if let Some(pending) = &self.startup
+            && (pending.changing || !changing)
+        {
+            return;
+        }
+        self.startup = Job::start(self.hwnd, self.session, move |permitted| {
+            startup::settle(seen, permitted)
+        })
+        .map(|job| StartupJob { job, changing });
+        if self.startup.is_none() {
+            self.s.startup = Startup::Unknown;
+            self.tell(startup::UNREAD);
         }
     }
 
@@ -4138,6 +4156,36 @@ mod tests {
             beat: None,
         };
         (sender, job)
+    }
+
+    #[test]
+    fn a_refresh_or_a_second_press_never_cancels_a_change_at_sign_in() {
+        let mut shell = Shell::new(null_mut(), false);
+        shell.s.nav.push(Page::DesktopStatus);
+        let (sender, job) = late();
+        let cancelled = job.cancel.clone();
+        shell.startup = Some(StartupJob {
+            changing: true,
+            job,
+        });
+        for request in [None, Some(Startup::Off), Some(Startup::On)] {
+            shell.read_startup(request);
+            assert!(!cancelled.load(Ordering::Acquire));
+        }
+        sender.send(Ok(Startup::On)).unwrap();
+        assert!(shell.finish_jobs());
+        assert_eq!(shell.s.startup, Startup::On);
+        assert!(shell.startup.is_none());
+
+        let (sender, job) = late();
+        shell.startup = Some(StartupJob {
+            changing: false,
+            job,
+        });
+        sender.send(Err(startup::UNREAD)).unwrap();
+        assert!(shell.finish_jobs());
+        assert_eq!(shell.s.startup, Startup::Unknown);
+        assert_eq!(shell.s.notice, startup::UNREAD);
     }
 
     #[test]
