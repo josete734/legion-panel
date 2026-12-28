@@ -810,12 +810,24 @@ mod session_tests {
 
     #[test]
     fn a_shortcut_sent_at_once_still_counts() {
-        // This thread has read the press. The real key is already up.
-        let mut keys = [0; 256];
-        keys[VK_CONTROL as usize] = 0x80;
-        assert_ne!(unsafe { SetKeyboardState(keys.as_ptr()) }, 0);
-        assert!(down(VK_CONTROL) && !down(VK_SHIFT));
-        assert!(unsafe { GetAsyncKeyState(VK_CONTROL as i32) } >= 0);
+        // Control the state seen by this queue without assuming anything
+        // about the physical keyboard on the machine running the tests.
+        let mut saved = [0; 256];
+        // SAFETY: both buffers hold the 256 entries Win32 expects.
+        unsafe {
+            assert_ne!(GetKeyboardState(saved.as_mut_ptr()), 0);
+            let mut keys = [0; 256];
+            keys[VK_CONTROL as usize] = 0x80;
+            assert_ne!(SetKeyboardState(keys.as_ptr()), 0);
+            let control = (down(VK_CONTROL), key(VK_NEXT));
+            keys[VK_CONTROL as usize] = 0;
+            keys[VK_SHIFT as usize] = 0x80;
+            assert_ne!(SetKeyboardState(keys.as_ptr()), 0);
+            let shift = (down(VK_CONTROL), key(VK_NEXT));
+            assert_ne!(SetKeyboardState(saved.as_ptr()), 0);
+            assert_eq!(control, (true, Some(Action::NextTab)));
+            assert_eq!(shift, (false, Some(Action::NextPage)));
+        }
     }
 
     #[test]
