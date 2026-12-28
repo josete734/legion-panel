@@ -1,7 +1,9 @@
 LEGION PANEL 0.15.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
 
 Candidata local · daily. El inicio automático es opcional.
-Pendiente de probar esta compilación en una Legion Go con Windows 11.
+Pruebas en Legion Go con Windows 11 y Explorer activo. Quedan por
+comprobar el tacto y los mandos físicos. El inicio automático aún no se ha probado
+en un inicio de sesión real.
 
 ANTES DE EMPEZAR
 
