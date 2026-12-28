@@ -19,7 +19,7 @@
 
 [![Inicio con el tema Cobalto, cuatro favoritos y barra plegable](assets/desktop.webp)](https://github.com/josete734/legion-panel/releases/tag/v0.14.1)
 
-> **0.15.0 en pruebas.** La rama `daily` incluye el arranque opcional al iniciar sesión y el menú «Salir o apagar». La descarga, la demo y la suma de comprobación de esta página corresponden a la 0.14.1. Consulta las [pruebas pendientes](DESARROLLO.md#estado-de-0150).
+> **0.15.0 en pruebas.** La rama `daily` incluye el arranque opcional al iniciar sesión y el menú «Salir o apagar». La descarga, la demo y la suma de comprobación de esta página corresponden a la 0.14.1. Consulta los [resultados y las pruebas pendientes](DESARROLLO.md#estado-de-0150).
 
 **Versión de prueba portátil** para la Legion Go 8APU1 con Windows 11 y procesador x86-64-v3. Conserva Explorer y no cambia el escritorio de tu cuenta. Los ejecutables carecen de firma. Consulta las [pruebas en una Legion Go real](DESARROLLO.md#pruebas-en-la-legion-go) y los límites del ensayo.
 
