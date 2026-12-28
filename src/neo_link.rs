@@ -4,7 +4,7 @@
 use crate::{
     desktop, files, keyboard,
     launch::{self, Folder},
-    maintenance::windows::{local_root, ordinary, pin, system_disk},
+    maintenance::windows::{allocation, local_root, ordinary, pin, system_disk},
     neo::Issue,
 };
 use std::{
@@ -69,6 +69,21 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+fn erase(bytes: &mut [u8]) {
+    for byte in bytes {
+        // SAFETY: this is a live byte of an exclusively borrowed slice. Keep
+        // the overwrite even when the allocation is about to be released.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+}
+
+struct Device(Vec<u8>);
+impl Drop for Device {
+    fn drop(&mut self) {
+        erase(&mut self.0);
+    }
+}
+
 fn dpapi(bytes: &[u8], protect: bool) -> Option<Vec<u8>> {
     if bytes.is_empty() || bytes.len() as u64 > MAX_FILE {
         return None;
@@ -110,7 +125,7 @@ fn dpapi(bytes: &[u8], protect: bool) -> Option<Vec<u8>> {
         }
         let data = std::slice::from_raw_parts_mut(output.data, output.len as usize);
         let copy = (data.len() as u64 <= MAX_FILE).then(|| data.to_vec());
-        data.fill(0);
+        erase(data);
         LocalFree(output.data.cast());
         copy
     }
@@ -133,15 +148,22 @@ fn path(create: bool) -> Option<(Vec<File>, PathBuf)> {
     Some((pin(&root, drive)?.0, root.join(NAME)))
 }
 
-fn load_at(path: &Path) -> Option<Vec<u8>> {
-    let mut file = ordinary(path, false)?;
-    if file.metadata().ok()?.len() > MAX_FILE {
+fn envelope(path: &Path) -> Option<(File, usize)> {
+    let file = ordinary(path, false)?;
+    let len = file.metadata().ok()?.len();
+    if !(1..=MAX_FILE).contains(&len) {
         return None;
     }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
-    let data = dpapi(&bytes, false)?;
-    encoded(&data).then_some(data)
+    allocation(&file, len)?;
+    Some((file, len as usize))
+}
+
+fn load_at(path: &Path) -> Option<Device> {
+    let (mut file, len) = envelope(path)?;
+    let mut bytes = vec![0; len];
+    file.read_exact(&mut bytes).ok()?;
+    let data = Device(dpapi(&bytes, false)?);
+    encoded(&data.0).then_some(data)
 }
 
 fn save_new(path: &Path, data: &[u8]) -> Option<()> {
@@ -165,7 +187,7 @@ fn save_new(path: &Path, data: &[u8]) -> Option<()> {
         return None;
     }
     drop(file);
-    (load_at(path)?.as_slice() == data).then_some(())
+    (load_at(path)?.0.as_slice() == data).then_some(())
 }
 
 /// Presence only. Unprotecting the device key happens on the worker.
@@ -173,9 +195,7 @@ pub fn linked() -> bool {
     let Some((_parents, file)) = path(false) else {
         return false;
     };
-    ordinary(&file, false)
-        .and_then(|file| file.metadata().ok())
-        .is_some_and(|m| (1..=MAX_FILE).contains(&m.len()))
+    envelope(&file).is_some()
 }
 
 /// Read-only, no subprocess, microphone, token or network access.
@@ -312,6 +332,29 @@ impl Drop for Link {
     }
 }
 
+/// The process may start slowly. Recheck the live session and any stop
+/// request before each input line, especially before credentials or text.
+fn request(
+    question: Option<&str>,
+    device: Device,
+    permitted: &dyn Fn() -> bool,
+    mut send: impl FnMut(&[u8]) -> Option<()>,
+) -> Result<(), Issue> {
+    let mut write = |bytes: &[u8]| {
+        if !permitted() {
+            return Err(Issue::Cancelled);
+        }
+        send(bytes).ok_or(Issue::Unavailable)
+    };
+    write(if question.is_some() { b"ask" } else { b"check" })?;
+    write(&device.0)?;
+    drop(device);
+    if let Some(text) = question {
+        write(text.as_bytes())?;
+    }
+    Ok(())
+}
+
 fn exchange(
     question: Option<&str>,
     allow: &dyn Fn() -> bool,
@@ -328,20 +371,17 @@ fn exchange(
     }) {
         return Err(Issue::Invalid);
     }
+    let permitted = || allow() && !stop();
     let (_parents, file) = path(false).ok_or(Issue::Unpaired)?;
-    let mut device = load_at(&file).ok_or(Issue::Unpaired)?;
-    let mut link = Link::start().ok_or(Issue::Unavailable)?;
-    let sent = link
-        .write(if question.is_some() { b"ask" } else { b"check" })
-        .and_then(|_| link.write(&device));
-    device.fill(0);
-    sent.ok_or(Issue::Unavailable)?;
-    if let Some(q) = question {
-        if !allow() || stop() {
-            return Err(Issue::Cancelled);
-        }
-        link.write(q.as_bytes()).ok_or(Issue::Invalid)?;
+    if !permitted() {
+        return Err(Issue::Cancelled);
     }
+    let device = load_at(&file).ok_or(Issue::Unpaired)?;
+    if !permitted() {
+        return Err(Issue::Cancelled);
+    }
+    let mut link = Link::start().ok_or(Issue::Unavailable)?;
+    request(question, device, &permitted, |bytes| link.write(bytes))?;
     link.response(allow, stop, 63)
 }
 
@@ -417,15 +457,18 @@ fn pair() -> Option<String> {
         return Some("exists".into());
     }
     let url = input()?;
-    let mut code = input()?.into_bytes();
-    if !url.starts_with("wss://") || url.len() > 180 || !encoded(&code) || !desktop::allowed() {
+    let code = Device(input()?.into_bytes());
+    if !url.starts_with("wss://") || url.len() > 180 || !encoded(&code.0) || !desktop::allowed() {
         return None;
     }
     let mut link = Link::start()?;
     link.write(b"pair")?;
     link.write(url.as_bytes())?;
-    link.write(&code)?;
-    code.fill(0);
+    if !desktop::allowed() {
+        return None;
+    }
+    link.write(&code.0)?;
+    drop(code);
     let mut line = link.line(&desktop::allowed, 18).ok()?;
     if let Some(pending) = line.strip_prefix("pending ") {
         let (id, request) = pending.split_once(' ')?;
@@ -459,12 +502,7 @@ fn cli(flag: &str) -> Option<String> {
     }
     match flag {
         "--neo-status" => {
-            let available = system_disk().is_some()
-                && launch::known_folder(Folder::Programs)?
-                    .join("nodejs")
-                    .join("node.exe")
-                    .is_file();
-            if !available {
+            if !runtime_present() {
                 return Some("unavailable".into());
             }
             Some(if linked() { "present" } else { "absent" }.into())
@@ -534,13 +572,53 @@ mod tests {
         let dummy = b"disposable-noncredential";
         assert!(save_new(&file, dummy).is_some());
         assert!(save_new(&file, b"other-test-account").is_none());
-        assert!(load_at(&file).is_some_and(|v| v == dummy));
+        assert!(load_at(&file).is_some_and(|v| v.0 == dummy));
         let stored = fs::read(&file).unwrap();
         assert!(!stored.windows(dummy.len()).any(|s| s == dummy));
         assert!(dpapi(&stored[..stored.len() / 2], false).is_none());
+        fs::write(file.with_file_name("neo.dat:other"), b"unrelated").unwrap();
+        assert!(envelope(&file).is_none());
+        assert!(load_at(&file).is_none());
         fs::remove_file(file).unwrap();
         fs::remove_dir(dir).unwrap();
     }
+    #[test]
+    fn cancellation_blocks_each_later_line_and_check_never_receives_text() {
+        use std::cell::Cell;
+        for question in [None, Some("only after confirmation")] {
+            let expected = if question.is_some() { 3 } else { 2 };
+            for allowed in 0..=expected {
+                let sent = Cell::new(0);
+                let mut lines = Vec::new();
+                let result = request(
+                    question,
+                    Device(b"test only".to_vec()),
+                    &|| sent.get() < allowed,
+                    |line| {
+                        lines.push(line.to_vec());
+                        sent.set(sent.get() + 1);
+                        Some(())
+                    },
+                );
+                assert_eq!(sent.get(), allowed);
+                if allowed == expected {
+                    assert_eq!(result, Ok(()));
+                } else {
+                    assert_eq!(result, Err(Issue::Cancelled));
+                }
+                if question.is_none() {
+                    assert!(lines.iter().all(|l| l == b"check" || l == b"test only"));
+                } else if allowed < 3 {
+                    assert!(!lines.iter().any(|l| l == b"only after confirmation"));
+                }
+            }
+        }
+        assert_eq!(
+            request(Some("not delivered"), Device(vec![1]), &|| true, |_| None),
+            Err(Issue::Unavailable)
+        );
+    }
+
     #[test]
     fn the_optional_node_worker_fails_closed_before_opening_a_socket() {
         if !launch::known_folder(Folder::Programs)
