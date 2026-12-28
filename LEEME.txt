@@ -1,7 +1,8 @@
 LEGION PANEL 0.15.0   ·   WINDOWS 11 x64   ·   VERSIÓN PORTÁTIL
 
 Candidata local · next. El escritorio se abre manualmente.
-Pendiente de probar esta compilación en una Legion Go con Windows 11.
+Pruebas en Legion Go con Windows 11 y Explorer activo. Quedan por
+comprobar el tacto y los mandos físicos.
 
 ANTES DE EMPEZAR
 
