@@ -750,6 +750,14 @@ pub mod windows {
     /// Keep a handle instead of polling a numeric PID that can be reused.
     pub struct Guardian(HANDLE);
     impl Guardian {
+        #[cfg(test)]
+        pub(crate) fn test_peer(pid: u32) -> Option<Self> {
+            if process_session(std::process::id()) != Some(0) || process_session(pid) != Some(0) {
+                return None;
+            }
+            Self::open_matching(pid, std::env::current_exe().ok()?)
+        }
+
         pub fn attach(pid: u32) -> Option<Self> {
             let own = session(std::process::id())?;
             if session(pid)? != own {
@@ -888,17 +896,22 @@ pub mod windows {
         (verified(hwnd, &expected, id) && owner(hwnd) == Some(pid)).then_some(pid)
     }
 
-    /// Classification for read-only diagnostics. Never call this when
-    /// deciding whether it is safe to start another shell.
-    pub fn owns_tray(pid: u32) -> bool {
+    /// Identify a single responsive receiver for diagnostics and liveness.
+    /// Failure is never evidence that it is safe to start another shell.
+    pub fn panel_tray(pid: u32) -> Option<isize> {
         let (shell, tray) = windows();
-        shell.is_null()
+        (shell.is_null()
             && !tray.is_null()
             && panel_owner(tray as isize) == Some(pid)
             && windows() == (shell, tray)
             && unsafe {
                 FindWindowExW(std::ptr::null_mut(), tray, w!("Shell_TrayWnd"), null()).is_null()
-            }
+            })
+        .then_some(tray as isize)
+    }
+
+    pub fn owns_tray(pid: u32) -> bool {
+        panel_tray(pid).is_some()
     }
 
     #[cfg(test)]

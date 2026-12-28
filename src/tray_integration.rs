@@ -302,6 +302,94 @@ fn test_name() -> String {
 
 #[test]
 #[ignore = "only on an inactive service desktop with a second process"]
+fn losing_the_supervisor_releases_the_receiver_even_with_a_stalled_ui() {
+    assert!(service());
+    if let Ok(name) = std::env::var(CHILD) {
+        let _desktop = Temporary::enter(&name, false);
+        let client = window(w!("STATIC"), null_mut());
+        let created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+        assert_ne!(created, 0);
+        // Publish readiness only after the client can hear the broadcast.
+        let _stop = TrayStop::create().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let mut msg = MSG::default();
+            if unsafe { PeekMessageW(&mut msg, client, created, created, PM_REMOVE) } != 0 {
+                assert_eq!(msg.message, created);
+                assert!(!unsafe { FindWindowW(CLASS, null()) }.is_null());
+                // Exit without requesting a release or running destructors.
+                std::process::exit(23);
+            }
+            assert!(Instant::now() < deadline, "no TaskbarCreated broadcast");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    let name = test_name();
+    let _desktop = Temporary::enter(&name, true);
+    let ui = window(w!("STATIC"), null_mut());
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "native_area::integration::losing_the_supervisor_releases_the_receiver_even_with_a_stalled_ui",
+            "--test-threads=1",
+        ])
+        .env(CHILD, &name)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let panel = ui as isize;
+    // The UI thread waits without pumping its queue. Run the production
+    // receiver loop on its own thread on the same non-input desktop.
+    let worker = thread::spawn(move || {
+        let _desktop = Temporary::enter(&name, false);
+        let guardian = Guardian::test_peer(pid).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let stop = loop {
+            if let Some(event) = TrayStop::listen(pid) {
+                break event;
+            }
+            assert!(guardian.alive() && Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        };
+        let module = unsafe { GetModuleHandleW(null()) };
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(DefWindowProcW),
+            hInstance: module,
+            lpszClassName: CLASS,
+            ..Default::default()
+        };
+        assert_ne!(unsafe { RegisterClassW(&class) }, 0);
+        let tray = window(CLASS, null_mut());
+        assert!(exclusive(tray));
+        let book = Arc::new(Mutex::new(Book::default()));
+        let started = Instant::now();
+        pump(
+            tray,
+            panel,
+            &guardian,
+            &book,
+            &AtomicBool::new(false),
+            &stop,
+        );
+        // Rule out the periodic policy check or a competing receiver.
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(!guardian.alive() && stop.running() && exclusive(tray));
+        assert_ne!(unsafe { DestroyWindow(tray) }, 0);
+        assert_ne!(unsafe { UnregisterClassW(CLASS, module) }, 0);
+    });
+    let result = worker.join();
+    assert_eq!(child.wait().unwrap().code(), Some(23));
+    result.unwrap();
+    assert!(unsafe { FindWindowW(CLASS, null()) }.is_null());
+    assert_ne!(unsafe { IsWindow(ui) }, 0);
+    assert_ne!(unsafe { DestroyWindow(ui) }, 0);
+}
+
+#[test]
+#[ignore = "only on an inactive service desktop with a second process"]
 fn release_while_ui_is_stalled() {
     const PARENT: &str = "LEGION_TEST_TRAY_GUARDIAN";
     assert!(service());

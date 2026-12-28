@@ -40,7 +40,7 @@ enum Report {
 #[cfg(any(test, windows))]
 #[derive(Default)]
 struct Stability {
-    identity: Option<[isize; 3]>,
+    identity: Option<[isize; 4]>,
     consecutive: u8,
     last_good: u64,
 }
@@ -56,7 +56,7 @@ impl Stability {
         };
     }
 
-    fn expired(&mut self, time: u64, sample: Option<[isize; 3]>, timeout: u64) -> bool {
+    fn expired(&mut self, time: u64, sample: Option<[isize; 4]>, timeout: u64) -> bool {
         self.consecutive = if sample.is_none() {
             0
         } else if sample == self.identity {
@@ -215,6 +215,7 @@ mod windows {
         Panel,
         Home,
         Strip,
+        Tray,
         Unstable,
         Process,
     }
@@ -225,15 +226,22 @@ mod windows {
                 Self::Panel => "Windows recuperado. El panel dejó de responder.",
                 Self::Home => "Windows recuperado. Inicio dejó de estar disponible.",
                 Self::Strip => "Windows recuperado. Falló la barra de botones.",
+                Self::Tray => "Windows recuperado. Falló la bandeja de iconos.",
                 Self::Unstable => "Windows recuperado. El escritorio no se estabilizó.",
                 Self::Process => "Windows recuperado. El panel se cerró con un error.",
             }
         }
     }
 
+    #[derive(Clone, Copy)]
+    pub(super) enum Mode {
+        Rehearsal,
+        Replacement,
+    }
+
     /// A valid overlay can be hidden. A separate, non-interactive background
     /// cannot speak for the strip. Revalidate each PID and class after ping.
-    fn health(pid: u32) -> Result<[isize; 3], Fault> {
+    fn health(pid: u32, mode: Mode) -> Result<[isize; 4], Fault> {
         let mut main = None;
         let mut home = None;
         let mut strip = None;
@@ -271,7 +279,14 @@ mod windows {
                 return Err(fault);
             }
         }
-        Ok([main as isize, home as isize, strip as isize])
+        // A rehearsal deliberately keeps Explorer's tray. In a replacement
+        // the panel's own receiver must also survive three samples. Loss of
+        // ownership is a fault, never permission to start Explorer.
+        let tray = match mode {
+            Mode::Rehearsal => 0,
+            Mode::Replacement => rescue::windows::panel_tray(pid).ok_or(Fault::Tray)?,
+        };
+        Ok([main as isize, home as isize, strip as isize, tray])
     }
 
     fn visible_surfaces(child: &Child) -> impl Iterator<Item = HWND> {
@@ -289,9 +304,10 @@ mod windows {
         fault: Option<Fault>,
     }
 
-    pub(super) fn wait(child: &mut Child) -> Watched {
+    pub(super) fn wait(child: &mut Child, mode: Mode) -> Watched {
         monitor(
             child,
+            mode,
             Duration::from_secs(3),
             Duration::from_secs(15),
             active_desktop,
@@ -300,6 +316,7 @@ mod windows {
 
     fn monitor(
         child: &mut Child,
+        mode: Mode,
         interval: Duration,
         timeout: Duration,
         active: impl Fn() -> bool,
@@ -323,7 +340,7 @@ mod windows {
                     }
                     let mut delay = interval;
                     if awake {
-                        let sample = health(child.id());
+                        let sample = health(child.id(), mode);
                         if !active() {
                             stable.pause(millis());
                         } else if stable.expired(millis(), sample.ok(), timeout.as_millis() as u64)
@@ -483,7 +500,12 @@ mod windows {
                     .spawn()
             },
             |child| {
-                let watched = wait(child);
+                let mode = if alternative {
+                    Mode::Replacement
+                } else {
+                    Mode::Rehearsal
+                };
+                let watched = wait(child, mode);
                 if !watched.exited
                     && let Some(event) = &release
                 {
@@ -678,11 +700,12 @@ mod windows {
             let mut child = fixture("missing-home");
             let mut foreign = fixture("live");
             assert!(responsive(panel(child.id()).unwrap() as isize));
-            assert_eq!(health(child.id()), Err(Fault::Home));
-            assert!(health(foreign.id()).is_ok());
+            assert_eq!(health(child.id(), Mode::Rehearsal), Err(Fault::Home));
+            assert!(health(foreign.id(), Mode::Rehearsal).is_ok());
             let start = Instant::now();
             let result = monitor(
                 &mut child,
+                Mode::Rehearsal,
                 Duration::from_millis(40),
                 Duration::from_millis(160),
                 || true,
@@ -691,7 +714,7 @@ mod windows {
             assert_eq!(result.fault, Some(Fault::Home));
             assert!(child.wait().unwrap().success());
             assert!(start.elapsed() < Duration::from_secs(4));
-            assert!(health(foreign.id()).is_ok());
+            assert!(health(foreign.id(), Mode::Rehearsal).is_ok());
             assert!(request_exit(&foreign, 2000));
             assert!(foreign.wait().unwrap().success());
         }
@@ -701,9 +724,14 @@ mod windows {
             let _guard = FIXTURE.lock().unwrap();
             for scenario in ["missing-strip", "unreported", "empty-strip", "false-fold"] {
                 let mut child = fixture(scenario);
-                assert_eq!(health(child.id()), Err(Fault::Strip), "{scenario}");
+                assert_eq!(
+                    health(child.id(), Mode::Rehearsal),
+                    Err(Fault::Strip),
+                    "{scenario}"
+                );
                 let result = monitor(
                     &mut child,
+                    Mode::Rehearsal,
                     Duration::from_millis(35),
                     Duration::from_millis(135),
                     || true,
@@ -715,12 +743,30 @@ mod windows {
         }
 
         #[test]
+        fn a_missing_receiver_is_a_fault_only_for_the_replacement() {
+            let _guard = FIXTURE.lock().unwrap();
+            let mut child = fixture("live");
+            assert!(health(child.id(), Mode::Rehearsal).is_ok());
+            assert_eq!(health(child.id(), Mode::Replacement), Err(Fault::Tray));
+            let result = monitor(
+                &mut child,
+                Mode::Replacement,
+                Duration::from_millis(40),
+                Duration::from_millis(180),
+                || true,
+            );
+            assert_eq!(result.fault, Some(Fault::Tray));
+            assert!(result.exited && child.wait().unwrap().success());
+        }
+
+        #[test]
         fn hung_hidden_child_gets_a_close_request_without_a_shortcut() {
             let _guard = FIXTURE.lock().unwrap();
             let mut child = fixture("hung");
             let start = Instant::now();
             let result = monitor(
                 &mut child,
+                Mode::Rehearsal,
                 Duration::from_millis(40),
                 Duration::from_millis(180),
                 || true,
@@ -769,7 +815,7 @@ mod windows {
                     0
                 );
             }
-            let result = wait(&mut child);
+            let result = wait(&mut child, Mode::Rehearsal);
             assert!(result.exited);
             assert_eq!(result.fault, None);
             assert!(child.wait().unwrap().success());
@@ -785,8 +831,8 @@ mod tests {
     #[test]
     fn three_observations_of_the_same_windows_reset_the_watchdog() {
         let mut stability = Stability::default();
-        let normal = Some([101, 102, 103]);
-        let new_strip = Some([101, 102, 203]);
+        let normal = Some([101, 102, 103, 0]);
+        let new_strip = Some([101, 102, 203, 0]);
         for (now, sample) in [
             (3000, normal),
             (3250, normal),
@@ -804,16 +850,31 @@ mod tests {
     }
 
     #[test]
+    fn changing_only_the_tray_handle_restarts_stability() {
+        let mut stability = Stability::default();
+        for (now, tray) in [(1, 41), (2, 41), (3, 42), (4, 42)] {
+            assert!(!stability.expired(now, Some([1, 2, 3, tray]), 5));
+        }
+        assert_eq!(stability.last_good, 0);
+        assert!(stability.expired(5, Some([1, 2, 3, 43]), 5));
+        let mut stable = Stability::default();
+        for now in 1..=5 {
+            assert!(!stable.expired(now, Some([1, 2, 3, 42]), 5));
+        }
+        assert_eq!(stable.last_good, 5);
+    }
+
+    #[test]
     fn intermittent_or_recycled_handles_cannot_reset_the_timeout_but_unlock_does() {
         let mut stability = Stability::default();
         for n in 1..15 {
-            let sample = (n % 3 != 0).then_some([10, 11, 100 + n]);
+            let sample = (n % 3 != 0).then_some([10, 11, 100 + n, 0]);
             assert!(!stability.expired(n as u64 * 1000, sample, 15_000));
         }
-        assert!(stability.expired(15_000, Some([10, 11, 200]), 15_000));
+        assert!(stability.expired(15_000, Some([10, 11, 200, 0]), 15_000));
         stability.pause(800_000);
         assert!(!stability.expired(811_000, None, 15_000));
-        assert!(!stability.expired(814_000, Some([10, 11, 200]), 15_000));
+        assert!(!stability.expired(814_000, Some([10, 11, 200, 0]), 15_000));
         assert_eq!(stability.consecutive, 1);
         assert_eq!(stability.last_good, 800_000);
     }
@@ -900,7 +961,7 @@ mod tests {
     }
     fn wait(child: &mut Child) {
         #[cfg(windows)]
-        assert!(super::windows::wait(child).exited);
+        assert!(super::windows::wait(child, super::windows::Mode::Rehearsal).exited);
         #[cfg(not(windows))]
         child.wait().unwrap();
     }

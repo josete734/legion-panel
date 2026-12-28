@@ -4,6 +4,18 @@
 
 La interfaz está escrita en Rust. El mismo código calcula el diseño, dibuja cada pantalla y determina sus zonas táctiles en la aplicación, la demo y las pruebas. Windows se encarga de las ventanas, el audio, las miniaturas en vivo y los controles nativos.
 
+## Pruebas posteriores a la 0.17.1 · escritorio sin Explorer
+
+**Cambio local del supervisor.** En la 0.17.1, Laboratorio exige una bandeja propia para confirmar un escritorio alternativo. El supervisor podía seguir dando por bueno el panel aunque faltara esa bandeja. La revisión local exige que el receptor sea único, responda y pertenezca a la copia del panel que ha lanzado el supervisor. Las tres muestras consecutivas tienen que coincidir también en la ventana de la bandeja. En el ensayo habitual, la bandeja sigue a cargo de Explorer.
+
+Si la comprobación falla de forma sostenida, se aplica el mismo plazo de 15 segundos que para Inicio y la barra. Se solicita el cierre del panel. Una bandeja ausente o ajena por sí sola nunca autoriza a lanzar Explorer. El [rescate](src/rescue.rs) vuelve a comprobar de forma independiente el estado de Windows y la sesión antes de actuar.
+
+**Cómo repetir las pruebas.** Con los binarios de prueba de Windows x64, en la sesión de servicio 0 y con Cometa cerrada, ejecutar las pruebas de `escritorio`, `laboratorio` y `rescate` con `--test-threads=1`. En el binario de la biblioteca usar `--include-ignored --test-threads=1 native_area::integration::`. Los procesos de prueba de bandeja comparten un escritorio temporal que no recibe entrada. La [prueba de pérdida del supervisor](src/tray_integration.rs) comprueba que un segundo proceso recibe `TaskbarCreated` y sale con código 23 sin enviar la señal de retirada, mientras la interfaz queda bloqueada. El receptor debe liberar la bandeja aunque nadie atienda la interfaz.
+
+**Comprobación del 28 de diciembre de 2026.** Pasaron 540 pruebas en el Mac, incluidas las de estabilidad de la bandeja y 18 de integración. Formato y Clippy correctos para el código del Mac y de Windows. Se compilaron los binarios de prueba de Windows x64 y se verificó un empaquetado temporal con siete ejecutables, tres ZIP y sus manifiestos. En la Legion, antes de perder la conexión, pasaron `verificar` y `equipo` de la 0.17.1 instalada. Quedan pendientes las pruebas nativas de la revisión y localizar y comprobar el ejecutable independiente de Rescate en el equipo.
+
+**Límite de la prueba.** Aunque se retire el receptor, si el supervisor se cierra con la interfaz bloqueada no se puede dar por recuperado el escritorio. Hace falta comprobar una [vía de recuperación independiente](RESCATE.md) y recorrer [el inicio, la vuelta y la reversión](LABORATORIO.md) con una cuenta de prueba. La cuenta habitual conserva Explorer.
+
 ## Estado de 0.17.1
 
 **Actualización probada en una Legion Go con Windows 11 Pro x64, compilación 26300.** Se mantiene Explorer como escritorio de la cuenta y la apertura manual del panel. Se conservan las [opciones de instalación y primer uso de la 0.17.0](#estado-de-0170).
