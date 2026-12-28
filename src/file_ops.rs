@@ -1145,6 +1145,7 @@ impl Item {
         if !super::ordinary(&m)
             || m.is_dir() != self.is_dir()
             || self.entry.created != m.created().ok()
+            || self.entry.id != Some(os::identity(&file)?)
             || (!self.is_dir()
                 && (m.len() != self.entry.bytes || m.modified().ok() != self.entry.modified))
         {
@@ -1427,6 +1428,7 @@ impl Location {
                 os::rename(&file, &source, &target).map_err(error)?;
                 // Some disks know a file by its place, and that has changed.
                 ticket.stamp = Stamp::read(&file).unwrap_or(ticket.stamp);
+                ticket.current.entry.id = Some(ticket.stamp.id);
                 undo = Some(Box::new(ticket));
             }
         }
@@ -1534,7 +1536,7 @@ impl Location {
     }
 }
 
-type Identity = (u64, u128);
+pub(super) type Identity = (u64, u128);
 type CopyResult<T> = Result<T, &'static str>;
 
 // Keep only metadata in memory, opening at most one chain of directories.
@@ -2010,6 +2012,8 @@ fn insist(allowed: &dyn Fn() -> bool, work: &dyn Fn() -> bool) -> Option<()> {
 
 #[cfg(windows)]
 pub(crate) use bin::fields as link_fields;
+#[cfg(windows)]
+pub(super) use os::pin_directory;
 #[cfg(windows)]
 pub(crate) use os::{discard, identity, lock_chain};
 #[cfg(windows)]
@@ -3279,6 +3283,146 @@ mod tests {
         fs::create_dir_all(&far).unwrap();
         assert!(b.item(0).unwrap().locked(false).is_err());
         assert!(b.location.read(&|| true).is_none());
+    }
+
+    #[test]
+    fn a_replaced_known_folder_invalidates_a_worker_clone_and_its_destination() {
+        let parent = Fixture::new();
+        let root = parent.0.join("Documentos");
+        fs::create_dir(&root).unwrap();
+        let mut b = Browser::default();
+        b.location.root = Some(root.clone());
+        b.location.stack.push((b.list.entries[0].clone(), 0));
+        let worker = b.location.clone();
+        b.finish(worker.read(&|| true), None);
+        assert!(!b.failed);
+        fs::rename(&root, parent.0.join("Antes")).unwrap();
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("otro.txt"), b"nuevo").unwrap();
+        assert!(b.location.read(&|| true).is_none());
+        assert_eq!(
+            b.location
+                .apply(Operation::CreateFolder("No aquí".into()), &|| true),
+            Err(STALE)
+        );
+        assert!(!root.join("No aquí").exists());
+        assert_eq!(fs::read(root.join("otro.txt")).unwrap(), b"nuevo");
+    }
+
+    #[cfg(windows)]
+    fn copy_times(source: &Path, target: &Path) {
+        use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+        };
+        let metadata = fs::metadata(source).unwrap();
+        let times = fs::FileTimes::new()
+            .set_created(metadata.created().unwrap())
+            .set_modified(metadata.modified().unwrap());
+        fs::OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(target)
+            .unwrap()
+            .set_times(times)
+            .unwrap();
+        let other = fs::metadata(target).unwrap();
+        assert_eq!(metadata.created().unwrap(), other.created().unwrap());
+        assert_eq!(metadata.modified().unwrap(), other.modified().unwrap());
+        assert_eq!(metadata.len(), other.len());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_replacement_with_the_same_windows_times_size_and_name_never_inherits_a_mark_or_action() {
+        let root = Fixture::new();
+        let file = root.0.join("Texto.txt");
+        let previous = root.0.join("Previo.txt");
+        fs::write(&file, b"azul").unwrap();
+        let mut b = root.browser();
+        let item = b.item(0).unwrap();
+        let before = item.entry.id.unwrap();
+        assert!(b.select() && b.toggle_mark(0));
+        fs::rename(&file, &previous).unwrap();
+        fs::write(&file, b"rosa").unwrap();
+        copy_times(&previous, &file);
+        assert_ne!(before, stamp(&file).id);
+        assert_eq!(item.locked(false).err(), Some(STALE));
+        assert_eq!(
+            b.location
+                .apply(Operation::Rename(item, "Otra.txt".into()), &|| true),
+            Err(STALE)
+        );
+        assert_eq!(fs::read(&file).unwrap(), b"rosa");
+        assert_eq!(fs::read(&previous).unwrap(), b"azul");
+        assert!(!root.0.join("Otra.txt").exists());
+        refresh(&mut b);
+        assert_eq!(b.mark_count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_recreated_windows_search_ancestor_with_matching_dates_is_stale() {
+        let f = Fixture::new();
+        let original = f.0.join("Viajes");
+        let old = f.0.join("Antes");
+        // The panel offers recursive search only when a subfolder exists.
+        fs::create_dir_all(original.join("Álbum/Extra")).unwrap();
+        fs::write(original.join("Álbum/foto.jpg"), b"azul").unwrap();
+        let mut b = f.browser();
+        search(&mut b, "album");
+        assert!(b.enter(0));
+        refresh(&mut b);
+        search(&mut b, "foto");
+        let selected = b.item(0).unwrap();
+        assert!(selected.locked(false).is_ok());
+        fs::rename(&original, &old).unwrap();
+        fs::create_dir_all(original.join("Álbum/Extra")).unwrap();
+        fs::write(original.join("Álbum/foto.jpg"), b"rosa").unwrap();
+        for path in ["Álbum/foto.jpg", "Álbum/Extra", "Álbum"] {
+            copy_times(&old.join(path), &original.join(path));
+        }
+        copy_times(&old, &original);
+        assert_eq!(selected.locked(false).err(), Some(STALE));
+        assert!(b.location.read(&|| true).is_none());
+        assert_eq!(fs::read(original.join("Álbum/foto.jpg")).unwrap(), b"rosa");
+    }
+
+    #[test]
+    fn the_directory_reader_and_the_fallback_agree_across_multiple_batches() {
+        let dir = Fixture::new();
+        for i in 0..1100 {
+            let path = dir.0.join(format!("Prueba número {i:04} 📷.txt"));
+            fs::write(path, [i as u8; 3]).unwrap();
+        }
+        fs::create_dir(dir.0.join("Álbum")).unwrap();
+        let id = super::super::ids::directory(&dir.0).unwrap();
+        let mut slow = BTreeMap::new();
+        let record = |e: &Entry| (e.id.unwrap(), e.created, e.modified, e.bytes, e.directory);
+        let result = super::super::walk_portable(&dir.0, Some(id), &|| true, &mut |entry| {
+            assert!(slow.insert(entry.name.clone(), record(&entry)).is_none());
+            true
+        });
+        assert_eq!(result, Some(false));
+        assert_eq!(slow.len(), 1101);
+        let mut take = |entry: Entry| {
+            assert_eq!(slow.remove(&entry.name), Some(record(&entry)));
+            true
+        };
+        #[cfg(windows)]
+        let result = super::super::ids::enumerate(&dir.0, Some(id), &|| true, &mut take).unwrap();
+        #[cfg(not(windows))]
+        let result = super::super::walk(&dir.0, Some(id), &|| true, &mut take);
+        assert_eq!(result, Some(false));
+        assert!(slow.is_empty());
+        let mismatch = (id.0, id.1 ^ 1);
+        for expected in [mismatch, (id.0 ^ 1, id.1)] {
+            assert!(super::super::walk(&dir.0, Some(expected), &|| true, |_| panic!()).is_none());
+            assert!(
+                super::super::walk_portable(&dir.0, Some(expected), &|| true, &mut |_| panic!())
+                    .is_none()
+            );
+        }
     }
 
     #[test]
@@ -5205,6 +5349,9 @@ mod tests {
         let mut alias = dir.browser().location;
         // Distinct lexical roots resolving to the very same directory.
         alias.root = Some(dir.0.join("B/../A/Sub"));
+        // This fixture represents entering a new root, not reusing the
+        // stale ticket for the previously displayed directory.
+        alias.root_id = Default::default();
         assert_eq!(alias.apply(Operation::Copy(source), &|| true), Err(NESTED));
         assert_eq!(fs::read_dir(dir.0.join("A/Sub")).unwrap().count(), 0);
     }

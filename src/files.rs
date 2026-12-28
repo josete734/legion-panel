@@ -11,10 +11,12 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant, SystemTime},
 };
 
+#[path = "file_ids.rs"]
+mod ids;
 #[path = "file_ops.rs"]
 mod ops;
 pub(crate) use ops::summary;
@@ -90,6 +92,9 @@ impl std::fmt::Debug for Volume {
 pub struct Entry {
     name: OsString,
     source: Source,
+    // A name and timestamps can belong to a replacement. Real listings
+    // also remember the volume and the file identifier from enumeration.
+    id: Option<ops::Identity>,
     created: Option<SystemTime>,
     modified: Option<SystemTime>,
     pub directory: bool,
@@ -103,6 +108,7 @@ impl Entry {
         Self {
             name: name.into(),
             source,
+            id: None,
             created: None,
             modified: None,
             glyph,
@@ -121,6 +127,7 @@ impl Entry {
     /// Also in the same place: a search finds the same name more than once.
     fn same(&self, other: &Self) -> bool {
         self.name == other.name
+            && self.id == other.id
             && match (self.above(), other.above()) {
                 (Some(here), Some(there)) => here.same(there),
                 (here, there) => here.is_none() && there.is_none(),
@@ -273,6 +280,9 @@ pub struct Location {
     stack: Vec<(Entry, usize)>,
     // Keep an item tied to its original known folder when navigating elsewhere.
     root: Option<PathBuf>,
+    // Resolving a shell folder happens on the worker, after the UI has
+    // cloned Location. Share the first observed identity with that UI.
+    root_id: Arc<OnceLock<ops::Identity>>,
 }
 
 impl Location {
@@ -306,11 +316,12 @@ impl Location {
     pub fn same_folder(&self, other: &Self) -> bool {
         let names = |l: &Self| {
             let folders = l.folders().into_iter();
-            folders.map(|e| e.name.clone()).collect::<Vec<_>>()
+            folders.map(|e| (e.name.clone(), e.id)).collect::<Vec<_>>()
         };
         self.searched().is_none()
             && other.searched().is_none()
             && self.root == other.root
+            && self.root_id.get() == other.root_id.get()
             // Another card may have taken the letter.
             && self.drive() == other.drive()
             && names(self) == names(other)
@@ -656,7 +667,7 @@ impl Browser {
         }
         // The date of a folder changes with what goes in or out of it.
         let same = |e: &Entry, was: &Entry| {
-            (e.directory, e.created) == (was.directory, was.created)
+            (e.directory, e.created, e.id) == (was.directory, was.created, was.id)
                 && (e.directory || (e.bytes, e.modified) == (was.bytes, was.modified))
         };
         let mut kept = HashMap::with_capacity(marks.len());
@@ -969,6 +980,9 @@ impl Browser {
             return false;
         }
         let entry = entry.clone();
+        if self.home() || self.is_drive_list() {
+            self.location.root_id = Default::default();
+        }
         if self.home() {
             // KF_FLAG_DONT_VERIFY. Only the worker accesses the filesystem.
             self.location.root = ROOTS.get(i).and_then(|r| known_folder(r.0));
@@ -1111,17 +1125,19 @@ fn hint_name(e: &Entry) -> bool {
         .any(|part| name.contains(part))
 }
 
+#[cfg(windows)]
+fn shown_attributes(attributes: u32) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM,
+    };
+    attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_REPARSE_POINT) == 0
+}
+
 fn ordinary(m: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM,
-        };
-        if m.file_attributes()
-            & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_REPARSE_POINT)
-            != 0
-        {
+        if !shown_attributes(m.file_attributes()) {
             return false;
         }
     }
@@ -1525,7 +1541,7 @@ impl Location {
             let drive = self.mounted(media::probe)?;
             // A GUID path does not start pointing at the next device to
             // receive this drive letter. Never join labels to build a root.
-            return Self::descend(drive.guid_path.clone(), &rest[1..]);
+            return self.descend(drive.guid_path.clone(), &rest[1..]);
         }
         let path = self.root.clone()?;
         #[cfg(windows)]
@@ -1557,16 +1573,24 @@ impl Location {
         if !directory(&path) {
             return None;
         }
-        Self::descend(path, rest)
+        self.descend(path, rest)
     }
-    fn descend(mut path: PathBuf, rest: &[&Entry]) -> Option<PathBuf> {
+    fn descend(&self, mut path: PathBuf, rest: &[&Entry]) -> Option<PathBuf> {
+        let current = ids::directory(&path)?;
+        if *self.root_id.get_or_init(|| current) != current {
+            return None;
+        }
         for entry in rest {
             if !entry.name.to_str().is_some_and(valid_name) {
                 return None;
             }
             path.push(&entry.name);
             let m = fs::symlink_metadata(&path).ok()?;
-            if !ordinary(&m) || !m.is_dir() || entry.created != m.created().ok() {
+            if !ordinary(&m)
+                || !m.is_dir()
+                || entry.created != m.created().ok()
+                || entry.id? != ids::at(&path, &m)?
+            {
                 return None;
             }
         }
@@ -1598,17 +1622,19 @@ impl Location {
             Some(text) => search(&path, text, DEPTH - self.depth(), SEARCHING, permitted),
             None => scan(&path, LISTING, permitted),
         };
-        if !self.on_drives() {
-            return list(self.resolve()?);
-        }
-        let _quiet = media::Quiet::begin()?;
+        let _quiet = if self.on_drives() {
+            Some(media::Quiet::begin()?)
+        } else {
+            None
+        };
         if self.is_drive_list() {
             return drives(media::mask(), permitted, media::probe, media::space);
         }
-        let listing = list(self.resolve()?)?;
-        // Discard a partial or stale scan if the card changed mid-read.
-        self.mounted(media::probe)?;
-        permitted().then_some(listing)
+        let path = self.resolve()?;
+        let listing = list(path.clone())?;
+        // A replacement or a card swap during the read invalidates the
+        // entire snapshot, even if the new names and timestamps match.
+        (permitted() && self.resolve()? == path).then_some(listing)
     }
 
     /// No file contents, no recursion. Reject redirected or cloud-backed
@@ -1654,13 +1680,20 @@ impl Location {
                 return None;
             }
         }
+        if *self.root_id.get()? != ids::directory(root)? {
+            return None;
+        }
         for (e, _) in self.stack.iter().skip(1) {
             if !permitted() || !hint_name(e) {
                 return None;
             }
             path.push(&e.name);
             let m = fs::symlink_metadata(&path).ok()?;
-            if !local(&m) || !m.is_dir() || e.created != m.created().ok() {
+            if !local(&m)
+                || !m.is_dir()
+                || e.created != m.created().ok()
+                || e.id? != ids::at(&path, &m)?
+            {
                 return None;
             }
         }
@@ -1784,9 +1817,26 @@ impl Drop for Notification {
 /// all of it, and nothing if it cannot be read or permission is gone.
 fn walk(
     path: &Path,
+    expected: Option<ops::Identity>,
     permitted: &dyn Fn() -> bool,
     mut take: impl FnMut(Entry) -> bool,
 ) -> Option<bool> {
+    #[cfg(windows)]
+    if let Ok(result) = ids::enumerate(path, expected, permitted, &mut take) {
+        return result;
+    }
+    walk_portable(path, expected, permitted, &mut take)
+}
+
+fn walk_portable(
+    path: &Path,
+    expected: Option<ops::Identity>,
+    permitted: &dyn Fn() -> bool,
+    take: &mut dyn FnMut(Entry) -> bool,
+) -> Option<bool> {
+    if expected.is_some() && ids::directory(path) != expected {
+        return None;
+    }
     let mut partial = false;
     for (i, item) in fs::read_dir(path).ok()?.enumerate() {
         if i % 128 == 0 && !permitted() {
@@ -1803,8 +1853,34 @@ fn walk(
         if !ordinary(&meta) {
             continue;
         }
-        let name = item.file_name();
-        let directory = meta.is_dir();
+        let Some(id) = ids::at(&item.path(), &meta) else {
+            partial = true;
+            continue;
+        };
+        let entry = Entry::from_disk(
+            item.file_name(),
+            id,
+            meta.is_dir(),
+            meta.len(),
+            meta.created().ok(),
+            meta.modified().ok(),
+        );
+        if !take(entry) {
+            return Some(true);
+        }
+    }
+    Some(partial)
+}
+
+impl Entry {
+    fn from_disk(
+        name: OsString,
+        id: ops::Identity,
+        directory: bool,
+        bytes: u64,
+        created: Option<SystemTime>,
+        modified: Option<SystemTime>,
+    ) -> Self {
         let glyph = if directory {
             icons::FOLDER
         } else {
@@ -1824,28 +1900,25 @@ fn walk(
                 icons::FILE_TEXT
             }
         };
-        let entry = Entry {
+        Self {
             name,
             source: Source::Ordinary,
-            created: meta.created().ok(),
-            modified: meta.modified().ok(),
+            id: Some(id),
+            created,
+            modified,
             directory,
-            bytes: meta.len(),
+            bytes,
             glyph,
             space: None,
-        };
-        if !take(entry) {
-            return Some(true);
         }
     }
-    Some(partial)
 }
 
 /// The time counts from the first answer: the disk may have had to wake up.
 fn scan(path: &Path, budget: Duration, permitted: &dyn Fn() -> bool) -> Option<Listing> {
     let start = OnceCell::new();
     let mut list = Listing::default();
-    let cut = walk(path, &seldom(permitted), |entry| {
+    let cut = walk(path, None, &seldom(permitted), |entry| {
         let spent = start.get_or_init(Instant::now).elapsed() >= budget;
         let room = list.entries.len() < LIMIT && !spent;
         if room && Browser::markable(&entry) {
@@ -1898,7 +1971,7 @@ fn search(
     let mut list = Listing::default();
     let mut pending = VecDeque::from([(root.to_path_buf(), None::<Arc<Entry>>, 0)]);
     while let Some((path, folder, depth)) = pending.pop_front() {
-        let read = walk(&path, &go_on, |entry| {
+        let read = walk(&path, folder.as_ref().and_then(|f| f.id), &go_on, |entry| {
             let entry = Entry {
                 source: Source::Found(folder.clone()),
                 ..entry
@@ -2013,6 +2086,7 @@ mod tests {
         Entry {
             name: name.into(),
             source: Source::Ordinary,
+            id: None,
             created: None,
             modified: None,
             directory,
