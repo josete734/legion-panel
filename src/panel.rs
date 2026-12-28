@@ -37,6 +37,7 @@ pub enum Page {
     Maintenance,
     Cleanup,
     CleanConfirm,
+    Neo,
 }
 
 fn rows_of(n: usize, count: usize) -> Vec<usize> {
@@ -70,6 +71,7 @@ impl Page {
             Self::Touch => "Controles táctiles",
             Self::PadTest => "Probar el mando",
             Self::Maintenance => "Espacio y rendimiento",
+            Self::Neo => "Hablar con Neo",
             Self::Cleanup => "Temporales del panel",
             Self::CleanConfirm => "Confirmar limpieza",
             Self::Dock => "Barra de escritorio",
@@ -108,6 +110,7 @@ impl Page {
             | Self::Touch
             | Self::PadTest
             | Self::Maintenance
+            | Self::Neo
             | Self::Cleanup
             | Self::CleanConfirm
             | Self::Options
@@ -146,7 +149,7 @@ impl Page {
             // Play, both skips and the volume row, which is all there is in silence.
             Self::Music if count == MUSIC => vec![1, 2, 4],
             Self::Music => rows_of(4, count),
-            Self::Controls if count == CONTROLS => vec![1, 1, 5, 1, 1, 1],
+            Self::Controls if count == CONTROLS => vec![1, 1, 5, 2, 1, 1],
             Self::Tray if count == TRAY => vec![2, 2, 1, 1, 1, 1, 1],
             Self::Appearance if count == 11 => vec![5, 1, 1, 1, 1, 2],
             Self::PadTest | Self::CleanConfirm => rows_of(2, count),
@@ -170,7 +173,7 @@ impl Page {
 }
 
 pub const MUSIC: usize = 7;
-pub const CONTROLS: usize = 10;
+pub const CONTROLS: usize = 11;
 pub const TRAY: usize = 9;
 pub const OPTIONS: usize = 7;
 /// The switch for reading the pad, on the options page.

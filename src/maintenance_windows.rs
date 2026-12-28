@@ -36,7 +36,7 @@ pub(super) struct Ticket {
     allocation: u64,
 }
 
-fn system_disk() -> Option<u8> {
+pub(crate) fn system_disk() -> Option<u8> {
     let mut buffer = [0u16; 512];
     // SAFETY: all buffers include space for their terminators. Reject
     // redirects before any IO, even if a mapped drive reports fixed media.
@@ -76,11 +76,11 @@ fn space(letter: u8) -> Option<Space> {
     })
 }
 
-fn local_root() -> Option<PathBuf> {
+pub(crate) fn local_root() -> Option<PathBuf> {
     Some(launch::favorites_path()?.parent()?.to_path_buf())
 }
 
-fn pin(dir: &Path, letter: u8) -> Option<(Vec<File>, Id)> {
+pub(crate) fn pin(dir: &Path, letter: u8) -> Option<(Vec<File>, Id)> {
     let mut parts = dir.components();
     let Component::Prefix(prefix) = parts.next()? else {
         return None;
@@ -98,7 +98,7 @@ fn pin(dir: &Path, letter: u8) -> Option<(Vec<File>, Id)> {
 
 /// Read from handles with no delete/write sharing. Refuse all reparse,
 /// compressed, encrypted, cloud and non-ordinary attributes. Never hydrate.
-fn ordinary(path: &Path, deleting: bool) -> Option<File> {
+pub(crate) fn ordinary(path: &Path, deleting: bool) -> Option<File> {
     let plain = |m: &fs::Metadata| {
         m.is_file() && m.file_attributes() & !(FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_ARCHIVE) == 0
     };

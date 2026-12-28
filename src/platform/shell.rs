@@ -21,6 +21,8 @@ use legion_panel::{
     maintenance::{self, Scan},
     media::{self, Command, Watch},
     mixer,
+    neo::{self, Issue, Phase},
+    neo_link,
     panel::{
         CONTROLS, Deadline, Effect, Guard, MUSIC, PAD_SETTING, Page, is_game_client,
         move_origin_last,
@@ -273,6 +275,12 @@ impl<T> Drop for Job<T> {
     }
 }
 
+struct NeoQuery {
+    id: u64,
+    stop: Arc<AtomicBool>,
+    job: Job<Result<String, Issue>>,
+}
+
 /// The copy at work and what it was asked to do.
 struct Transfer {
     job: Job<Result<Change, &'static str>>,
@@ -407,6 +415,9 @@ pub(super) struct Shell {
     /// When the touch keyboard was asked for, until it is known to be there.
     asked: Option<u64>,
     dictation: Option<voice::Session>,
+    neo_mic: Option<voice::Session>,
+    neo_voice: Option<Job<bool>>,
+    neo_query: Option<NeoQuery>,
     /// It was on the screen the last time that was looked at.
     out: bool,
     next_look: u64,
@@ -504,6 +515,9 @@ impl Shell {
             expires: 0,
             asked: None,
             dictation: None,
+            neo_mic: None,
+            neo_voice: None,
+            neo_query: None,
             out: false,
             next_look: 0,
             next_scan: 0,
@@ -521,6 +535,7 @@ impl Shell {
     }
     pub fn searching(&self) -> bool {
         matches!(self.s.nav.page(), Page::Library | Page::Name)
+            || self.s.nav.page() == Page::Neo && self.s.board.is_some()
             || self.s.nav.page() == Page::Files && self.s.files.searchable()
     }
     pub fn active(&self) -> bool {
@@ -1200,6 +1215,7 @@ impl Shell {
     /// while messages are attended, and a fifth of a second otherwise. If it was
     /// still on its way nothing tells when it is done, but it takes the same.
     fn cancel_jobs(&mut self) {
+        self.clear_neo();
         self.clear_hint();
         self.clear_tray();
         (self.light, self.player, self.command) = (None, None, None);
@@ -2523,6 +2539,16 @@ impl Shell {
         match effect {
             kb::Effect::Edit => self.s.edit_text(),
             kb::Effect::Close => self.typing(false),
+            kb::Effect::Done if self.s.nav.page() == Page::Neo => {
+                let Some(board) = self.s.board.as_ref() else {
+                    return;
+                };
+                let text = board.text.clone();
+                self.typing(false);
+                self.s.neo.review(&text, now());
+                self.s.nav.select(0);
+                self.rearm_pad();
+            }
             kb::Effect::Done if self.s.nav.page() == Page::Name => {
                 // Keep the text and caret editable if Windows rejects a name.
                 if self.s.work.named_operation().is_some() {
@@ -2536,10 +2562,10 @@ impl Shell {
                 self.search_below()
             }
             kb::Effect::Done => self.typing(false),
-            kb::Effect::Result(forward) if self.s.nav.page() != Page::Name => {
+            kb::Effect::Result(forward) if !matches!(self.s.nav.page(), Page::Name | Page::Neo) => {
                 self.s.nav.step(forward, self.s.items());
             }
-            kb::Effect::System => {
+            kb::Effect::System if self.s.nav.page() != Page::Neo => {
                 self.dictation = None;
                 self.s.write(true);
                 self.out = false;
@@ -3081,6 +3107,150 @@ impl Shell {
         }
     }
 
+    fn open_neo(&mut self) {
+        self.clear_neo();
+        self.s.neo.linked = neo_link::linked();
+        self.s.neo.read_aloud = self.s.prefs.neo_read_aloud;
+        self.s.nav.push(Page::Neo);
+        self.rearm_pad();
+    }
+
+    fn clear_neo(&mut self) {
+        self.neo_mic = None;
+        self.neo_voice = None;
+        self.neo_query = None;
+        self.s.neo.clear();
+    }
+
+    fn neo_speak(&mut self) {
+        if self.s.neo.phase() == Phase::Speaking {
+            self.neo_voice = voice::speak(self.hwnd, self.s.neo.answer());
+            if self.neo_voice.is_none() {
+                self.s.neo.stop_speaking(true);
+            }
+        }
+    }
+
+    fn stop_neo(&mut self) {
+        match self.s.neo.phase() {
+            Phase::Speaking => {
+                self.neo_voice = None;
+                self.s.neo.stop_speaking(false);
+            }
+            Phase::Pending => {
+                self.s.neo.stop_waiting();
+                if let Some(q) = &self.neo_query {
+                    q.stop.store(true, Ordering::Release);
+                } else {
+                    self.s.neo.fail(Issue::Cancelled);
+                }
+            }
+            Phase::Idle => {
+                self.s.nav.back();
+            }
+            _ => self.clear_neo(),
+        }
+        if self.s.nav.page() == Page::Neo {
+            self.s.nav.select(0);
+        }
+        self.rearm_pad();
+    }
+
+    fn neo_action(&mut self, index: usize) {
+        if index >= self.s.neo.controls() {
+            return;
+        }
+        match (self.s.neo.phase(), index) {
+            (Phase::Idle, 0) => {
+                if let Some(board) = self.s.neo.listen() {
+                    self.neo_mic = voice::start(self.hwnd, board);
+                    self.s.neo.finish_listening(now());
+                }
+            }
+            (Phase::Idle | Phase::Review, 1) => self.typing(true),
+            (Phase::Idle, 2) => {
+                self.s.neo.read_aloud = !self.s.neo.read_aloud;
+                self.s.prefs.neo_read_aloud = self.s.neo.read_aloud;
+                self.save();
+                return;
+            }
+            (Phase::Review, 2) if !self.s.neo.linked => {
+                if !self.s.neo.local_reading(now()) {
+                    return;
+                }
+                self.neo_speak();
+            }
+            (Phase::Review, 2) => {
+                let Some((id, question)) = self.s.neo.submit(now()) else {
+                    return;
+                };
+                let stop = Arc::new(AtomicBool::new(false));
+                let signal = Arc::clone(&stop);
+                let job = Job::start_for(self.hwnd, self.session, neo::WAIT_MS, move |permitted| {
+                    neo_link::ask(&question, permitted, &|| signal.load(Ordering::Acquire))
+                });
+                if let Some(job) = job {
+                    self.neo_query = Some(NeoQuery { id, stop, job });
+                } else {
+                    self.s.neo.fail(Issue::Unavailable);
+                }
+            }
+            (Phase::Answer, 0) => {
+                if self.s.neo.replay() {
+                    self.neo_speak();
+                }
+            }
+            (Phase::Answer | Phase::Speaking, 1) if self.s.neo.controls() == 3 => {
+                self.s.neo.step(true);
+                return;
+            }
+            (Phase::Answer | Phase::Speaking, 1 | 2) => self.clear_neo(),
+            (Phase::Failed, 1) => {
+                self.clear_neo();
+                self.typing(true);
+            }
+            _ => return self.stop_neo(),
+        }
+        self.s.nav.select(0);
+        self.rearm_pad();
+    }
+
+    fn poll_neo(&mut self) -> bool {
+        if self.s.nav.page() != Page::Neo {
+            return false;
+        }
+        let changed = voice::poll(&mut self.neo_mic, self.s.neo.capture.as_mut());
+        if self.s.neo.finish_listening(now()) {
+            self.s.nav.select(0);
+            self.rearm_pad();
+            return true;
+        }
+        if let Some((id, result)) = self
+            .neo_query
+            .as_ref()
+            .and_then(|q| Some((q.id, q.job.poll()?)))
+        {
+            self.neo_query = None;
+            if self
+                .s
+                .neo
+                .receive(id, now(), result.unwrap_or(Err(Issue::Timeout)))
+            {
+                self.s.nav.select(0);
+                self.rearm_pad();
+                self.neo_speak();
+                return true;
+            }
+        }
+        if let Some(result) = self.neo_voice.as_ref().and_then(Job::poll) {
+            self.neo_voice = None;
+            self.s.neo.stop_speaking(result != Some(true));
+            self.rearm_pad();
+            return true;
+        }
+        changed || self.s.neo.progress(now())
+    }
+
     fn control(&mut self, i: usize) {
         match i {
             2 => self.sound(None),
@@ -3089,8 +3259,9 @@ impl Shell {
             5 => self.setting("display"),
             6 => self.setting("sound"),
             7 => self.s.nav.push(Page::Settings),
-            8 if !self.s.rehearsal => self.prepare(Request::Rehearse),
-            8 => {
+            8 => self.open_neo(),
+            9 if !self.s.rehearsal => self.prepare(Request::Rehearse),
+            9 => {
                 self.s.nav.push(Page::DesktopStatus);
                 self.read_status();
             }
@@ -3266,7 +3437,9 @@ impl Shell {
             Page::Mixer => self.change_channel(i, mixer::Change::Toggle),
             Page::TrayIcons => self.choose_icon(i),
             Page::Options => self.option(i),
+            Page::Settings if legion_panel::settings::HUB[i].0 == Page::Neo => self.open_neo(),
             Page::Settings => self.s.settings_page(legion_panel::settings::HUB[i].0),
+            Page::Neo => self.neo_action(i),
             Page::Maintenance => self.maintenance_option(i),
             Page::Cleanup if i < 3 => self.s.maintenance.toggle(i),
             Page::Cleanup if i == 3 => {
@@ -3450,6 +3623,15 @@ impl Shell {
         }
         let page = self.s.nav.page();
         match a {
+            Action::Back if page == Page::Neo => self.stop_neo(),
+            Action::Left | Action::Right | Action::NextPage | Action::PrevPage
+                if page == Page::Neo =>
+            {
+                self.s
+                    .neo
+                    .step(matches!(a, Action::Right | Action::NextPage));
+            }
+            Action::Help if page == Page::Neo => return,
             Action::Back if page == Page::PadTest => self.leave_test(),
             Action::Help if matches!(page, Page::Cleanup | Page::CleanConfirm) => return,
             Action::Help if matches!(page, Page::Appearance | Page::Controller | Page::PadTest) => {
@@ -3699,7 +3881,7 @@ impl Shell {
         if self.s.board.is_some() {
             return;
         }
-        if self.s.nav.page() == Page::Preview {
+        if matches!(self.s.nav.page(), Page::Preview | Page::Neo) {
             return self.keyboard(a);
         }
         let start = self.s.nav.start();
@@ -3774,7 +3956,7 @@ impl Shell {
                 self.board_action(effect);
             } else if !again
                 && !board.voice.modal()
-                && board.field != kb::Field::Name
+                && !matches!(board.field, kb::Field::Name | kb::Field::Question)
                 && (CARD..CARD + self.s.items()).contains(&id)
                 && self.guard.accepts(id as u64, now(), 210)
             {
@@ -3941,6 +4123,7 @@ impl Shell {
         }
         let mut repaint = self.update_tray(t);
         repaint |= self.poll_maintenance(t);
+        repaint |= self.poll_neo();
         self.watch_light(t);
         repaint |= voice::poll(&mut self.dictation, self.s.board.as_mut());
         if !self.visible {
@@ -4018,7 +4201,7 @@ impl Shell {
             }
             return old != (d.slot(), d.count(), d.held, d.recent, d.peaks);
         }
-        let profile = if self.s.board.is_some() || self.s.typing {
+        let profile = if self.s.board.is_some() || self.s.typing || self.s.nav.page() == Page::Neo {
             self.s.prefs.profile.reserved()
         } else {
             self.s.prefs.profile
@@ -4070,6 +4253,9 @@ impl Shell {
         }
         self.request_apps();
         let page = self.s.nav.page();
+        if page != Page::Neo && self.s.neo.phase() != Phase::Idle {
+            self.clear_neo();
+        }
         if page == Page::Maintenance && matches!(self.s.maintenance.scan, Scan::Idle) {
             self.review_space(false);
         } else if !matches!(page, Page::Maintenance | Page::Cleanup | Page::CleanConfirm)

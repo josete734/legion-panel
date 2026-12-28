@@ -21,6 +21,7 @@ pub enum Field {
     Library,
     Files,
     Name,
+    Question,
     External,
 }
 
@@ -28,7 +29,7 @@ impl Field {
     pub fn limit(self) -> usize {
         match self {
             Self::Library | Self::Files => 32,
-            Self::Name | Self::External => MAX_PHRASE,
+            Self::Name | Self::Question | Self::External => MAX_PHRASE,
         }
     }
 }
@@ -74,6 +75,7 @@ impl Cap {
             Self::Done => match field {
                 Field::External => "Intro",
                 Field::Name => "Revisar nombre",
+                Field::Question => "Revisar pregunta",
                 _ => "Ver resultados",
             },
         }

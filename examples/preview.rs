@@ -663,6 +663,28 @@ mod mac {
         show(&mut s, "cleanup", wide);
         s.nav.push(Page::CleanConfirm);
         show(&mut s, "confirm-cleanup", wide);
+        s.nav.tab(3);
+        s.nav.select(8);
+        show(&mut s, "neo-controls", wide);
+        s.nav.push(Page::Neo);
+        show(&mut s, "neo-local", wide);
+        s.neo.linked = true;
+        s.pad = Pad::Ready;
+        show(&mut s, "neo", wide);
+        s.neo
+            .review("¿Cómo comparo dos carpetas con el mando de la Legion?", 0);
+        s.nav.select(2);
+        show(&mut s, "neo-review", wide);
+        let (id, _) = s.neo.submit(600).unwrap();
+        s.nav.select(0);
+        s.neo.receive(id, 2240, Ok("En Archivos, activa la vista doble. Cambia de lado con las flechas y elige una carpeta en cada pestaña.".into()));
+        s.pad = Pad::Missing;
+        show(&mut s, "neo-reply", wide);
+        s.neo.clear();
+        s.neo.review(&"W".repeat(120), 0);
+        show(&mut s, "neo-narrow", (720, 1280));
+        s.show_keyboard();
+        show(&mut s, "neo-keyboard", wide);
     }
 
     pub fn gallery(to: &Path, from: Option<&Path>) {

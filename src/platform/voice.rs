@@ -23,6 +23,7 @@ use windows::{
 
 const LIMIT_MS: u64 = legion_panel::keyboard::VOICE_SECONDS as u64 * 1_000;
 static MICROPHONE: Mutex<()> = Mutex::new(());
+static SPEAKER: Mutex<()> = Mutex::new(());
 type Phrase = Result<String, Failure>;
 
 pub(super) struct Session {
@@ -100,6 +101,22 @@ fn engine() -> windows::core::Result<ISpObjectToken> {
 }
 
 fn listen(permitted: &dyn Fn() -> bool, ready: &AtomicBool) -> Phrase {
+    recognize(permitted, ready, true, || {
+        // SAFETY: this is the only microphone path. SpMMAudioIn selects
+        // WAVE_MAPPER. The in-memory test never instantiates it.
+        let source: ISpMMSysAudio =
+            unsafe { CoCreateInstance(&SpMMAudioIn, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|_| Failure::Microphone)?;
+        source.cast().map_err(|_| Failure::Microphone)
+    })
+}
+
+fn recognize(
+    permitted: &dyn Fn() -> bool,
+    ready: &AtomicBool,
+    allow_format_change: bool,
+    input: impl FnOnce() -> Result<IUnknown, Failure>,
+) -> Phrase {
     let check = || permitted().then_some(()).ok_or(Failure::Silence);
     check()?;
     // SAFETY: private, synchronous in-process objects on the worker apartment.
@@ -115,12 +132,10 @@ fn listen(permitted: &dyn Fn() -> bool, ready: &AtomicBool) -> Phrase {
             .SetRecoState(SPRST_INACTIVE)
             .map_err(|_| Failure::Engine)?;
         check()?;
-        let source: ISpMMSysAudio = CoCreateInstance(&SpMMAudioIn, None, CLSCTX_INPROC_SERVER)
-            .map_err(|_| Failure::Microphone)?;
-        // CoCreateInstance selects the default WAVE_MAPPER input.
+        let source = input()?;
         check()?;
         recognizer
-            .SetInput(&source, true)
+            .SetInput(&source, allow_format_change)
             .map_err(|_| Failure::Microphone)?;
         let context = recognizer
             .CreateRecoContext()
@@ -208,5 +223,156 @@ fn decode(event: SPEVENT) -> Phrase {
         let value = words.to_string().map_err(|_| Failure::Unclear);
         CoTaskMemFree(Some(words.0.cast()));
         value
+    }
+}
+
+pub(super) fn speak(owner: HWND, text: &str) -> Option<Job<bool>> {
+    let text = text.to_owned();
+    Job::start_for(
+        owner,
+        SESSION.id(),
+        legion_panel::neo::SPEAK_MS,
+        move |permitted| {
+            let Ok(_only) = SPEAKER.try_lock() else {
+                return false;
+            };
+            // SAFETY: this worker owns its COM apartment and all voice objects.
+            // Input never selects an engine, file or XML document.
+            unsafe {
+                if !permitted() || CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+                    return false;
+                }
+                let result = output().is_ok_and(|voice| say(&voice, &text, permitted));
+                CoUninitialize();
+                result
+            }
+        },
+    )
+}
+
+fn output() -> windows::core::Result<ISpVoice> {
+    // SAFETY: the calling worker has initialized COM. Prefer existing
+    // Spanish SAPI voices. Never change the system default or install one.
+    unsafe {
+        let voice: ISpVoice = CoCreateInstance(&SpVoice, None, CLSCTX_INPROC_SERVER)?;
+        let category: ISpObjectTokenCategory =
+            CoCreateInstance(&SpObjectTokenCategory, None, CLSCTX_INPROC_SERVER)?;
+        category.SetId(SPCAT_VOICES, false)?;
+        let token = category
+            .EnumTokens(PCWSTR::null(), w!("Language=C0A"))?
+            .Item(0)?;
+        voice.SetVoice(&token)?;
+        Ok(voice)
+    }
+}
+
+fn say(voice: &ISpVoice, text: &str, permitted: &dyn Fn() -> bool) -> bool {
+    if text.is_empty()
+        || text.chars().count() > legion_panel::neo::RESPONSE_LIMIT + 1
+        || text.chars().any(legion_panel::keyboard::unsafe_input)
+    {
+        return false;
+    }
+    let words: Vec<_> = text.encode_utf16().chain([0]).collect();
+    let flags = (SPF_ASYNC.0 | SPF_IS_NOT_XML.0) as u32;
+    // SAFETY: words includes a trailing NUL and is owned through the wait.
+    // The projected WaitUntilDone erases S_FALSE, which means timeout,
+    // so inspect its HRESULT directly. Purge on cancellation or failure.
+    unsafe {
+        if !permitted() || voice.Speak(PCWSTR(words.as_ptr()), flags, None).is_err() {
+            return false;
+        }
+        while permitted() {
+            let hr = (voice.vtable().WaitUntilDone)(voice.as_raw(), 50);
+            if hr.0 == 0 {
+                return true;
+            }
+            if hr.0 != 1 {
+                break;
+            }
+        }
+        let _ = voice.Speak(PCWSTR::null(), flags | SPF_PURGEBEFORESPEAK.0 as u32, None);
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::{
+        Foundation::HGLOBAL,
+        Media::Audio::{WAVE_FORMAT_PCM, WAVEFORMATEX},
+        System::Com::{
+            STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET, StructuredStorage::CreateStreamOnHGlobal,
+        },
+    };
+
+    #[test]
+    #[ignore = "requires installed SAPI voices, writes to RAM only"]
+    fn speech_renders_plain_text_to_memory_without_opening_a_speaker_or_microphone() {
+        // SAFETY: the memory stream is explicitly bound before synthesis.
+        // A failure aborts the test instead of falling back to speakers.
+        unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+            {
+                let voice = output().unwrap();
+                let stream: ISpStream =
+                    CoCreateInstance(&SpStream, None, CLSCTX_INPROC_SERVER).unwrap();
+                let buffer = CreateStreamOnHGlobal(HGLOBAL::default(), true).unwrap();
+                let wave = WAVEFORMATEX {
+                    wFormatTag: WAVE_FORMAT_PCM as u16,
+                    nChannels: 1,
+                    nSamplesPerSec: 16_000,
+                    nAvgBytesPerSec: 32_000,
+                    nBlockAlign: 2,
+                    wBitsPerSample: 16,
+                    cbSize: 0,
+                };
+                const WAVE_FORMAT: windows::core::GUID =
+                    windows::core::GUID::from_u128(0xc31adbae_527f_4ff5_a230_f62bb61ff70c);
+                stream.SetBaseStream(&buffer, &WAVE_FORMAT, &wave).unwrap();
+                voice.SetOutput(&stream, false).unwrap();
+                assert!(!say(&voice, "Sin permiso", &|| false));
+                assert!(!say(&voice, "Texto\0oculto", &|| true));
+                let start = std::time::Instant::now();
+                assert!(say(&voice, "Prueba de voz de la consola.", &|| start
+                    .elapsed()
+                    .as_secs()
+                    < 8));
+                let mut status = STATSTG::default();
+                buffer.Stat(&mut status, STATFLAG_NONAME).unwrap();
+                assert!(status.cbSize > 3200);
+                eprintln!("In-memory SAPI output, {} PCM bytes", status.cbSize);
+                drop(voice);
+                // Feed the recognizer this exact PCM stream, including
+                // trailing silence, with no fallback to the default device.
+                let silence = [0u8; 32000];
+                buffer
+                    .Write(silence.as_ptr().cast(), silence.len() as u32, None)
+                    .ok()
+                    .unwrap();
+                buffer.Seek(0, STREAM_SEEK_SET, None).unwrap();
+                let playback: ISpStream =
+                    CoCreateInstance(&SpStream, None, CLSCTX_INPROC_SERVER).unwrap();
+                playback
+                    .SetBaseStream(&buffer, &WAVE_FORMAT, &wave)
+                    .unwrap();
+                let start = std::time::Instant::now();
+                let ready = AtomicBool::new(false);
+                let result = recognize(&|| start.elapsed().as_secs() < 12, &ready, false, || {
+                    playback.cast().map_err(|_| Failure::Engine)
+                })
+                .expect("SAPI could not recognize the synthetic stream");
+                assert!(ready.load(Ordering::Acquire));
+                let words = result.to_lowercase();
+                let matching = ["prueba", "voz", "consola"]
+                    .iter()
+                    .filter(|word| words.contains(**word))
+                    .count();
+                eprintln!("Recognized {matching}/3 reference words from the in-memory stream");
+                assert!(matching >= 2);
+            }
+            CoUninitialize();
+        }
     }
 }

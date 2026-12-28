@@ -29,13 +29,18 @@ if [[ "${1:-}" = --prepare ]]; then
 fi
 command -v x86_64-w64-mingw32-windres >/dev/null || { echo "Run scripts/windows.sh --prepare first." >&2; exit 1; }
 cargo fmt --all --check
+if command -v node >/dev/null; then
+    node --test tests/neo.mjs
+fi
 cargo test --offline --locked --all-targets
 cargo clippy --offline --locked --all-targets -- -D warnings
 cargo clippy --offline --locked --all-targets --target "$triple" -- -D warnings
 cargo test --offline --locked --all-targets --target "$triple" --no-run
 cargo build --offline --locked --target "$triple" --release
 if command -v mise >/dev/null; then
+    mise exec python@3.12 -- python3 -B tests/pair_neo.py
     mise exec python@3.12 -- python3 scripts/package.py "target/$triple/release/legion-panel.exe"
 else
+    python3 -B tests/pair_neo.py
     python3 scripts/package.py "target/$triple/release/legion-panel.exe"
 fi

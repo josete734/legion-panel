@@ -117,7 +117,7 @@ pub(super) fn panel(s: &State, board: &Keyboard, l: &Layout, notice: &str) -> Fr
     let pad = !s.touch();
     let kh = if pad { u * 52 / 10 } else { u * 45 / 10 };
     let keys = Rect::new((l.w - w) / 2, l.h - l.margin - kh, w, kh);
-    let jobs = board.field != Field::Name;
+    let jobs = !matches!(board.field, Field::Question | Field::Name);
     let bh = if jobs { u * 40 / 10 } else { u * 15 / 10 };
     let width = w.min(u * 11);
     let input = Rect::new((l.w - width) / 2, keys.y - bh - l.gap, width, bh);
@@ -335,7 +335,7 @@ impl Pen<'_> {
 
     fn text_field(&mut self, s: &State, b: &Keyboard) {
         let p = self.p;
-        let naming = b.field == Field::Name;
+        let naming = matches!(b.field, Field::Question | Field::Name);
         let cy = if naming { self.px(0.75) } else { self.px(0.61) };
         let mark = if naming { icons::PENCIL } else { icons::SEARCH };
         self.icon(mark, 0.38, self.px(0.56), cy, p.dim);
@@ -343,7 +343,7 @@ impl Pen<'_> {
         let clear = !b.text.is_empty() || b.can_restore();
         let x = self.px(0.98);
         let max = right - x - self.px(if clear { 2.49 } else { 1.55 });
-        let extension = if naming {
+        let extension = if b.field == Field::Name {
             s.work.retained_suffix()
         } else {
             None
@@ -352,6 +352,7 @@ impl Pen<'_> {
             Field::Name if s.work.rename.is_some() => "Nuevo nombre",
             Field::Name if s.work.text_file => "Nombre del documento",
             Field::Name => "Nombre de la carpeta",
+            Field::Question => "Pregunta para Neo",
             Field::Files if s.files.is_search() => "Filtrar los resultados",
             Field::Files => "Buscar en esta carpeta",
             _ => "Buscar aplicaciones",
@@ -359,7 +360,9 @@ impl Pen<'_> {
         if !b.voice.modal() {
             // This field belongs to the panel. Never mirror another app's
             // text or an unconfirmed dictation in an accessibility label.
-            let mut label = if b.text.is_empty() {
+            let mut label = if b.field == Field::Question {
+                format!("{placeholder}, {} caracteres", b.text.chars().count())
+            } else if b.text.is_empty() {
                 format!("{placeholder}, campo vacío")
             } else if b.all_selected() {
                 format!("{placeholder}, {}, seleccionado. Ir al final", b.text)
@@ -383,13 +386,15 @@ impl Pen<'_> {
                 label,
             );
             self.round_button(kb::CLOSE, icons::CHEVRON_DOWN, right, cy, "Ocultar teclado");
-            self.round_button(
-                kb::SYSTEM,
-                icons::KEYBOARD,
-                right - self.px(0.94),
-                cy,
-                "Usar teclado de Windows",
-            );
+            if b.field != Field::Question {
+                self.round_button(
+                    kb::SYSTEM,
+                    icons::KEYBOARD,
+                    right - self.px(0.94),
+                    cy,
+                    "Usar teclado de Windows",
+                );
+            }
             if b.can_restore() {
                 self.round_button(
                     kb::RESTORE,
@@ -653,7 +658,7 @@ impl Pen<'_> {
 
 /// Reserve the title and both actions even for a 120-character phrase on
 /// a narrow portrait screen. Keep the usual size for short sentences.
-fn review_layout(text: &str, u: f32, max: f32, h: f32) -> (Vec<&str>, f32, f32) {
+pub(super) fn review_layout(text: &str, u: f32, max: f32, h: f32) -> (Vec<&str>, f32, f32) {
     let available = (h - 2.40 * u).max(u);
     let mut size = 0.34;
     loop {

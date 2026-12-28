@@ -17,6 +17,17 @@ fn main() {
     };
     let mut args = std::env::args_os().skip(1);
     let mode = args.next();
+    // Machine-readable provisioning over redirected pipes, never a UI
+    // launch. Reject even misspelled Neo commands without opening a window.
+    if let Some(flag) = mode.as_deref().and_then(|s| s.to_str())
+        && flag.starts_with("--neo-")
+    {
+        std::process::exit(if args.next().is_none() {
+            legion_panel::neo_link::command(flag)
+        } else {
+            2
+        });
+    }
     if !interactive() || !legion_panel::desktop::allowed() {
         return;
     }

@@ -102,6 +102,7 @@ pub struct Preferences {
     pub always_sides: bool,
     pub flip_sides: bool,
     pub lightweight: bool,
+    pub neo_read_aloud: bool,
     pub start_split: bool,
     pub folder_hints: bool,
     pub compact_files: bool,
@@ -126,6 +127,7 @@ impl Default for Preferences {
             always_sides: false,
             flip_sides: false,
             lightweight: false,
+            neo_read_aloud: true,
             start_split: false,
             folder_hints: false,
             compact_files: false,
@@ -350,6 +352,7 @@ pub struct State {
     pub pending_settings: Option<Preferences>,
     pub diagnostic: crate::input::Diagnostic,
     pub maintenance: crate::maintenance::Maintenance,
+    pub neo: crate::neo::Conversation,
     pub notice: String,
     pub palette: Option<Palette>,
 }
@@ -599,6 +602,7 @@ impl State {
             Page::Touch => 4,
             Page::PadTest => 2,
             Page::Maintenance => 4,
+            Page::Neo => self.neo.controls(),
             Page::Cleanup => 5,
             Page::CleanConfirm => 2,
             Page::Dock => crate::dock::Modules::COUNT + 1,
@@ -622,6 +626,14 @@ impl State {
         use crate::keyboard::{Field, Keyboard};
         let keyboard = match self.nav.page() {
             Page::Library => Keyboard::new(Field::Library, &self.query),
+            Page::Neo
+                if matches!(
+                    self.neo.phase(),
+                    crate::neo::Phase::Idle | crate::neo::Phase::Review
+                ) =>
+            {
+                Keyboard::new(Field::Question, self.neo.question())
+            }
             Page::Files if self.files.searchable() => {
                 Keyboard::new(Field::Files, &self.files.query)
             }
@@ -671,6 +683,7 @@ impl State {
             Page::Library => self.typing || !self.query.is_empty(),
             Page::Files => self.typing || !self.files.query.is_empty(),
             Page::Name => true,
+            Page::Neo => self.board.is_some(),
             _ => false,
         }
     }
@@ -1125,6 +1138,7 @@ pub fn frame(s: &State, w: i32, h: i32) -> Frame {
         // incoming buttons stay inert until their labels become readable.
         Page::TrayIcons if s.area == crate::area::Listing::Loading => 0,
         Page::TrayIcons => 1 + s.nav.start(),
+        Page::Neo => s.neo.phase() as usize * 32 + s.neo.page,
         _ => s.nav.start(),
     };
     let scene = (s.nav.page() as usize, start, true);
@@ -3662,12 +3676,8 @@ impl<'a> Pen<'a> {
             x += side + gap;
         }
         let y = self.label(y + h, if s.rehearsal { "Escritorio" } else { "Panel" });
+        let y = self.setting_buttons(7, y, ["Preferencias", "Hablar con Neo"]) + self.px(GUTTER);
         let rows = [
-            Row {
-                mark: Lead::Glyph(icons::SLIDERS_HORIZONTAL, self.p.text),
-                title: "Preferencias".into(),
-                tail: Tail::Glyph(icons::CHEVRON_RIGHT, self.p.dim),
-            },
             Row {
                 mark: Lead::Glyph(icons::PANEL_BOTTOM, self.p.blue),
                 title: if s.rehearsal {
@@ -3696,7 +3706,7 @@ impl<'a> Pen<'a> {
                 ),
             },
         ];
-        let y = self.list(y, 7, &rows);
+        let y = self.list(y, 9, &rows);
         self.legend(s, y)
     }
 
@@ -4302,6 +4312,7 @@ fn card(s: &State, p: &Palette, l: &Layout) -> Sheet {
             Page::Controller => pen.controller(s),
             Page::PadTest => pen.pad_test(s),
             Page::Maintenance => pen.maintenance(s),
+            Page::Neo => pen.neo(s),
             Page::Cleanup => pen.cleanup(s),
             Page::CleanConfirm => pen.clean_confirm(s),
             Page::Dock => pen.modules(s),
@@ -4395,7 +4406,7 @@ fn confirmation_lines(face: Face, size: f32, text: &str, width: f32, count: usiz
 
 fn hints(s: &State) -> Vec<(&'static str, &'static str)> {
     let mut out = default_hints(s);
-    if !s.typing && !s.keys && s.board.is_none() {
+    if !s.typing && !s.keys && s.board.is_none() && s.nav.page() != Page::Neo {
         for (key, _) in &mut out {
             *key = s.prefs.profile.hint(key);
         }
@@ -4514,6 +4525,8 @@ fn default_hints(s: &State) -> Vec<(&'static str, &'static str)> {
         Page::Replace => vec![("A", "Sustituir"), b],
         Page::Options => vec![("A", "Cambiar"), b, ("X", "Apariencia")],
         Page::Settings => vec![("A", "Abrir"), b],
+        Page::Neo if s.neo.pages().len() > 1 => vec![("A", "Elegir"), b, ("← →", "Leer")],
+        Page::Neo => vec![("A", "Elegir"), b],
         Page::Maintenance => vec![("A", "Elegir"), b, ("X", "Actualizar")],
         Page::Cleanup | Page::CleanConfirm => return vec![("A", "Elegir"), b],
         Page::PadTest => return vec![("B", "Mantener para volver")],
@@ -4570,7 +4583,13 @@ fn default_hints(s: &State) -> Vec<(&'static str, &'static str)> {
     } else if !s.nav.editing()
         && !matches!(
             page,
-            Page::Help | Page::Actions | Page::Appearance | Page::Controller
+            Page::Help
+                | Page::Actions
+                | Page::Appearance
+                | Page::Controller
+                | Page::Neo
+                | Page::Cleanup
+                | Page::CleanConfirm
         )
     {
         out.push(("Y", "Ayuda"));
@@ -4966,6 +4985,16 @@ fn way_out(s: &State) -> (char, &'static str) {
         }
         // Leaving the progress screen cancels nothing.
         Page::Confirm if s.showing_copy() => (icons::X, "Volver"),
+        Page::Neo
+            if matches!(
+                s.neo.phase(),
+                crate::neo::Phase::Listening | crate::neo::Phase::Pending
+            ) =>
+        {
+            (icons::X, "Parar")
+        }
+        Page::Neo if s.neo.phase() == crate::neo::Phase::Review => (icons::X, "Descartar"),
+        Page::Neo if s.neo.phase() == crate::neo::Phase::Speaking => (icons::VOLUME_X, "Silenciar"),
         Page::Replace | Page::Confirm | Page::Name | Page::Cleanup | Page::CleanConfirm => {
             (icons::X, "Cancelar")
         }
@@ -5222,7 +5251,8 @@ pub(crate) mod tests {
     };
     use std::{collections::HashMap, sync::Arc};
 
-    const PAGES: [Page; 33] = [
+    const PAGES: [Page; 34] = [
+        Page::Neo,
         Page::Maintenance,
         Page::Cleanup,
         Page::CleanConfirm,
@@ -7103,19 +7133,64 @@ pub(crate) mod tests {
         }
     }
     #[test]
+    fn neo_never_exposes_text_in_control_names_and_every_phase_has_an_exit() {
+        use crate::neo::{Issue, Phase};
+        for pad in [Pad::Ready, Pad::Missing] {
+            for (w, h) in SCREENS {
+                let mut s = state(Page::Controls, 1);
+                s.nav.push(Page::Neo);
+                s.pad = pad;
+                s.neo.linked = true;
+                let check_step = |s: &State, phase| {
+                    assert_eq!(s.neo.phase(), phase);
+                    let f = frame(s, w, h);
+                    check(&f, &format!("Neo {phase:?} {w}x{h} {pad:?}"));
+                    assert!(f.target(HEADER_BACK).is_some());
+                    assert!(f.targets.iter().all(|t| !t.name.contains("Privado")));
+                    assert!((0..s.items()).all(|i| f.target(CARD + i).is_some()));
+                    assert_eq!(f.target(CARD + s.items()), None);
+                    assert!(!hints(s).iter().any(|&(key, _)| key == "Y"));
+                };
+                check_step(&s, Phase::Idle);
+                s.neo.listen().unwrap();
+                check_step(&s, Phase::Listening);
+                s.neo.review(&format!("Privado{}", "W".repeat(113)), 1);
+                check_step(&s, Phase::Review);
+                s.show_keyboard();
+                let typing = frame(&s, w, h);
+                check(&typing, "Neo keyboard");
+                assert!(typing.target(CARD).is_none());
+                assert!(typing.targets.iter().all(|t| !t.name.contains("Privado")));
+                assert!(typing.target(crate::keyboard::SYSTEM).is_none());
+                s.write(false);
+                let (id, _) = s.neo.submit(501).unwrap();
+                check_step(&s, Phase::Pending);
+                s.neo.receive(id, 700, Ok("Privado ".repeat(100)));
+                check_step(&s, Phase::Speaking);
+                s.neo.step(false);
+                s.neo.stop_speaking(true);
+                check_step(&s, Phase::Answer);
+                s.neo.fail(Issue::Interrupted);
+                check_step(&s, Phase::Failed);
+            }
+        }
+    }
+
+    #[test]
     fn rehearsal_has_one_exit_and_cannot_restart_itself() {
         let mut s = state(Page::Controls, 1);
         let regular = frame(&s, 1280, 800);
+        assert_eq!(regular.target(CARD + 8).unwrap().name, "Hablar con Neo");
         assert!(
             regular
-                .target(CARD + 8)
+                .target(CARD + 9)
                 .unwrap()
                 .name
                 .contains("Probar escritorio")
         );
         assert!(
             regular
-                .target(CARD + 9)
+                .target(CARD + 10)
                 .unwrap()
                 .name
                 .contains("Salir del panel")
@@ -7127,13 +7202,13 @@ pub(crate) mod tests {
             check(&frame, "rehearsal");
             assert!(
                 frame
-                    .target(CARD + 8)
+                    .target(CARD + 9)
                     .unwrap()
                     .name
                     .contains("Estado del escritorio")
             );
             assert_eq!(
-                frame.target(CARD + 9).unwrap().name,
+                frame.target(CARD + 10).unwrap().name,
                 "Salir o apagar, Ctrl + Mayús + F11"
             );
         }

@@ -20,6 +20,9 @@ pub mod media;
 pub mod mixer;
 #[cfg(windows)]
 pub mod native_area;
+pub mod neo;
+#[cfg(windows)]
+pub mod neo_link;
 pub mod network;
 pub mod panel;
 pub mod practice;

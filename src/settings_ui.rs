@@ -12,6 +12,189 @@ fn row(icon: char, title: &str, tail: Tail, color: u32) -> Row {
 }
 
 impl Pen<'_> {
+    pub(super) fn neo(&mut self, s: &State) -> f32 {
+        use crate::neo::{Issue, Phase};
+        let c = &s.neo;
+        let phase = c.phase();
+        let pages = c.pages();
+        let label = if c.linked { "Mac mini" } else { "Prueba local" };
+        let y = self.header(s, "Neo", label, &[]);
+        let (heading, text) = match phase {
+            Phase::Idle if c.linked => (
+                "Pulsa para hablar".into(),
+                "Revisa tu pregunta antes de enviarla al mini. El audio se queda en Windows.",
+            ),
+            Phase::Idle => (
+                "Sin vincular".into(),
+                "Puedes probar el micrófono y la voz de Windows. Vincula el mini y vuelve a entrar para consultar a Neo.",
+            ),
+            Phase::Listening => {
+                let ready = c
+                    .capture
+                    .as_ref()
+                    .filter(|b| b.voice == crate::keyboard::Voice::Listening);
+                let title = ready
+                    .map(|b| format!("Escuchando · {} s", b.seconds_left))
+                    .unwrap_or_else(|| "Preparando el micrófono".into());
+                (
+                    title,
+                    "Di una frase. Cuando termines, podrás corregirla o descartarla.",
+                )
+            }
+            Phase::Review => ("Revisa tu pregunta".into(), c.question()),
+            Phase::Pending => (
+                format!("Consultando a Neo · {} s", c.elapsed),
+                "Puedes parar la espera. Si se corta la conexión, la consulta podría continuar en el mini.",
+            ),
+            Phase::Stopping => (
+                "Parando".into(),
+                "Esperando la confirmación del mini. No se reproducirán respuestas tardías.",
+            ),
+            Phase::Answer | Phase::Speaking => {
+                let mut title = if c.delay.is_some() {
+                    "Respuesta de Neo"
+                } else {
+                    "Lectura local"
+                }
+                .to_owned();
+                if pages.len() > 1 {
+                    title.push_str(&format!(" · {} de {}", c.page + 1, pages.len()));
+                }
+                (title, pages.get(c.page).copied().unwrap_or(""))
+            }
+            Phase::Failed => (
+                if matches!(c.issue, Some(Issue::Cancelled | Issue::Aborted)) {
+                    "Consulta detenida"
+                } else {
+                    "No se completó"
+                }
+                .into(),
+                c.issue.unwrap_or(Issue::Invalid).label(),
+            ),
+        };
+        let pad = self.px(PAD);
+        let card = Shape::new(pad, y, self.w - 2. * pad, self.px(4.29), self.px(ROUND));
+        self.plate(card, self.p.inner);
+        let mid = self.w / 2.;
+        let max = card.w - self.px(0.52);
+        let active = matches!(phase, Phase::Listening | Phase::Speaking);
+        let ink = if active { self.p.green } else { self.p.blue };
+        for (i, ratio) in [2., 4., 3., 6., 9., 5., 8., 4., 6., 3., 2.]
+            .into_iter()
+            .enumerate()
+        {
+            let step = self.px(0.061).max(1.);
+            let x = mid + (i as f32 - 5.) * step * 1.91;
+            let h = (ratio * step * if active { 1.22 } else { 1. }).max(step);
+            self.c.fill(
+                Shape::new(
+                    x - step / 2.,
+                    y + self.px(0.58) - h / 2.,
+                    step,
+                    h,
+                    step / 2.,
+                ),
+                ink,
+            );
+        }
+        self.middle(
+            Semi,
+            0.32,
+            mid,
+            y + self.px(1.21),
+            max,
+            self.p.text,
+            &heading,
+        );
+        let (lines, size, spacing) =
+            keyboard_ui::review_layout(text, self.u, max - 3., self.px(4.74));
+        let top = y + self.px(2.77) - (lines.len() as f32 - 1.) * spacing / 2.;
+        for (index, line) in lines.iter().enumerate() {
+            self.middle(
+                Medium,
+                size,
+                mid,
+                top + index as f32 * spacing,
+                max,
+                self.p.text,
+                line,
+            );
+        }
+        let rows = match phase {
+            Phase::Idle => vec![
+                self.value(
+                    icons::AUDIO_LINES,
+                    if c.linked {
+                        "Hablar"
+                    } else {
+                        "Probar micrófono"
+                    },
+                    "Una frase",
+                ),
+                self.value(icons::KEYBOARD, "Escribir", ""),
+                self.toggle(icons::VOLUME_2, "Leer respuestas en voz alta", c.read_aloud),
+            ],
+            Phase::Listening => vec![self.value(icons::SQUARE, "Parar y descartar", "")],
+            Phase::Review => vec![
+                self.value(icons::X, "Descartar", ""),
+                self.value(icons::KEYBOARD, "Corregir", ""),
+                if c.linked {
+                    row(
+                        icons::ARROW_UP_RIGHT,
+                        "Consultar a Neo",
+                        Tail::Text("Solo texto".into()),
+                        self.p.blue,
+                    )
+                } else {
+                    self.value(icons::VOLUME_2, "Leer aquí", "Sin enviar")
+                },
+            ],
+            Phase::Pending => vec![self.value(icons::SQUARE, "Parar consulta", "")],
+            Phase::Stopping => vec![self.value(icons::X, "Salir sin esperar", "")],
+            Phase::Answer | Phase::Speaking => {
+                let mut actions = vec![if phase == Phase::Speaking {
+                    self.value(icons::VOLUME_X, "Parar lectura", "")
+                } else {
+                    self.value(icons::PLAY, "Repetir en voz alta", "")
+                }];
+                if pages.len() > 1 {
+                    actions.push(self.value(
+                        icons::CHEVRON_RIGHT,
+                        if c.page + 1 == pages.len() {
+                            "Primera página"
+                        } else {
+                            "Página siguiente"
+                        },
+                        "",
+                    ));
+                }
+                actions.push(self.value(icons::AUDIO_LINES, "Nueva pregunta", ""));
+                actions
+            }
+            Phase::Failed => vec![
+                self.value(icons::ARROW_LEFT, "Volver al inicio", ""),
+                self.value(icons::KEYBOARD, "Escribir otra pregunta", ""),
+            ],
+        };
+        let mut y = self.list(y + card.h + self.px(GUTTER), 0, &rows);
+        let note = if c.issue == Some(Issue::Sound) {
+            "Audio no disponible. Puedes leer el texto.".into()
+        } else if let Some(ms) = c.delay {
+            format!("Respuesta del mini en {:.1} s", ms as f32 / 1000.)
+        } else if phase == Phase::Review && c.linked {
+            "El mini puede guardar esta consulta.".into()
+        } else if !c.linked {
+            "Nada sale de la Legion.".into()
+        } else if phase == Phase::Idle {
+            "El micrófono está apagado.".into()
+        } else {
+            String::new()
+        };
+        if !note.is_empty() {
+            y = self.setting_note(y, &note);
+        }
+        self.legend(s, y)
+    }
     pub(super) fn maintenance(&mut self, s: &State) -> f32 {
         use crate::files::size_text;
         let m = &s.maintenance;
@@ -195,7 +378,7 @@ impl Pen<'_> {
         );
         top + self.px(0.65)
     }
-    fn setting_buttons(&mut self, first: usize, y: f32, labels: [&str; 2]) -> f32 {
+    pub(super) fn setting_buttons(&mut self, first: usize, y: f32, labels: [&str; 2]) -> f32 {
         self.setting_pair(first, y, labels, false)
     }
     fn setting_pair(&mut self, first: usize, y: f32, labels: [&str; 2], destructive: bool) -> f32 {

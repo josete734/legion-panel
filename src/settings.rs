@@ -14,6 +14,7 @@ pub const HUB: &[(Page, char)] = &[
     (Page::Touch, icons::HAND),
     (Page::Options, icons::PANEL_BOTTOM),
     (Page::Maintenance, icons::ZAP),
+    (Page::Neo, icons::AUDIO_LINES),
 ];
 
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
@@ -146,6 +147,7 @@ impl Preferences {
             p.swap_xy as u8,
             p.swap_banks as u8,
             self.lightweight as u8,
+            self.neo_read_aloud as u8,
         ];
         let mut out = "s2 ".to_owned();
         out.extend(values.map(|d| char::from(b'0' + d)));
@@ -155,7 +157,7 @@ impl Preferences {
         if words.next()? != "s2" {
             return None;
         }
-        let bytes: &[u8; 15] = words.next()?.as_bytes().try_into().ok()?;
+        let bytes: &[u8; 16] = words.next()?.as_bytes().try_into().ok()?;
         if !bytes.iter().all(u8::is_ascii_digit) {
             return None;
         }
@@ -181,6 +183,7 @@ impl Preferences {
                 swap_banks: bit(13)?,
             },
             lightweight: bit(14)?,
+            neo_read_aloud: bit(15)?,
             ..self.clone()
         };
         *self = next;
@@ -371,6 +374,7 @@ mod tests {
             start_split: true,
             density: Density::Thumbs,
             lightweight: true,
+            neo_read_aloud: false,
             ..Default::default()
         };
         p.style = Style {
