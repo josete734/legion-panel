@@ -2111,10 +2111,18 @@ impl<'a> Pen<'a> {
                 if files.is_drive_list() {
                     self.label(y, "Solo unidades locales disponibles");
                 } else {
+                    // The navigation cursor moves independently of batch marks.
+                    // Keep the command stable while an arrow key moves the cursor.
+                    if files.at(s.nav.selected()).is_some() {
+                        self.reading(CARD + self.at, ". Fila actual".into());
+                    }
                     let trail = format!("Archivos / {}", files.trail());
                     // Nothing is pasted while choosing.
                     let transfer = transfer.as_deref().filter(|_| !files.selecting());
                     let note = foot(files, &trail, transfer);
+                    if files.is_kept() {
+                        self.reading(HEADER_BACK, format!(". {note}"));
+                    }
                     let label = files.sort_label();
                     let x = self.px(0.44);
                     let width = measure(Semi, self.u * 0.245, label) + self.px(0.64);
@@ -6702,6 +6710,54 @@ pub(crate) mod tests {
         assert_eq!(f.target(EXTRA).unwrap().name, "Acciones de la carpeta");
         assert!(f.target(CARD).is_some());
         assert!(!s.files.selecting());
+    }
+
+    #[test]
+    fn file_navigation_reads_the_current_row_without_replacing_the_command() {
+        let mut s = state(Page::Files, 0);
+        assert!(s.files.enter(1));
+        s.files
+            .finish(Some(crate::files::Listing::sample_documents()), None);
+        let first = frame(&s, 1280, 800);
+        s.nav.select(2);
+        let next = frame(&s, 1280, 800);
+        assert!(next.same_commands(&first.targets));
+        for (f, index) in [(&first, 0), (&next, 2)] {
+            let current: Vec<_> = f
+                .targets
+                .iter()
+                .filter(|t| t.label().contains("Fila actual"))
+                .map(|t| t.id)
+                .collect();
+            assert_eq!(current, [CARD + index]);
+        }
+        assert!(s.files.select());
+        let marked = frame(&s, 1280, 800);
+        let label = marked.target(CARD + 2).unwrap().label();
+        assert!(
+            label.contains("sin marcar") && label.contains("Fila actual"),
+            "{label}"
+        );
+    }
+
+    #[test]
+    fn read_only_folders_advertise_the_same_limit_as_the_footer() {
+        use crate::files::Listing;
+        for (drive, kept) in [(0, true), (1, false)] {
+            let mut s = state(Page::Files, 0);
+            assert!(s.files.drives());
+            s.files.finish(Some(Listing::sample_drives()), None);
+            assert!(s.files.enter(drive));
+            s.files.finish(Some(Listing::sample_documents()), None);
+            let f = frame(&s, 1280, 800);
+            let label = f.target(HEADER_BACK).unwrap().label();
+            assert_eq!(
+                label.contains("Solo lectura · Puedes copiar a tus carpetas"),
+                kept,
+                "{label}"
+            );
+            assert_eq!(f.target(HEADER_BACK).unwrap().name, "Volver");
+        }
     }
 
     #[test]
