@@ -1169,7 +1169,7 @@ impl<'a> Pen<'a> {
             reading: String::new(),
         });
     }
-    fn reading(&mut self, id: usize, text: String) {
+    pub(crate) fn reading(&mut self, id: usize, text: String) {
         if let Some(target) = self.targets.iter_mut().find(|t| t.id == id) {
             target.reading = text;
         }
@@ -4856,6 +4856,11 @@ pub(crate) fn thumbs(
     let place = Shape::new(0., 0., area.w as f32, half, r);
     pen.target(move_id, place, moving);
     pen.target(answer, place.moved(0., half), label);
+    for (id, marked) in [move_id, answer].into_iter().zip(lit) {
+        if marked {
+            pen.reading(id, ", marcado".into());
+        }
+    }
     let targets = pen.targets;
     Sheet {
         face,
