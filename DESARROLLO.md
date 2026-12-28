@@ -12,10 +12,12 @@ La interfaz está escrita en Rust. El mismo código calcula el diseño, dibuja c
 |---|---|
 | Rust 1.100.1 y Apple Silicon | 460 pruebas superadas en ocho ejecutables, incluidas 17 de integración y dos mediciones de dibujo |
 | Formato y análisis estático | rustfmt y Clippy sin avisos en macOS y para Windows x64 |
-| Ejecutables de prueba de Windows x64 en Wine | 567 pruebas superadas, dos fallos de imagen y ocho pendientes. El total incluye 12 pruebas opcionales ejecutadas por separado |
+| Ejecutables de prueba de Windows x64 en Wine | 569 pruebas superadas, dos fallos de imagen y ocho pendientes. El total incluye 12 pruebas opcionales ejecutadas por separado |
 | Paquetes portátiles | 11 archivos del panel y cinco de la bandeja contrastados con sus manifiestos, más las dos sumas de los ZIP. `Laboratorio.exe verificar` detectó el cambio de un byte en una copia de la guía y aceptó la copia restaurada |
 
 Los ocho ejecutables de prueba de Windows se compilaron sin adaptaciones. A Wine le faltan las clases WinRT `BitmapDecoder` y `BitmapEncoder`. Fallaron la vista previa de PNG y JPEG y la prueba de orientación EXIF. Quedan por ejecutar en Windows las ocho pruebas de brillo, bloqueo de sesión, menú Inicio (dos), Papelera (dos) y bandeja en un escritorio aislado (dos). Los tiempos de dibujo con la emulación del Mac no miden la respuesta de la consola.
+
+La prueba de plegado recorre cinco cambios de altura con la barra de Windows visible y oculta en cuatro tamaños de pantalla, incluida la orientación vertical. Comprueba que se mantienen tanto el área de Inicio como el espacio para los iconos aunque Windows tarde en actualizar su área de trabajo.
 
 ### Casos para repetir en Windows
 
